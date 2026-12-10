@@ -4,6 +4,7 @@ import {
 } from "react";
 
 import "../App.css";
+import { apiFetch } from "../api";
 
 import type {
   AccommodationCategory,
@@ -72,6 +73,8 @@ function BookingDocumentPreview({
 
 export interface Guest {
   id?: string;
+  familyProfileId?: string;
+  hasSavedDocument?: boolean;
 
   name: string;
   gender: string;
@@ -89,6 +92,45 @@ export interface Guest {
   aadhaar: string;
 
   document?: File | null;
+}
+
+interface SavedGuestProfile {
+  id: string;
+  guest_name: string;
+  gender: string;
+  guest_category: string;
+  relationship: string;
+  mobile_number: string;
+  address: string | null;
+  aadhaar_number: string;
+  relationship_proof_type: string | null;
+  relationship_proof_number: string | null;
+  has_document: boolean;
+}
+
+interface GuestProfileEdit {
+  id: string;
+  guest_name: string;
+  gender: string;
+  guest_category: string;
+  relationship: string;
+  mobile_number: string;
+  address: string;
+  aadhaar_number: string;
+  relationship_proof_type: string;
+  relationship_proof_number: string;
+  has_document: boolean;
+}
+
+interface SavedServiceMemberProfile {
+  id: string;
+  service_number: string;
+  rank: string;
+  full_name: string;
+  mobile_number: string;
+  address: string;
+  aadhaar_number: string;
+  has_document: boolean;
 }
 
 /* =================================
@@ -133,6 +175,8 @@ interface BookingProps {
   officerName: string;
 
   userId: string;
+
+  role: string;
 
   onBack: () => void;
 
@@ -265,6 +309,7 @@ function Booking({
   category,
   initialBooking,
   officerName,
+  role,
   onBack,
   onContinue,
 }: BookingProps) {
@@ -351,6 +396,23 @@ function Booking({
   ] = useState<Guest[]>(
     initialBooking?.guests ?? [createEmptyGuest()]
   );
+  const [savedMemberProfile, setSavedMemberProfile] =
+    useState<SavedServiceMemberProfile | null>(null);
+  const [savedGuestProfiles, setSavedGuestProfiles] =
+    useState<SavedGuestProfile[]>([]);
+  const [familyProfileSearch, setFamilyProfileSearch] = useState<
+    "idle" | "loading" | "loaded"
+  >("idle");
+  const [serviceNumberSuggestions, setServiceNumberSuggestions] = useState<string[]>([]);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(-1);
+  const [familyProfileEdit, setFamilyProfileEdit] =
+    useState<GuestProfileEdit | null>(null);
+  const [familyProfileDocument, setFamilyProfileDocument] =
+    useState<File | null>(null);
+  const canManageFamilyProfiles = ["ADMIN", "RECEPTIONIST"].includes(
+    role.toUpperCase()
+  );
 
   /* =================================
      DURATION
@@ -385,6 +447,339 @@ function Booking({
 
   const showValidationMessage = (message: string) => {
     setValidationMessage(message);
+  };
+
+  useEffect(() => {
+    if (!canManageFamilyProfiles || !suggestionsOpen) {
+      return;
+    }
+
+    const prefix = serviceman.number.trim();
+    if (!prefix) {
+      setServiceNumberSuggestions([]);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await apiFetch(
+          `http://localhost:5000/api/bookings/family-profiles/suggestions?service_number=${encodeURIComponent(prefix)}`
+        );
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.message || "Unable to retrieve matching Service Numbers.");
+        }
+        if (!cancelled) {
+          setServiceNumberSuggestions(data.serviceNumbers ?? []);
+          setActiveSuggestionIndex(-1);
+        }
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        console.error("Service Number suggestions failed:", error);
+        setServiceNumberSuggestions([]);
+        showValidationMessage(
+          error instanceof Error
+            ? error.message
+            : "Unable to retrieve matching Service Numbers."
+        );
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [canManageFamilyProfiles, serviceman.number, suggestionsOpen]);
+
+  const fetchSavedProfileDocument = async (
+    profileId: string,
+    isServiceMember = false
+  ): Promise<File> => {
+    const path = isServiceMember
+      ? `http://localhost:5000/api/bookings/family-profiles/member/${profileId}/document`
+      : `http://localhost:5000/api/bookings/family-profiles/${profileId}/document`;
+    const response = await apiFetch(path);
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error(
+        data?.message || tr(
+          "Unable to retrieve the saved ID document.",
+          "जतन केलेले ओळखपत्र मिळवता आले नाही."
+        )
+      );
+    }
+
+    const blob = await response.blob();
+    const extension = blob.type === "application/pdf"
+      ? "pdf"
+      : blob.type === "image/png"
+      ? "png"
+      : "jpg";
+    return new File([blob], `saved-document-${profileId}.${extension}`, {
+      type: blob.type,
+    });
+  };
+
+  const searchFamilyProfiles = async (serviceNumberInput = serviceman.number) => {
+    const serviceNumber = serviceNumberInput.trim();
+    if (!serviceNumber) {
+      showValidationMessage(
+        tr("Enter the Army/Service Number first.", "प्रथम आर्मी/सर्व्हिस क्रमांक प्रविष्ट करा.")
+      );
+      return;
+    }
+
+    setFamilyProfileSearch("loading");
+    setValidationMessage("");
+    try {
+      const response = await apiFetch(
+        `http://localhost:5000/api/bookings/family-profiles?service_number=${encodeURIComponent(serviceNumber)}`
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || tr(
+          "Unable to search saved family profiles.",
+          "जतन केलेले कुटुंब प्रोफाइल शोधता आले नाहीत."
+        ));
+      }
+
+      const member = data.serviceMember as SavedServiceMemberProfile | null;
+      const profiles = (data.guests ?? []) as SavedGuestProfile[];
+      setSavedMemberProfile(member);
+      setSavedGuestProfiles(profiles);
+      setFamilyProfileSearch("loaded");
+      setFamilyProfileEdit(null);
+      setFamilyProfileDocument(null);
+
+      if (member) {
+        setServiceman((current) => ({
+          ...current,
+          number: member.service_number,
+          rank: member.rank,
+          name: member.full_name,
+          mobile: member.mobile_number ?? "",
+          address: member.address ?? "",
+          aadhaar: member.aadhaar_number ?? "",
+        }));
+        if (member.has_document) {
+          try {
+            const document = await fetchSavedProfileDocument(member.id, true);
+            setServiceman((current) => ({ ...current, document }));
+          } catch (error) {
+            console.error("Saved booking person document retrieval failed:", error);
+            showValidationMessage(
+              error instanceof Error
+                ? error.message
+                : tr(
+                    "Unable to retrieve the saved booking person's ID document.",
+                    "जतन केलेले सेवा सदस्याचे ओळखपत्र मिळवता आले नाही."
+                  )
+            );
+          }
+        }
+      }
+    } catch (error) {
+      console.error("Family profile search failed:", error);
+      setFamilyProfileSearch("idle");
+      showValidationMessage(
+        error instanceof Error
+          ? error.message
+          : tr("Unable to search saved family profiles.", "जतन केलेले कुटुंब प्रोफाइल शोधता आले नाहीत.")
+      );
+    }
+  };
+
+  const selectServiceNumberSuggestion = (serviceNumber: string) => {
+    setServiceNumberSuggestions([]);
+    setSuggestionsOpen(false);
+    setActiveSuggestionIndex(-1);
+    updateServiceman("number", serviceNumber);
+    void searchFamilyProfiles(serviceNumber);
+  };
+
+  const toggleSavedGuest = async (
+    profile: SavedGuestProfile,
+    selected: boolean
+  ) => {
+    if (!selected) {
+      const updated = guests.filter((guest) => guest.familyProfileId !== profile.id);
+      setGuests(updated);
+      setGuestCount(updated.length);
+      setGuestCountInput(String(updated.length));
+      return;
+    }
+    if (guests.some((guest) => guest.familyProfileId === profile.id)) {
+      return;
+    }
+
+    let document: File | null = null;
+    if (profile.has_document) {
+      try {
+        document = await fetchSavedProfileDocument(profile.id);
+      } catch (error) {
+        console.error("Saved guest document retrieval failed:", error);
+        showValidationMessage(
+          error instanceof Error
+            ? error.message
+            : tr("Unable to retrieve the saved guest document.", "जतन केलेले अतिथीचे ओळखपत्र मिळवता आले नाही.")
+        );
+      }
+    }
+    const savedGuest: Guest = {
+      familyProfileId: profile.id,
+      hasSavedDocument: profile.has_document && Boolean(document),
+      name: profile.guest_name,
+      gender: profile.guest_category,
+      actualGender: profile.gender,
+      relationship: profile.relationship,
+      mobile: profile.mobile_number ?? "",
+      address: profile.address ?? "",
+      relationshipProofType: profile.relationship_proof_type ?? "",
+      relationshipProofNumber: profile.relationship_proof_number ?? "",
+      aadhaar: profile.aadhaar_number ?? "",
+      document,
+    };
+    const matchingGuestIndex = guests.findIndex(
+      (item) =>
+        item.aadhaar &&
+        item.aadhaar === savedGuest.aadhaar
+    );
+    if (matchingGuestIndex >= 0) {
+      const updated = guests.map((item, index) =>
+        index === matchingGuestIndex
+          ? { ...savedGuest, id: item.id }
+          : item
+      );
+      setGuests(updated);
+      setGuestCount(updated.length);
+      setGuestCountInput(String(updated.length));
+      return;
+    }
+
+    const nonEmptyGuests = guests.filter((item) =>
+      item.name || item.relationship || item.mobile || item.aadhaar
+    );
+    const updated = [...nonEmptyGuests, savedGuest];
+    setGuests(updated);
+    setGuestCount(updated.length);
+    setGuestCountInput(String(updated.length));
+  };
+
+  const saveGuestProfileEdit = async () => {
+    if (!familyProfileEdit) {
+      return;
+    }
+    try {
+      const response = await apiFetch(
+        `http://localhost:5000/api/bookings/family-profiles/${familyProfileEdit.id}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(familyProfileEdit),
+        }
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || tr(
+          "Unable to update the saved guest profile.",
+          "जतन केलेले अतिथी प्रोफाइल अद्ययावत करता आले नाही."
+        ));
+      }
+      if (familyProfileDocument) {
+        const formData = new FormData();
+        formData.append("document", familyProfileDocument);
+        const documentResponse = await apiFetch(
+          `http://localhost:5000/api/bookings/family-profiles/${familyProfileEdit.id}/document`,
+          { method: "PUT", body: formData }
+        );
+        const documentData = await documentResponse.json();
+        if (!documentResponse.ok) {
+          throw new Error(documentData.message || tr(
+            "Profile details were saved, but the ID document could not be replaced.",
+            "प्रोफाइल माहिती जतन झाली, पण ओळखपत्र बदलता आले नाही."
+          ));
+        }
+      }
+      setSavedGuestProfiles((current) =>
+        current.map((profile) =>
+          profile.id === familyProfileEdit.id
+            ? {
+                ...profile,
+                ...familyProfileEdit,
+                has_document: profile.has_document || Boolean(familyProfileDocument),
+              }
+            : profile
+        )
+      );
+      setGuests((current) =>
+        current.map((guest) =>
+            guest.familyProfileId === familyProfileEdit.id
+              ? {
+                  ...guest,
+                  name: familyProfileEdit.guest_name,
+                  gender: familyProfileEdit.guest_category,
+                  actualGender: familyProfileEdit.gender,
+                  relationship: familyProfileEdit.relationship,
+                  mobile: familyProfileEdit.mobile_number,
+                  address: familyProfileEdit.address,
+                  aadhaar: familyProfileEdit.aadhaar_number,
+                  relationshipProofType: familyProfileEdit.relationship_proof_type,
+                  relationshipProofNumber: familyProfileEdit.relationship_proof_number,
+                  hasSavedDocument: familyProfileEdit.has_document || Boolean(familyProfileDocument),
+                  document: familyProfileDocument ?? guest.document,
+                }
+              : guest
+        )
+      );
+      setFamilyProfileEdit(null);
+      setFamilyProfileDocument(null);
+    } catch (error) {
+      console.error("Saved guest profile update failed:", error);
+      showValidationMessage(
+        error instanceof Error
+          ? error.message
+          : tr("Unable to update the saved guest profile.", "जतन केलेले अतिथी प्रोफाइल अद्ययावत करता आले नाही.")
+      );
+    }
+  };
+
+  const deleteSavedGuestProfile = async (profile: SavedGuestProfile) => {
+    if (!window.confirm(tr(
+      `Delete ${profile.guest_name} from future saved profiles? Past bookings will remain unchanged.`,
+      `${profile.guest_name} चे भविष्यातील जतन केलेले प्रोफाइल हटवायचे? मागील बुकिंग बदलणार नाहीत.`
+    ))) {
+      return;
+    }
+    try {
+      const response = await apiFetch(
+        `http://localhost:5000/api/bookings/family-profiles/${profile.id}`,
+        { method: "DELETE" }
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || tr(
+          "Unable to delete the saved guest profile.",
+          "जतन केलेले अतिथी प्रोफाइल हटवता आले नाही."
+        ));
+      }
+      const updatedProfiles = savedGuestProfiles.filter((item) => item.id !== profile.id);
+      setSavedGuestProfiles(updatedProfiles);
+      const updatedGuests = guests.filter((guest) => guest.familyProfileId !== profile.id);
+      setGuests(updatedGuests);
+      setGuestCount(updatedGuests.length);
+      setGuestCountInput(String(updatedGuests.length));
+      setFamilyProfileEdit(null);
+    } catch (error) {
+      console.error("Saved guest profile deletion failed:", error);
+      showValidationMessage(
+        error instanceof Error
+          ? error.message
+          : tr("Unable to delete the saved guest profile.", "जतन केलेले अतिथी प्रोफाइल हटवता आले नाही.")
+      );
+    }
   };
 
   const scanDocument = async (target: "booking-person" | number) => {
@@ -559,12 +954,30 @@ function Booking({
     field: keyof typeof serviceman,
     value: string
   ) => {
+    const serviceNumberChanged =
+      field === "number" &&
+      value.trim().toUpperCase() !== serviceman.number.trim().toUpperCase();
     setServiceman(
       (current) => ({
         ...current,
         [field]: value,
+        ...(serviceNumberChanged ? { document: null } : {}),
       })
     );
+    if (serviceNumberChanged) {
+      setSavedMemberProfile(null);
+      setSavedGuestProfiles([]);
+      setFamilyProfileSearch("idle");
+      setFamilyProfileEdit(null);
+      setFamilyProfileDocument(null);
+      setServiceNumberSuggestions([]);
+      setActiveSuggestionIndex(-1);
+      const updated = guests.filter((guest) => !guest.familyProfileId);
+      setGuests(updated);
+      setGuestCount(updated.length);
+      setGuestCountInput(String(updated.length));
+      return;
+    }
     setGuests((current) =>
       current.map((guest) =>
         guest.relationship === "SELF"
@@ -600,7 +1013,7 @@ function Booking({
 
     const count =
       Math.max(
-        1,
+        familyProfileSearch === "loaded" ? 0 : 1,
         Math.min(
           10,
           parsedCount
@@ -885,6 +1298,16 @@ function Booking({
   ================================== */
 
   const validateForm = () => {
+
+    if (guests.length === 0) {
+      showValidationMessage(
+        tr(
+          "Select at least one saved guest or add a guest to the booking.",
+          "किमान एक जतन केलेला अतिथी निवडा किंवा बुकिंगमध्ये अतिथी जोडा."
+        )
+      );
+      return false;
+    }
 
     if (
       !serviceman.number ||
@@ -1739,7 +2162,7 @@ function Booking({
 
         <div className="booking-grid">
 
-          <div className="form-field">
+          <div className="form-field service-number-autocomplete">
 
             <label>
               {tr(
@@ -1749,20 +2172,96 @@ function Booking({
             </label>
 
             <input
+              role={canManageFamilyProfiles ? "combobox" : undefined}
+              aria-autocomplete={canManageFamilyProfiles ? "list" : undefined}
+              aria-expanded={canManageFamilyProfiles ? suggestionsOpen : undefined}
+              aria-controls={canManageFamilyProfiles ? "service-number-suggestions" : undefined}
+              aria-activedescendant={
+                canManageFamilyProfiles && activeSuggestionIndex >= 0
+                  ? `service-number-option-${activeSuggestionIndex}`
+                  : undefined
+              }
               value={
                 serviceman.number
               }
-              onChange={(e) =>
+              onFocus={() => {
+                if (canManageFamilyProfiles) {
+                  setSuggestionsOpen(true);
+                }
+              }}
+              onBlur={() => setSuggestionsOpen(false)}
+              onKeyDown={(event) => {
+                if (!canManageFamilyProfiles) {
+                  return;
+                }
+                if (event.key === "ArrowDown" && serviceNumberSuggestions.length > 0) {
+                  event.preventDefault();
+                  setSuggestionsOpen(true);
+                  setActiveSuggestionIndex((current) =>
+                    Math.min(current + 1, serviceNumberSuggestions.length - 1)
+                  );
+                } else if (event.key === "ArrowUp" && serviceNumberSuggestions.length > 0) {
+                  event.preventDefault();
+                  setActiveSuggestionIndex((current) => Math.max(current - 1, 0));
+                } else if (
+                  event.key === "Enter" &&
+                  suggestionsOpen &&
+                  activeSuggestionIndex >= 0
+                ) {
+                  event.preventDefault();
+                  selectServiceNumberSuggestion(
+                    serviceNumberSuggestions[activeSuggestionIndex]
+                  );
+                } else if (event.key === "Escape") {
+                  setSuggestionsOpen(false);
+                }
+              }}
+              onChange={(e) => {
                 updateServiceman(
                   "number",
                   e.target.value
-                )
-              }
+                );
+                if (canManageFamilyProfiles) {
+                  setSuggestionsOpen(true);
+                }
+              }}
               placeholder={tr(
                 "Service / Registration No.",
                 "सेवा / नोंदणी क्रमांक"
               )}
             />
+            {canManageFamilyProfiles && suggestionsOpen && serviceNumberSuggestions.length > 0 && (
+              <div
+                className="service-number-suggestions"
+                id="service-number-suggestions"
+                role="listbox"
+                aria-label={tr("Matching Service Numbers", "जुळणारे सेवा क्रमांक")}
+              >
+                {serviceNumberSuggestions.map((serviceNumber, index) => (
+                  <button
+                    type="button"
+                    id={`service-number-option-${index}`}
+                    role="option"
+                    aria-selected={activeSuggestionIndex === index}
+                    className={
+                      activeSuggestionIndex === index
+                        ? "service-number-suggestion active"
+                        : "service-number-suggestion"
+                    }
+                    key={serviceNumber}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => selectServiceNumberSuggestion(serviceNumber)}
+                  >
+                    {serviceNumber}
+                  </button>
+                ))}
+              </div>
+            )}
+            {canManageFamilyProfiles && familyProfileSearch === "loading" && (
+              <small className="service-number-loading">
+                {tr("Loading saved details…", "जतन केलेली माहिती लोड होत आहे…")}
+              </small>
+            )}
 
           </div>
 
@@ -1990,7 +2489,7 @@ function Booking({
 
           <input
             type="number"
-            min="1"
+            min={familyProfileSearch === "loaded" ? "0" : "1"}
             max="10"
             value={guestCountInput}
             onChange={(event) =>
@@ -2026,6 +2525,215 @@ function Booking({
 
         </div>
 
+        {canManageFamilyProfiles && familyProfileSearch === "loaded" && (
+          <div className="saved-family-profiles">
+            <h3>{tr("Saved family profiles", "जतन केलेले कुटुंब प्रोफाइल")}</h3>
+            {savedMemberProfile && (
+              <p>
+                {tr(
+                  "Service member details were filled from the saved profile. Select guests for this booking below.",
+                  "सेवा सदस्याची माहिती जतन केलेल्या प्रोफाइलमधून भरली आहे. या बुकिंगसाठी खालील अतिथी निवडा."
+                )}
+              </p>
+            )}
+            {savedGuestProfiles.length === 0 ? (
+              <p>{tr("No saved guests found. Add guests below to save them for future bookings.", "जतन केलेले अतिथी आढळले नाहीत. भविष्यातील बुकिंगसाठी खाली अतिथी जोडा.")}</p>
+            ) : (
+              <div className="saved-family-profile-list">
+                {savedGuestProfiles.map((profile) => {
+                  const selected = guests.some(
+                    (guest) => guest.familyProfileId === profile.id
+                  );
+                  return (
+                    <div className="saved-family-profile" key={profile.id}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          onChange={(event) =>
+                            void toggleSavedGuest(profile, event.target.checked)
+                          }
+                        />
+                        <span>
+                          <strong>{profile.guest_name}</strong>
+                          {" — "}
+                          {profile.relationship}
+                          {profile.has_document
+                            ? ` · ${tr("ID document saved", "ओळखपत्र जतन केले")}`
+                            : ""}
+                        </span>
+                      </label>
+                      <div className="saved-family-profile-actions">
+                        <button
+                          type="button"
+                          className="secondary-action"
+                          onClick={() => {
+                            setFamilyProfileEdit({
+                              id: profile.id,
+                              guest_name: profile.guest_name,
+                              gender: profile.gender,
+                              guest_category: profile.guest_category,
+                              relationship: profile.relationship,
+                              mobile_number: profile.mobile_number,
+                              address: profile.address ?? "",
+                              aadhaar_number: profile.aadhaar_number,
+                              relationship_proof_type: profile.relationship_proof_type ?? "",
+                              relationship_proof_number: profile.relationship_proof_number ?? "",
+                              has_document: profile.has_document,
+                            });
+                            setFamilyProfileDocument(null);
+                          }}
+                        >
+                          {tr("Edit", "संपादित करा")}
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-action"
+                          onClick={() => void deleteSavedGuestProfile(profile)}
+                        >
+                          {tr("Delete", "हटवा")}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {familyProfileEdit && (
+              <div className="saved-family-profile-editor">
+                <h4>{tr("Edit saved guest", "जतन केलेला अतिथी संपादित करा")}</h4>
+                <div className="booking-grid">
+                  <label className="form-field">
+                    {tr("Name", "नाव")}
+                    <input
+                      value={familyProfileEdit.guest_name}
+                      onChange={(event) => setFamilyProfileEdit((current) =>
+                        current ? { ...current, guest_name: event.target.value } : current
+                      )}
+                    />
+                  </label>
+                  <label className="form-field">
+                    {tr("Relationship", "नाते")}
+                    <select
+                      value={familyProfileEdit.relationship}
+                      onChange={(event) => setFamilyProfileEdit((current) =>
+                        current ? { ...current, relationship: event.target.value } : current
+                      )}
+                    >
+                      {["SELF", "WIFE", "CHILD", "GUEST", "SON", "DAUGHTER", "MOTHER", "FATHER", "OTHER"].map((item) =>
+                        <option key={item} value={item}>{item}</option>
+                      )}
+                    </select>
+                  </label>
+                  <label className="form-field">
+                    {tr("Category", "वर्ग")}
+                    <select
+                      value={familyProfileEdit.guest_category}
+                      onChange={(event) => setFamilyProfileEdit((current) =>
+                        current ? { ...current, guest_category: event.target.value } : current
+                      )}
+                    >
+                      {["MALE", "FEMALE", "CHILD", "GUEST"].map((item) =>
+                        <option key={item} value={item}>{item}</option>
+                      )}
+                    </select>
+                  </label>
+                  <label className="form-field">
+                    {tr("Gender", "लिंग")}
+                    <select
+                      value={familyProfileEdit.gender}
+                      onChange={(event) => setFamilyProfileEdit((current) =>
+                        current ? { ...current, gender: event.target.value } : current
+                      )}
+                    >
+                      <option value="MALE">{tr("Male", "पुरुष")}</option>
+                      <option value="FEMALE">{tr("Female", "महिला")}</option>
+                    </select>
+                  </label>
+                  <label className="form-field">
+                    {tr("Mobile", "मोबाईल")}
+                    <input
+                      inputMode="numeric"
+                      maxLength={10}
+                      value={familyProfileEdit.mobile_number}
+                      onChange={(event) => setFamilyProfileEdit((current) =>
+                        current ? { ...current, mobile_number: event.target.value.replace(/\D/g, "") } : current
+                      )}
+                    />
+                  </label>
+                  <label className="form-field">
+                    {tr("Aadhaar", "आधार")}
+                    <input
+                      inputMode="numeric"
+                      maxLength={12}
+                      value={familyProfileEdit.aadhaar_number}
+                      onChange={(event) => setFamilyProfileEdit((current) =>
+                        current ? { ...current, aadhaar_number: event.target.value.replace(/\D/g, "") } : current
+                      )}
+                    />
+                  </label>
+                  <label className="form-field">
+                    {tr("Address", "पत्ता")}
+                    <input
+                      value={familyProfileEdit.address}
+                      onChange={(event) => setFamilyProfileEdit((current) =>
+                        current ? { ...current, address: event.target.value } : current
+                      )}
+                    />
+                  </label>
+                  <label className="form-field">
+                    {tr("Relationship proof type", "नातेसंबंधाचा पुरावा")}
+                    <select
+                      value={familyProfileEdit.relationship_proof_type}
+                      onChange={(event) => setFamilyProfileEdit((current) =>
+                        current ? { ...current, relationship_proof_type: event.target.value } : current
+                      )}
+                    >
+                      <option value="">{tr("Select proof", "पुरावा निवडा")}</option>
+                      {relationshipProofOptions.map((item) =>
+                        <option key={item} value={item}>{item}</option>
+                      )}
+                    </select>
+                  </label>
+                  <label className="form-field">
+                    {tr("Relationship proof number", "नातेसंबंध पुरावा क्रमांक")}
+                    <input
+                      value={familyProfileEdit.relationship_proof_number}
+                      onChange={(event) => setFamilyProfileEdit((current) =>
+                        current ? { ...current, relationship_proof_number: event.target.value } : current
+                      )}
+                    />
+                  </label>
+                  <label className="form-field full">
+                    {tr("Replace saved ID document", "जतन केलेले ओळखपत्र बदला")}
+                    <input
+                      type="file"
+                      accept="application/pdf,image/jpeg,image/png"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0] ?? null;
+                        if (file && file.size > 5 * 1024 * 1024) {
+                          showValidationMessage(tr("Each document must be 5 MB or smaller.", "प्रत्येक दस्तऐवज ५ MB किंवा त्यापेक्षा कमी असावा."));
+                          event.target.value = "";
+                          return;
+                        }
+                        setFamilyProfileDocument(file);
+                      }}
+                    />
+                    {familyProfileDocument?.name ?? (familyProfileEdit.has_document ? tr("Current document will be kept unless replaced.", "बदलले नाही तर सध्याचे ओळखपत्र जतन राहील.") : "")}
+                  </label>
+                </div>
+                <div className="saved-family-profile-actions">
+                  <button type="button" className="secondary-action" onClick={() => void saveGuestProfileEdit()}>
+                    {tr("Save profile", "प्रोफाइल जतन करा")}
+                  </button>
+                  <button type="button" className="secondary-action" onClick={() => setFamilyProfileEdit(null)}>
+                    {tr("Cancel", "रद्द करा")}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {guests.map(
           (

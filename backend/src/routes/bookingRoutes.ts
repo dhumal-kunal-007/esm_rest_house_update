@@ -28,6 +28,23 @@ const bookingDocumentUpload = multer({
         parts: 12,
     },
 });
+const familyProfileDocumentUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+        fileSize: 5 * 1024 * 1024,
+        files: 1,
+        fields: 0,
+    },
+}).single("document");
+
+const canManageFamilyProfiles = (
+    req: { authUser?: { role: string } }
+): boolean =>
+    req.authUser?.role === "ADMIN" ||
+    req.authUser?.role === "RECEPTIONIST";
+
+const normalizeServiceNumber = (value: unknown): string =>
+    typeof value === "string" ? value.trim().toUpperCase() : "";
 
 const parseBookingFiles: RequestHandler = (req, res, next) => {
     bookingDocumentUpload.any()(req, res, (error: unknown) => {
@@ -235,6 +252,74 @@ router.post("/", parseBookingFiles, async (req, res) => {
             });
         }
 
+        const normalizedServiceNumber = normalizeServiceNumber(
+            service_member.service_number
+        );
+        const familyProfileIds = guests
+            .map((guest: { family_profile_id?: unknown }) =>
+                typeof guest?.family_profile_id === "string"
+                    ? guest.family_profile_id
+                    : null
+            )
+            .filter((profileId: string | null): profileId is string => profileId !== null);
+        if (
+            familyProfileIds.some(
+                (profileId: string) =>
+                    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+                        .test(profileId)
+            )
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "A selected saved guest profile ID is invalid.",
+            });
+        }
+        if (familyProfileIds.length > 0 && !canManageFamilyProfiles(req)) {
+            return res.status(403).json({
+                success: false,
+                message: "Only an ADMIN or Receptionist can reuse saved family profiles.",
+            });
+        }
+
+        const savedMemberResult = await pool.query(
+            `
+            SELECT id, document_content_type IS NOT NULL AS has_document
+            FROM service_member_profiles
+            WHERE service_number = $1
+            `,
+            [normalizedServiceNumber]
+        );
+        const savedMember = savedMemberResult.rows[0] ?? null;
+        const savedProfilesResult = familyProfileIds.length > 0 && savedMember
+            ? await pool.query(
+                `
+                SELECT id, document_content_type IS NOT NULL AS has_document
+                FROM service_member_guest_profiles
+                WHERE service_member_id = $1
+                  AND id = ANY($2::UUID[])
+                `,
+                [savedMember.id, familyProfileIds]
+            )
+            : { rows: [] as Array<{ id: string; has_document: boolean }> };
+        const savedProfileIds = new Set(
+            savedProfilesResult.rows.map((row) => String(row.id))
+        );
+        const savedProfileDocumentIds = new Set(
+            savedProfilesResult.rows
+                .filter((row) => row.has_document)
+                .map((row) => String(row.id))
+        );
+
+        if (
+            familyProfileIds.length !== new Set(familyProfileIds).size ||
+            familyProfileIds.some((profileId: string) => !savedProfileIds.has(profileId))
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "A selected saved guest profile is unavailable for this Service Number.",
+            });
+        }
+
         for (
             let index = 0;
             index < guests.length;
@@ -362,14 +447,20 @@ router.post("/", parseBookingFiles, async (req, res) => {
         }
 
         const requiredDocumentFields = [
-            "booking_person_document",
-            ...guests.map((_: unknown, index: number) =>
-                `occupant_document_${index}`
-            ),
+            ...(seenDocumentFields.has("booking_person_document") ||
+                savedMember?.has_document
+                ? []
+                : ["booking_person_document"]),
+            ...guests.flatMap((guest: { family_profile_id?: string }, index: number) => {
+                const field = `occupant_document_${index}`;
+                return seenDocumentFields.has(field) ||
+                    (guest.family_profile_id &&
+                        savedProfileDocumentIds.has(guest.family_profile_id))
+                    ? []
+                    : [field];
+            }),
         ];
-        const missingDocument = requiredDocumentFields.find(
-            (field) => !seenDocumentFields.has(field)
-        );
+        const missingDocument = requiredDocumentFields[0];
         if (missingDocument) {
             return res.status(400).json({
                 success: false,
@@ -734,6 +825,72 @@ router.post("/", parseBookingFiles, async (req, res) => {
                 ]
             );
 
+        const bookingPersonFile = uploadedFiles.find(
+            (file) => file.fieldname === "booking_person_document"
+        );
+        const encryptedBookingPersonDocument = bookingPersonFile
+            ? encryptBookingDocument(bookingPersonFile.buffer, documentKey)
+            : null;
+        const familyMemberResult = await client.query(
+            `
+            INSERT INTO service_member_profiles (
+                service_number,
+                rank,
+                full_name,
+                mobile_number,
+                address,
+                aadhaar_number,
+                document_content_type,
+                document_encrypted_content,
+                document_iv,
+                document_auth_tag,
+                created_by,
+                updated_by
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
+            ON CONFLICT (service_number)
+            DO UPDATE SET
+                rank = EXCLUDED.rank,
+                full_name = EXCLUDED.full_name,
+                mobile_number = EXCLUDED.mobile_number,
+                address = EXCLUDED.address,
+                aadhaar_number = EXCLUDED.aadhaar_number,
+                document_content_type = COALESCE(
+                    EXCLUDED.document_content_type,
+                    service_member_profiles.document_content_type
+                ),
+                document_encrypted_content = COALESCE(
+                    EXCLUDED.document_encrypted_content,
+                    service_member_profiles.document_encrypted_content
+                ),
+                document_iv = COALESCE(
+                    EXCLUDED.document_iv,
+                    service_member_profiles.document_iv
+                ),
+                document_auth_tag = COALESCE(
+                    EXCLUDED.document_auth_tag,
+                    service_member_profiles.document_auth_tag
+                ),
+                updated_by = EXCLUDED.updated_by,
+                updated_at = CURRENT_TIMESTAMP
+            RETURNING id
+            `,
+            [
+                normalizedServiceNumber,
+                service_member.rank.trim(),
+                service_member.full_name.trim(),
+                service_member.mobile_number,
+                service_member.address.trim(),
+                service_member.aadhaar_number,
+                bookingPersonFile?.mimetype ?? null,
+                encryptedBookingPersonDocument?.encryptedContent ?? null,
+                encryptedBookingPersonDocument?.iv ?? null,
+                encryptedBookingPersonDocument?.authTag ?? null,
+                req.authUser?.id ?? created_by,
+            ]
+        );
+        const familyMemberId = familyMemberResult.rows[0].id;
+
         /* =========================================
            CREATE GUESTS + BOOKING_GUESTS
         ========================================= */
@@ -900,17 +1057,188 @@ router.post("/", parseBookingFiles, async (req, res) => {
 
         }
 
-        if (documentKey) {
-            for (const file of uploadedFiles) {
-                const guestDocumentMatch =
-                    /^occupant_document_(\d+)$/.exec(file.fieldname);
-                const guestIndex = guestDocumentMatch
-                    ? Number(guestDocumentMatch[1])
-                    : -1;
-                const encrypted = encryptBookingDocument(
-                    file.buffer,
-                    documentKey
+        if (bookingPersonFile) {
+            await client.query(
+                `
+                INSERT INTO booking_documents (
+                    id, booking_id, guest_id, person_type, content_type,
+                    encrypted_content, iv, auth_tag, uploaded_by
+                )
+                VALUES ($1, $2, NULL, 'BOOKING_PERSON', $3, $4, $5, $6, $7)
+                `,
+                [
+                    randomUUID(),
+                    booking.id,
+                    bookingPersonFile.mimetype,
+                    encryptedBookingPersonDocument!.encryptedContent,
+                    encryptedBookingPersonDocument!.iv,
+                    encryptedBookingPersonDocument!.authTag,
+                    req.authUser?.id ?? created_by,
+                ]
+            );
+        } else {
+            await client.query(
+                `
+                INSERT INTO booking_documents (
+                    id, booking_id, guest_id, person_type, content_type,
+                    encrypted_content, iv, auth_tag, uploaded_by
+                )
+                SELECT
+                    $1, $2, NULL, 'BOOKING_PERSON', document_content_type,
+                    document_encrypted_content, document_iv, document_auth_tag, $3
+                FROM service_member_profiles
+                WHERE id = $4
+                  AND document_content_type IS NOT NULL
+                `,
+                [
+                    randomUUID(),
+                    booking.id,
+                    req.authUser?.id ?? created_by,
+                    familyMemberId,
+                ]
+            );
+        }
+
+        for (let index = 0; index < guests.length; index++) {
+            const guest = guests[index];
+            const familyProfileId =
+                typeof guest.family_profile_id === "string"
+                    ? guest.family_profile_id
+                    : null;
+            const guestFile = uploadedFiles.find(
+                (file) => file.fieldname === `occupant_document_${index}`
+            );
+            const encryptedGuestDocument = guestFile
+                ? encryptBookingDocument(guestFile.buffer, documentKey)
+                : null;
+            const actualGender = ["CHILD", "GUEST"].includes(
+                String(guest.gender).trim().toUpperCase()
+            )
+                ? String(guest.actualGender).trim().toUpperCase()
+                : String(guest.gender).trim().toUpperCase();
+            const identityKey = `AADHAAR:${String(guest.aadhaar).trim()}`;
+
+            let familyGuestResult;
+            if (familyProfileId) {
+                familyGuestResult = await client.query(
+                    `
+                    UPDATE service_member_guest_profiles
+                    SET
+                        identity_key = $3,
+                        guest_name = $4,
+                        gender = $5,
+                        guest_category = $6,
+                        relationship = $7,
+                        mobile_number = $8,
+                        address = $9,
+                        aadhaar_number = $10,
+                        relationship_proof_type = $11,
+                        relationship_proof_number = $12,
+                        document_content_type = COALESCE($13, document_content_type),
+                        document_encrypted_content = COALESCE($14, document_encrypted_content),
+                        document_iv = COALESCE($15, document_iv),
+                        document_auth_tag = COALESCE($16, document_auth_tag),
+                        updated_by = $17,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = $1
+                      AND service_member_id = $2
+                    RETURNING id
+                    `,
+                    [
+                        familyProfileId,
+                        familyMemberId,
+                        identityKey,
+                        String(guest.name).trim(),
+                        actualGender,
+                        String(guest.gender).trim().toUpperCase(),
+                        String(guest.relationship).trim().toUpperCase(),
+                        guest.mobile,
+                        guest.address || null,
+                        String(guest.aadhaar).trim(),
+                        guest.relationshipProofType || null,
+                        guest.relationshipProofNumber || null,
+                        guestFile?.mimetype ?? null,
+                        encryptedGuestDocument?.encryptedContent ?? null,
+                        encryptedGuestDocument?.iv ?? null,
+                        encryptedGuestDocument?.authTag ?? null,
+                        req.authUser?.id ?? created_by,
+                    ]
                 );
+            } else {
+                familyGuestResult = await client.query(
+                    `
+                    INSERT INTO service_member_guest_profiles (
+                        service_member_id, identity_key, guest_name, gender,
+                        guest_category, relationship, mobile_number, address,
+                        aadhaar_number, relationship_proof_type,
+                        relationship_proof_number, document_content_type,
+                        document_encrypted_content, document_iv, document_auth_tag,
+                        created_by, updated_by
+                    )
+                    VALUES (
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+                        $12, $13, $14, $15, $16, $16
+                    )
+                    ON CONFLICT (service_member_id, identity_key)
+                    DO UPDATE SET
+                        guest_name = EXCLUDED.guest_name,
+                        gender = EXCLUDED.gender,
+                        guest_category = EXCLUDED.guest_category,
+                        relationship = EXCLUDED.relationship,
+                        mobile_number = EXCLUDED.mobile_number,
+                        address = EXCLUDED.address,
+                        aadhaar_number = EXCLUDED.aadhaar_number,
+                        relationship_proof_type = EXCLUDED.relationship_proof_type,
+                        relationship_proof_number = EXCLUDED.relationship_proof_number,
+                        document_content_type = COALESCE(
+                            EXCLUDED.document_content_type,
+                            service_member_guest_profiles.document_content_type
+                        ),
+                        document_encrypted_content = COALESCE(
+                            EXCLUDED.document_encrypted_content,
+                            service_member_guest_profiles.document_encrypted_content
+                        ),
+                        document_iv = COALESCE(
+                            EXCLUDED.document_iv,
+                            service_member_guest_profiles.document_iv
+                        ),
+                        document_auth_tag = COALESCE(
+                            EXCLUDED.document_auth_tag,
+                            service_member_guest_profiles.document_auth_tag
+                        ),
+                        updated_by = EXCLUDED.updated_by,
+                        updated_at = CURRENT_TIMESTAMP
+                    RETURNING id
+                    `,
+                    [
+                        familyMemberId,
+                        identityKey,
+                        String(guest.name).trim(),
+                        actualGender,
+                        String(guest.gender).trim().toUpperCase(),
+                        String(guest.relationship).trim().toUpperCase(),
+                        guest.mobile,
+                        guest.address || null,
+                        String(guest.aadhaar).trim(),
+                        guest.relationshipProofType || null,
+                        guest.relationshipProofNumber || null,
+                        guestFile?.mimetype ?? null,
+                        encryptedGuestDocument?.encryptedContent ?? null,
+                        encryptedGuestDocument?.iv ?? null,
+                        encryptedGuestDocument?.authTag ?? null,
+                        req.authUser?.id ?? created_by,
+                    ]
+                );
+            }
+
+            const savedFamilyGuestId = familyGuestResult.rows[0]?.id;
+            if (!savedFamilyGuestId) {
+                throw new Error(
+                    "The saved guest profile does not belong to this Service Number."
+                );
+            }
+
+            if (guestFile) {
                 await client.query(
                     `
                     INSERT INTO booking_documents (
@@ -929,17 +1257,35 @@ router.post("/", parseBookingFiles, async (req, res) => {
                     [
                         randomUUID(),
                         booking.id,
-                        guestIndex < 0
-                            ? null
-                            : savedGuests[guestIndex].id,
-                        guestIndex < 0
-                            ? "BOOKING_PERSON"
-                            : "OCCUPANT",
-                        file.mimetype,
-                        encrypted.encryptedContent,
-                        encrypted.iv,
-                        encrypted.authTag,
+                        savedGuests[index].id,
+                        "OCCUPANT",
+                        guestFile.mimetype,
+                        encryptedGuestDocument!.encryptedContent,
+                        encryptedGuestDocument!.iv,
+                        encryptedGuestDocument!.authTag,
                         req.authUser?.id ?? created_by,
+                    ]
+                );
+            } else {
+                await client.query(
+                    `
+                    INSERT INTO booking_documents (
+                        id, booking_id, guest_id, person_type, content_type,
+                        encrypted_content, iv, auth_tag, uploaded_by
+                    )
+                    SELECT
+                        $1, $2, $3, 'OCCUPANT', document_content_type,
+                        document_encrypted_content, document_iv, document_auth_tag, $4
+                    FROM service_member_guest_profiles
+                    WHERE id = $5
+                      AND document_content_type IS NOT NULL
+                    `,
+                    [
+                        randomUUID(),
+                        booking.id,
+                        savedGuests[index].id,
+                        req.authUser?.id ?? created_by,
+                        savedFamilyGuestId,
                     ]
                 );
             }
@@ -991,6 +1337,12 @@ router.post("/", parseBookingFiles, async (req, res) => {
                 success: false,
                 message:
                     "The database is missing required booking or document updates. Ask the administrator to apply the related SQL migrations, then try again.",
+            });
+        }
+        if (postgresErrorCode === "23505") {
+            return res.status(409).json({
+                success: false,
+                message: "A saved guest under this Service Number already uses that Aadhaar number.",
             });
         }
 
@@ -1147,6 +1499,70 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
+
+        const normalizedServiceNumber = normalizeServiceNumber(
+            serviceMember.service_number
+        );
+        const familyProfileIds = guests
+            .map((guest: { family_profile_id?: unknown }) =>
+                typeof guest?.family_profile_id === "string"
+                    ? guest.family_profile_id
+                    : null
+            )
+            .filter((profileId: string | null): profileId is string => profileId !== null);
+        if (
+            familyProfileIds.some(
+                (profileId: string) =>
+                    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+                        .test(profileId)
+            )
+        ) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({
+                success: false,
+                message: "A selected saved guest profile ID is invalid.",
+            });
+        }
+        if (familyProfileIds.length > 0 && !canManageFamilyProfiles(req)) {
+            await client.query("ROLLBACK");
+            return res.status(403).json({
+                success: false,
+                message: "Only an ADMIN or Receptionist can reuse saved family profiles.",
+            });
+        }
+        const savedMemberResult = await client.query(
+            `
+            SELECT id
+            FROM service_member_profiles
+            WHERE service_number = $1
+            `,
+            [normalizedServiceNumber]
+        );
+        const savedMemberId = savedMemberResult.rows[0]?.id ?? null;
+        const savedProfilesResult = familyProfileIds.length > 0 && savedMemberId
+            ? await client.query(
+                `
+                SELECT id
+                FROM service_member_guest_profiles
+                WHERE service_member_id = $1
+                  AND id = ANY($2::UUID[])
+                `,
+                [savedMemberId, familyProfileIds]
+            )
+            : { rows: [] as Array<{ id: string }> };
+        const savedProfileIds = new Set(
+            savedProfilesResult.rows.map((row) => String(row.id))
+        );
+        if (
+            familyProfileIds.length !== new Set(familyProfileIds).size ||
+            familyProfileIds.some((profileId: string) => !savedProfileIds.has(profileId))
+        ) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({
+                success: false,
+                message: "A selected saved guest profile is unavailable for this Service Number.",
+            });
+        }
 
         const bookingResult = await client.query(
             `
@@ -1465,6 +1881,67 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
             ]
         );
 
+        const bookingPersonFile = uploadedFiles.find(
+            (file) => file.fieldname === "booking_person_document"
+        );
+        const encryptedBookingPersonDocument = bookingPersonFile
+            ? encryptBookingDocument(
+                bookingPersonFile.buffer,
+                getDocumentEncryptionKey()
+            )
+            : null;
+        const familyMemberResult = await client.query(
+            `
+            INSERT INTO service_member_profiles (
+                service_number, rank, full_name, mobile_number, address,
+                aadhaar_number, document_content_type,
+                document_encrypted_content, document_iv, document_auth_tag,
+                created_by, updated_by
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
+            ON CONFLICT (service_number)
+            DO UPDATE SET
+                rank = EXCLUDED.rank,
+                full_name = EXCLUDED.full_name,
+                mobile_number = EXCLUDED.mobile_number,
+                address = EXCLUDED.address,
+                aadhaar_number = EXCLUDED.aadhaar_number,
+                document_content_type = COALESCE(
+                    EXCLUDED.document_content_type,
+                    service_member_profiles.document_content_type
+                ),
+                document_encrypted_content = COALESCE(
+                    EXCLUDED.document_encrypted_content,
+                    service_member_profiles.document_encrypted_content
+                ),
+                document_iv = COALESCE(
+                    EXCLUDED.document_iv,
+                    service_member_profiles.document_iv
+                ),
+                document_auth_tag = COALESCE(
+                    EXCLUDED.document_auth_tag,
+                    service_member_profiles.document_auth_tag
+                ),
+                updated_by = EXCLUDED.updated_by,
+                updated_at = CURRENT_TIMESTAMP
+            RETURNING id
+            `,
+            [
+                normalizedServiceNumber,
+                serviceMember.rank.trim(),
+                serviceMember.full_name.trim(),
+                serviceMember.mobile_number,
+                serviceMember.address.trim(),
+                serviceMember.aadhaar_number || null,
+                bookingPersonFile?.mimetype ?? null,
+                encryptedBookingPersonDocument?.encryptedContent ?? null,
+                encryptedBookingPersonDocument?.iv ?? null,
+                encryptedBookingPersonDocument?.authTag ?? null,
+                userId,
+            ]
+        );
+        const familyMemberId = familyMemberResult.rows[0].id;
+
         if (bookingTermsChanged) {
             await client.query(
                 "DELETE FROM booking_pricing WHERE booking_id = $1",
@@ -1556,6 +2033,186 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
             }
         }
 
+        for (let index = 0; index < guests.length; index++) {
+            const guest = guests[index];
+            const guestFile = uploadedFiles.find(
+                (file) => file.fieldname === `occupant_document_${index}`
+            );
+            const encryptedGuestDocument = guestFile
+                ? encryptBookingDocument(
+                    guestFile.buffer,
+                    getDocumentEncryptionKey()
+                )
+                : null;
+            const actualGender = ["CHILD", "GUEST"].includes(
+                String(guest.gender).trim().toUpperCase()
+            )
+                ? String(guest.actualGender).trim().toUpperCase()
+                : String(guest.gender).trim().toUpperCase();
+            const aadhaar = String(guest.aadhaar ?? "").trim();
+            const identityKey = aadhaar
+                ? `AADHAAR:${aadhaar}`
+                : `LEGACY:${guest.id ?? savedGuests[index].id}`;
+            const familyProfileId =
+                typeof guest.family_profile_id === "string"
+                    ? guest.family_profile_id
+                    : null;
+
+            const familyGuestResult = familyProfileId
+                ? await client.query(
+                    `
+                    UPDATE service_member_guest_profiles
+                    SET
+                        identity_key = $3,
+                        guest_name = $4,
+                        gender = $5,
+                        guest_category = $6,
+                        relationship = $7,
+                        mobile_number = $8,
+                        address = $9,
+                        aadhaar_number = NULLIF($10, ''),
+                        relationship_proof_type = $11,
+                        relationship_proof_number = $12,
+                        document_content_type = COALESCE($13, document_content_type),
+                        document_encrypted_content = COALESCE($14, document_encrypted_content),
+                        document_iv = COALESCE($15, document_iv),
+                        document_auth_tag = COALESCE($16, document_auth_tag),
+                        updated_by = $17,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = $1 AND service_member_id = $2
+                    RETURNING id
+                    `,
+                    [
+                        familyProfileId,
+                        familyMemberId,
+                        identityKey,
+                        String(guest.name).trim(),
+                        actualGender,
+                        String(guest.gender).trim().toUpperCase(),
+                        String(guest.relationship).trim().toUpperCase(),
+                        guest.mobile,
+                        guest.address || null,
+                        aadhaar,
+                        guest.relationshipProofType || null,
+                        guest.relationshipProofNumber || null,
+                        guestFile?.mimetype ?? null,
+                        encryptedGuestDocument?.encryptedContent ?? null,
+                        encryptedGuestDocument?.iv ?? null,
+                        encryptedGuestDocument?.authTag ?? null,
+                        userId,
+                    ]
+                )
+                : await client.query(
+                    `
+                    INSERT INTO service_member_guest_profiles (
+                        service_member_id, identity_key, guest_name, gender,
+                        guest_category, relationship, mobile_number, address,
+                        aadhaar_number, relationship_proof_type,
+                        relationship_proof_number, document_content_type,
+                        document_encrypted_content, document_iv, document_auth_tag,
+                        created_by, updated_by
+                    )
+                    VALUES (
+                        $1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''),
+                        $10, $11, $12, $13, $14, $15, $16, $16
+                    )
+                    ON CONFLICT (service_member_id, identity_key)
+                    DO UPDATE SET
+                        guest_name = EXCLUDED.guest_name,
+                        gender = EXCLUDED.gender,
+                        guest_category = EXCLUDED.guest_category,
+                        relationship = EXCLUDED.relationship,
+                        mobile_number = EXCLUDED.mobile_number,
+                        address = EXCLUDED.address,
+                        aadhaar_number = EXCLUDED.aadhaar_number,
+                        relationship_proof_type = EXCLUDED.relationship_proof_type,
+                        relationship_proof_number = EXCLUDED.relationship_proof_number,
+                        document_content_type = COALESCE(
+                            EXCLUDED.document_content_type,
+                            service_member_guest_profiles.document_content_type
+                        ),
+                        document_encrypted_content = COALESCE(
+                            EXCLUDED.document_encrypted_content,
+                            service_member_guest_profiles.document_encrypted_content
+                        ),
+                        document_iv = COALESCE(
+                            EXCLUDED.document_iv,
+                            service_member_guest_profiles.document_iv
+                        ),
+                        document_auth_tag = COALESCE(
+                            EXCLUDED.document_auth_tag,
+                            service_member_guest_profiles.document_auth_tag
+                        ),
+                        updated_by = EXCLUDED.updated_by,
+                        updated_at = CURRENT_TIMESTAMP
+                    RETURNING id
+                    `,
+                    [
+                        familyMemberId,
+                        identityKey,
+                        String(guest.name).trim(),
+                        actualGender,
+                        String(guest.gender).trim().toUpperCase(),
+                        String(guest.relationship).trim().toUpperCase(),
+                        guest.mobile,
+                        guest.address || null,
+                        aadhaar,
+                        guest.relationshipProofType || null,
+                        guest.relationshipProofNumber || null,
+                        guestFile?.mimetype ?? null,
+                        encryptedGuestDocument?.encryptedContent ?? null,
+                        encryptedGuestDocument?.iv ?? null,
+                        encryptedGuestDocument?.authTag ?? null,
+                        userId,
+                    ]
+                );
+
+            const savedFamilyGuestId = familyGuestResult.rows[0]?.id;
+            if (!savedFamilyGuestId) {
+                await client.query("ROLLBACK");
+                return res.status(400).json({
+                    success: false,
+                    message: "A selected saved guest profile is no longer available.",
+                });
+            }
+
+            if (!guestFile && familyProfileId) {
+                const hasBookingDocument = await client.query(
+                    `
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM booking_documents
+                        WHERE booking_id = $1 AND guest_id = $2
+                    ) AS has_document
+                    `,
+                    [booking.id, savedGuests[index].id]
+                );
+                if (!hasBookingDocument.rows[0].has_document) {
+                    await client.query(
+                        `
+                        INSERT INTO booking_documents (
+                            id, booking_id, guest_id, person_type, content_type,
+                            encrypted_content, iv, auth_tag, uploaded_by
+                        )
+                        SELECT
+                            $1, $2, $3, 'OCCUPANT', document_content_type,
+                            document_encrypted_content, document_iv,
+                            document_auth_tag, $4
+                        FROM service_member_guest_profiles
+                        WHERE id = $5 AND document_content_type IS NOT NULL
+                        `,
+                        [
+                            randomUUID(),
+                            booking.id,
+                            savedGuests[index].id,
+                            userId,
+                            savedFamilyGuestId,
+                        ]
+                    );
+                }
+            }
+        }
+
         await client.query("COMMIT");
         return res.json({
             success: true,
@@ -1570,6 +2227,17 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
         });
     } catch (error) {
         await client.query("ROLLBACK");
+        if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "23505"
+        ) {
+            return res.status(409).json({
+                success: false,
+                message: "A saved guest under this Service Number already uses that Aadhaar number.",
+            });
+        }
         console.error("Booking update error:", error);
         return res.status(500).json({
             success: false,
@@ -2746,6 +3414,453 @@ router.post("/:bookingId/pricing", async (req, res) => {
         });
     } finally {
         client.release();
+    }
+});
+
+router.get("/family-profiles/suggestions", async (req, res) => {
+    if (!canManageFamilyProfiles(req)) {
+        return res.status(403).json({
+            success: false,
+            message: "Only an ADMIN or Receptionist can search saved family profiles.",
+        });
+    }
+
+    const prefix = normalizeServiceNumber(req.query.service_number);
+    if (!prefix) {
+        return res.json({ success: true, serviceNumbers: [] });
+    }
+    if (prefix.length > 100) {
+        return res.status(400).json({
+            success: false,
+            message: "The Army/Service Number search is too long.",
+        });
+    }
+
+    res.set("Cache-Control", "no-store");
+    try {
+        const result = await pool.query(
+            `
+            SELECT service_number
+            FROM service_member_profiles
+            WHERE LEFT(service_number, LENGTH($1)) = $1
+            ORDER BY service_number
+            LIMIT 10
+            `,
+            [prefix]
+        );
+        return res.json({
+            success: true,
+            serviceNumbers: result.rows.map((row) => row.service_number),
+        });
+    } catch (error) {
+        console.error("Family profile suggestion search error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to retrieve matching Service Numbers.",
+        });
+    }
+});
+
+router.get("/family-profiles", async (req, res) => {
+    if (!canManageFamilyProfiles(req)) {
+        return res.status(403).json({
+            success: false,
+            message: "Only an ADMIN or Receptionist can search saved family profiles.",
+        });
+    }
+    res.set("Cache-Control", "no-store");
+
+    const serviceNumber = normalizeServiceNumber(req.query.service_number);
+    if (!serviceNumber || serviceNumber.length > 100) {
+        return res.status(400).json({
+            success: false,
+            message: "A valid Army/Service Number is required.",
+        });
+    }
+
+    try {
+        const memberResult = await pool.query(
+            `
+            SELECT
+                id,
+                service_number,
+                rank,
+                full_name,
+                mobile_number,
+                address,
+                aadhaar_number,
+                document_content_type IS NOT NULL AS has_document
+            FROM service_member_profiles
+            WHERE service_number = $1
+            `,
+            [serviceNumber]
+        );
+        if (memberResult.rowCount === 0) {
+            return res.json({
+                success: true,
+                found: false,
+                serviceMember: null,
+                guests: [],
+            });
+        }
+
+        const member = memberResult.rows[0];
+        const guestResult = await pool.query(
+            `
+            SELECT
+                id,
+                guest_name,
+                gender,
+                guest_category,
+                relationship,
+                mobile_number,
+                address,
+                aadhaar_number,
+                relationship_proof_type,
+                relationship_proof_number,
+                document_content_type IS NOT NULL AS has_document
+            FROM service_member_guest_profiles
+            WHERE service_member_id = $1
+            ORDER BY guest_name, id
+            `,
+            [member.id]
+        );
+
+        return res.json({
+            success: true,
+            found: true,
+            serviceMember: member,
+            guests: guestResult.rows,
+        });
+    } catch (error) {
+        console.error("Family profile lookup error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to retrieve saved family profiles.",
+        });
+    }
+});
+
+router.get("/family-profiles/member/:profileId/document", async (req, res) => {
+    if (!canManageFamilyProfiles(req)) {
+        return res.status(403).json({
+            success: false,
+            message: "Only an ADMIN or Receptionist can retrieve saved family documents.",
+        });
+    }
+
+    try {
+        const result = await pool.query(
+            `
+            SELECT
+                document_content_type,
+                document_encrypted_content,
+                document_iv,
+                document_auth_tag
+            FROM service_member_profiles
+            WHERE id = $1
+              AND document_content_type IS NOT NULL
+            `,
+            [req.params.profileId]
+        );
+        if (result.rowCount === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Saved booking person's document was not found.",
+            });
+        }
+
+        const document = result.rows[0];
+        const content = decryptBookingDocument(
+            document.document_encrypted_content,
+            document.document_iv,
+            document.document_auth_tag,
+            getDocumentEncryptionKey()
+        );
+        res.set({
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Type": document.document_content_type,
+            "Content-Disposition": "inline",
+        });
+        return res.send(content);
+    } catch (error) {
+        console.error("Saved booking person document fetch error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to retrieve the saved booking person's document.",
+        });
+    }
+});
+
+router.put("/family-profiles/:profileId", async (req, res) => {
+    if (!canManageFamilyProfiles(req)) {
+        return res.status(403).json({
+            success: false,
+            message: "Only an ADMIN or Receptionist can edit saved family profiles.",
+        });
+    }
+
+    const {
+        guest_name,
+        gender,
+        guest_category,
+        relationship,
+        mobile_number,
+        address,
+        aadhaar_number,
+        relationship_proof_type,
+        relationship_proof_number,
+    } = req.body ?? {};
+    const normalizedGender = String(gender ?? "").trim().toUpperCase();
+    const normalizedCategory = String(guest_category ?? "").trim().toUpperCase();
+    const normalizedRelationship = String(relationship ?? "").trim().toUpperCase();
+    const normalizedAadhaar = String(aadhaar_number ?? "").trim();
+
+    if (
+        typeof guest_name !== "string" ||
+        !guest_name.trim() ||
+        !["MALE", "FEMALE"].includes(normalizedGender) ||
+        !["MALE", "FEMALE", "CHILD", "GUEST"].includes(normalizedCategory) ||
+        !["SELF", "WIFE", "CHILD", "GUEST", "SON", "DAUGHTER", "MOTHER", "FATHER", "OTHER"]
+            .includes(normalizedRelationship) ||
+        !/^\d{10}$/.test(String(mobile_number ?? "")) ||
+        !/^\d{12}$/.test(normalizedAadhaar) ||
+        (normalizedRelationship !== "SELF" &&
+            (
+                typeof relationship_proof_type !== "string" ||
+                !relationship_proof_type.trim() ||
+                typeof relationship_proof_number !== "string" ||
+                !relationship_proof_number.trim()
+            ))
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Saved guest details are incomplete or invalid.",
+        });
+    }
+
+    try {
+        const result = await pool.query(
+            `
+            UPDATE service_member_guest_profiles
+            SET
+                identity_key = 'AADHAAR:' || $2,
+                guest_name = $3,
+                gender = $4,
+                guest_category = $5,
+                relationship = $6,
+                mobile_number = $7,
+                address = $8,
+                aadhaar_number = $2,
+                relationship_proof_type = $9,
+                relationship_proof_number = $10,
+                updated_by = $11,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = $1
+            RETURNING id
+            `,
+            [
+                req.params.profileId,
+                normalizedAadhaar,
+                guest_name.trim(),
+                normalizedGender,
+                normalizedCategory,
+                normalizedRelationship,
+                String(mobile_number),
+                typeof address === "string" ? address.trim() : null,
+                normalizedRelationship === "SELF" ? null : relationship_proof_type.trim(),
+                normalizedRelationship === "SELF" ? null : relationship_proof_number.trim(),
+                req.authUser?.id,
+            ]
+        );
+        if (result.rowCount === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Saved guest profile was not found.",
+            });
+        }
+        return res.json({ success: true });
+    } catch (error) {
+        if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "23505"
+        ) {
+            return res.status(409).json({
+                success: false,
+                message: "Another saved guest under this Service Number already uses that Aadhaar number.",
+            });
+        }
+        console.error("Family profile update error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to update the saved guest profile.",
+        });
+    }
+});
+
+router.put(
+    "/family-profiles/:profileId/document",
+    (req, res, next) => {
+        familyProfileDocumentUpload(req, res, (error: unknown) => {
+            if (error instanceof multer.MulterError) {
+                return res.status(
+                    error.code === "LIMIT_FILE_SIZE" ? 413 : 400
+                ).json({
+                    success: false,
+                    message: error.code === "LIMIT_FILE_SIZE"
+                        ? "Each uploaded document must be 5 MB or smaller."
+                        : "The document upload request is invalid.",
+                });
+            }
+            if (error) {
+                return next(error);
+            }
+            return next();
+        });
+    },
+    async (req, res) => {
+        if (!canManageFamilyProfiles(req)) {
+            return res.status(403).json({
+                success: false,
+                message: "Only an ADMIN or Receptionist can replace saved guest documents.",
+            });
+        }
+
+        const file = req.file;
+        if (!file || !isSupportedDocument(file)) {
+            return res.status(400).json({
+                success: false,
+                message: "Upload a valid PDF, JPEG, or PNG document.",
+            });
+        }
+
+        try {
+            const encrypted = encryptBookingDocument(
+                file.buffer,
+                getDocumentEncryptionKey()
+            );
+            const result = await pool.query(
+                `
+                UPDATE service_member_guest_profiles
+                SET
+                    document_content_type = $2,
+                    document_encrypted_content = $3,
+                    document_iv = $4,
+                    document_auth_tag = $5,
+                    updated_by = $6,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = $1
+                RETURNING id
+                `,
+                [
+                    req.params.profileId,
+                    file.mimetype,
+                    encrypted.encryptedContent,
+                    encrypted.iv,
+                    encrypted.authTag,
+                    req.authUser?.id,
+                ]
+            );
+            if (result.rowCount === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Saved guest profile was not found.",
+                });
+            }
+            return res.json({ success: true });
+        } catch (error) {
+            console.error("Family profile document update error:", error);
+            return res.status(500).json({
+                success: false,
+                message: "Unable to replace the saved guest document.",
+            });
+        }
+    }
+);
+
+router.get("/family-profiles/:profileId/document", async (req, res) => {
+    if (!canManageFamilyProfiles(req)) {
+        return res.status(403).json({
+            success: false,
+            message: "Only an ADMIN or Receptionist can retrieve saved guest documents.",
+        });
+    }
+
+    try {
+        const result = await pool.query(
+            `
+            SELECT
+                document_content_type,
+                document_encrypted_content,
+                document_iv,
+                document_auth_tag
+            FROM service_member_guest_profiles
+            WHERE id = $1
+              AND document_content_type IS NOT NULL
+            `,
+            [req.params.profileId]
+        );
+        if (result.rowCount === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Saved guest document was not found.",
+            });
+        }
+        const document = result.rows[0];
+        const content = decryptBookingDocument(
+            document.document_encrypted_content,
+            document.document_iv,
+            document.document_auth_tag,
+            getDocumentEncryptionKey()
+        );
+        res.set({
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Type": document.document_content_type,
+            "Content-Disposition": "inline",
+        });
+        return res.send(content);
+    } catch (error) {
+        console.error("Family profile document fetch error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to retrieve the saved guest document.",
+        });
+    }
+});
+
+router.delete("/family-profiles/:profileId", async (req, res) => {
+    if (!canManageFamilyProfiles(req)) {
+        return res.status(403).json({
+            success: false,
+            message: "Only an ADMIN or Receptionist can delete saved guest profiles.",
+        });
+    }
+
+    try {
+        const result = await pool.query(
+            "DELETE FROM service_member_guest_profiles WHERE id = $1 RETURNING id",
+            [req.params.profileId]
+        );
+        if (result.rowCount === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "Saved guest profile was not found.",
+            });
+        }
+        return res.json({
+            success: true,
+            message: "Saved profile removed. Historical bookings and their documents are unchanged.",
+        });
+    } catch (error) {
+        console.error("Family profile delete error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to delete the saved guest profile.",
+        });
     }
 });
 

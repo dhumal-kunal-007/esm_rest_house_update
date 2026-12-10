@@ -1128,6 +1128,9 @@ function AppContent() {
                       aadhaar:
                         guest.aadhaar,
 
+                      family_profile_id:
+                        guest.familyProfileId,
+
                       relationshipProofType:
                         guest.relationshipProofType,
 
@@ -3428,6 +3431,10 @@ const handleRoomLockedContinue = async (
 
           userId={
             loggedInUser.id
+          }
+
+          role={
+            loggedInUser.role
           }
 
           onBack={

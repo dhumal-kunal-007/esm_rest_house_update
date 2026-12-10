@@ -17727,6 +17727,145 @@ input[type="datetime-local"] {
   }
 }
 
+.booking-screen .service-number-autocomplete {
+  position: relative;
+  z-index: 3;
+}
+
+.booking-screen .service-number-suggestions {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 3px);
+  right: 0;
+  left: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid #cbd8cc;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 8px 20px rgba(27, 47, 31, 0.16);
+}
+
+.booking-screen .service-number-suggestion {
+  display: block;
+  width: 100%;
+  padding: 11px 14px;
+  border: 0;
+  border-bottom: 1px solid #edf1ed;
+  background: #fff;
+  color: #263d2a;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.booking-screen .service-number-suggestion:last-child {
+  border-bottom: 0;
+}
+
+.booking-screen .service-number-suggestion:hover,
+.booking-screen .service-number-suggestion.active {
+  background: #f0f6f0;
+}
+
+.booking-screen .service-number-loading {
+  display: block;
+  margin-top: 6px;
+  color: #647064;
+}
+
+.booking-screen .saved-family-profiles {
+  margin: 18px 25px 20px;
+  padding: 18px;
+  border: 1px solid #dfe7df;
+  border-radius: 10px;
+  background: #f8fbf8;
+}
+
+.booking-screen .saved-family-profiles h3,
+.booking-screen .saved-family-profile-editor h4 {
+  margin: 0 0 10px;
+  color: #29465f;
+}
+
+.booking-screen .saved-family-profiles > p {
+  color: #647064;
+  font-size: 13px;
+}
+
+.booking-screen .saved-family-profile-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.booking-screen .saved-family-profile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 13px;
+  border: 1px solid #e1e8e1;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.booking-screen .saved-family-profile > label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #435343;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.booking-screen .saved-family-profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.booking-screen .saved-family-profile-actions .secondary-action {
+  min-height: 36px;
+  height: auto;
+  padding: 7px 12px;
+  font-size: 12px;
+}
+
+.booking-screen .saved-family-profile-editor {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid #dfe7df;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.booking-screen .saved-family-profile-editor .booking-grid {
+  margin: 0;
+}
+
+.booking-screen .saved-family-profile-editor > .saved-family-profile-actions {
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+@media (max-width: 640px) {
+  .booking-screen .saved-family-profiles {
+    margin-right: 14px;
+    margin-left: 14px;
+    padding: 13px;
+  }
+
+  .booking-screen .saved-family-profile {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .booking-screen .saved-family-profile-actions {
+    width: 100%;
+  }
+}
+
 .invoice-issued-screen {
   max-width: 1040px;
   margin: 28px auto;
