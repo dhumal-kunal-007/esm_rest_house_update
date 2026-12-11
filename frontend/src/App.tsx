@@ -36,6 +36,9 @@ const CreateUser = lazy(() => import("./pages/CreateUser"));
 const Availability = lazy(() => import("./pages/Availability"));
 const CustomizeRates = lazy(() => import("./pages/CustomizeRates"));
 const Booking = lazy(() => import("./pages/Booking"));
+const ReceptionistDashboard = lazy(
+  () => import("./pages/ReceptionistDashboard")
+);
 const CheckIn = lazy(() => import("./pages/CheckIn"));
 const CheckOut = lazy(() => import("./pages/CheckOut"));
 const Housekeeping = lazy(() => import("./pages/Housekeeping"));
@@ -58,6 +61,7 @@ import { useLanguage } from "./i18n/LanguageContext";
 
 import type {
   BookingDraft,
+  DirectBookingDetails,
 } from "./pages/Booking";
 
 import type {
@@ -288,6 +292,26 @@ function AppContent() {
     setIsRestoringSession,
   ] = useState(true);
 
+  const [
+    currentPage,
+    setCurrentPage,
+  ] = useState<
+    | "dashboard"
+    | "daily-report"
+    | "booking"
+    | "availability"
+    | "customize-rates"
+    | "create-user"
+    | "otherAuthorityRooms"
+    | "authority-room-management"
+    | "check-in"
+    | "check-out"
+    | "housekeeping"
+    | "approvals"
+    | "lost-and-found"
+    | "workflow"
+  >("dashboard");
+
   useEffect(() => {
     const restoreSession = async () => {
       if (!getAuthToken()) {
@@ -318,6 +342,9 @@ function AppContent() {
           role: data.user.role_name as UserRole,
           active: true,
         });
+        setCurrentPage(
+          data.user.role_name === "RECEPTIONIST" ? "booking" : "dashboard"
+        );
       } catch (error) {
         clearAuthToken();
         console.error("Session restore failed:", error);
@@ -328,30 +355,6 @@ function AppContent() {
 
     void restoreSession();
   }, []);
-
-  /* =========================================
-     CURRENT PAGE
-  ========================================= */
-
-  const [
-    currentPage,
-    setCurrentPage,
-  ] = useState<
-    | "dashboard"
-    | "daily-report"
-    | "booking"
-    | "availability"
-    | "customize-rates"
-    | "create-user"
-    | "otherAuthorityRooms"
-    | "authority-room-management"
-    | "check-in"
-    | "check-out"
-    | "housekeeping"
-    | "approvals"
-    | "lost-and-found"
-    | "workflow"
-  >("dashboard");
 
   /* =========================================
      WORKFLOW STATE
@@ -624,9 +627,7 @@ function AppContent() {
 
     setLoggedInUser(user);
 
-    setCurrentPage(
-      "dashboard"
-    );
+    setCurrentPage(user.role === "RECEPTIONIST" ? "booking" : "dashboard");
 
     resetWorkflow();
 
@@ -1033,8 +1034,9 @@ function AppContent() {
   ========================================= */
 
   const handleBookingContinue = async (
-    booking: BookingDraft
-  ) => {
+    booking: BookingDraft,
+    details?: DirectBookingDetails
+  ): Promise<boolean | void> => {
 
     if (!loggedInUser) {
 
@@ -1056,6 +1058,283 @@ function AppContent() {
         id: guest.id ?? workflow.booking?.guests[index]?.id,
       })),
     };
+
+    if (details) {
+      const requestJson = async (
+        url: string,
+        method: "POST" | "PUT",
+        body: Record<string, unknown>
+      ) => {
+        const response = await apiFetch(url, {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.message || data.error || "The request could not be completed.");
+        }
+        return data;
+      };
+
+      try {
+        const bookingPayload = {
+            booking_type: booking.bookingType,
+            check_in_date: booking.checkIn,
+            expected_check_out_date: booking.checkOut,
+            number_of_guests: booking.guests.length,
+            purpose_of_visit: null,
+            special_requirements: null,
+            is_emergency: false,
+            created_by: loggedInUser.id,
+            service_member: {
+              service_number: booking.serviceman.number,
+              rank: booking.serviceman.rank,
+              full_name: booking.serviceman.name,
+              mobile_number: booking.serviceman.mobile,
+              address: booking.serviceman.address,
+              aadhaar_number: booking.serviceman.aadhaar,
+              applicant_type: booking.serviceman.applicantType,
+              email: booking.serviceman.email || null,
+            },
+            guests: booking.guests.map((guest) => ({
+              name: guest.name,
+              gender: guest.gender,
+              actualGender: guest.actualGender,
+              relationship: guest.relationship,
+              mobile: guest.mobile,
+              address: guest.address,
+              aadhaar: guest.aadhaar,
+              age: guest.age,
+              email: guest.email || null,
+              relationshipProofType: guest.relationshipProofType,
+              relationshipProofNumber: guest.relationshipProofNumber,
+              family_profile_id: guest.familyProfileId,
+            })),
+          };
+          const hasDocuments = Boolean(
+            booking.serviceman.document ||
+              booking.guests.some((guest) => guest.document)
+          );
+          let bookingData;
+          if (hasDocuments) {
+            const formData = new FormData();
+            formData.append("booking_payload", JSON.stringify(bookingPayload));
+            if (booking.serviceman.document) {
+              formData.append("booking_person_document", booking.serviceman.document);
+            }
+            booking.guests.forEach((guest, index) => {
+              if (guest.document) {
+                formData.append(`occupant_document_${index}`, guest.document);
+              }
+            });
+            const response = await apiFetch(
+              "http://localhost:5000/api/bookings",
+              { method: "POST", body: formData }
+            );
+            bookingData = await response.json();
+            if (!response.ok) {
+              throw new Error(
+                bookingData.message || bookingData.error || "Unable to create the booking."
+              );
+            }
+          } else {
+            bookingData = await requestJson(
+              "http://localhost:5000/api/bookings",
+              "POST",
+              bookingPayload
+            );
+          }
+
+        const bookingId = bookingData.booking?.id;
+        const guestIds = (bookingData.guests ?? []).map(
+          (guest: { id?: string }) => guest.id
+        );
+        if (!bookingId || guestIds.length !== booking.guests.length || guestIds.some((id: string | undefined) => !id)) {
+          throw new Error("The booking was created but guest IDs were not returned.");
+        }
+
+        let localDocumentSaveError: string | null = null;
+        const bookingDocuments = [
+          ...(booking.serviceman.document
+            ? [{
+                personType: "BOOKING_PERSON" as const,
+                personName: booking.serviceman.name,
+                documentIndex: 0,
+                file: booking.serviceman.document,
+              }]
+            : []),
+          ...booking.guests.flatMap((guest, index) =>
+            guest.document
+              ? [{
+                  personType: "OCCUPANT" as const,
+                  personName: guest.name,
+                  documentIndex: index + 1,
+                  file: guest.document,
+                }]
+              : []
+          ),
+        ];
+        if (bookingDocuments.length > 0) {
+          try {
+            if (!window.electronAPI?.saveBookingDocuments) {
+              throw new Error(
+                "Local document copies can only be saved from the desktop app."
+              );
+            }
+            const localDocuments = await Promise.all(
+              bookingDocuments.map(async ({
+                personType,
+                personName,
+                documentIndex,
+                file,
+              }) => ({
+                personType,
+                personName,
+                documentIndex,
+                mimeType: file.type,
+                content: new Uint8Array(await file.arrayBuffer()),
+              }))
+            );
+            await window.electronAPI.saveBookingDocuments(
+              bookingData.booking?.booking_reference ?? String(bookingId),
+              localDocuments
+            );
+          } catch (error) {
+            console.error("Unable to save direct booking documents locally:", error);
+            localDocumentSaveError =
+              error instanceof Error
+                ? error.message
+                : "Unable to save booking documents locally.";
+          }
+        }
+
+        for (let index = 0; index < guestIds.length; index += 1) {
+          await requestJson("http://localhost:5000/api/acceptances", "POST", {
+            booking_id: bookingId,
+            guest_id: guestIds[index],
+            room_id: details.roomId,
+            ...(details.roomType === "BED"
+              ? { bed_id: details.bedIds[String(index)] }
+              : {}),
+            guest_type: details.guestType,
+            remarks: "Receptionist direct booking accommodation.",
+          });
+        }
+
+        const normalizedCategory = details.roomCategory
+          .trim()
+          .toUpperCase()
+          .replace(/[\s-]+/g, "_");
+        const accommodationCategory =
+          normalizedCategory === "DORMITORY" ||
+          normalizedCategory === "HALL"
+            ? "DORMITORY"
+            : normalizedCategory === "VIP"
+            ? "VIP"
+            : normalizedCategory === "AC"
+            ? "AC"
+            : "NON_AC";
+        const pricingData = await requestJson(
+          `http://localhost:5000/api/bookings/${bookingId}/pricing`,
+          "POST",
+          {
+            guest_type: details.guestType,
+            accommodation_category: accommodationCategory,
+          }
+        );
+        const amount = Number(pricingData.pricing?.totalAmount);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          throw new Error("The server did not return a valid booking amount.");
+        }
+
+        await requestJson(
+          `http://localhost:5000/api/approvals/${bookingId}/approve`,
+          "POST",
+          {
+            approver_id: loggedInUser.id,
+            remarks: "Approved by Receptionist direct booking.",
+          }
+        );
+
+        const paymentDate = new Date().toISOString().slice(0, 10);
+        const paymentData = await requestJson(
+          "http://localhost:5000/api/payments",
+          "POST",
+          {
+            booking_id: bookingId,
+            guest_id: guestIds[0],
+            amount,
+            payment_method: details.paymentMethod,
+            transaction_number: details.transactionNumber || null,
+            payment_date: paymentDate,
+            remarks: "Receptionist direct booking payment.",
+            received_by: loggedInUser.id,
+          }
+        );
+        const paymentId =
+          paymentData.payment?.id || paymentData.payment_id || paymentData.id;
+        if (!paymentId) {
+          throw new Error("Payment was recorded but its ID was not returned.");
+        }
+
+        await requestJson("http://localhost:5000/api/invoices", "POST", {
+          booking_id: bookingId,
+          payment_id: paymentId,
+          invoice_type: "CASH_MEMO",
+          invoice_date: paymentDate,
+          amount,
+          generated_by: loggedInUser.id,
+        });
+
+        await requestJson("http://localhost:5000/api/allotments/bulk", "POST", {
+          booking_id: bookingId,
+          allotted_by: loggedInUser.id,
+          remarks: "Receptionist direct booking allotment.",
+          selections: guestIds.map((guestId: string, index: number) => ({
+            guest_id: guestId,
+            room_id: details.roomId,
+            ...(details.roomType === "BED"
+              ? { bed_id: details.bedIds[String(index)] }
+              : {}),
+          })),
+        });
+
+        setWorkflow((current) => ({
+          ...current,
+          stage: "CHECK_IN",
+          booking: {
+            ...booking,
+            id: bookingId,
+            guests: booking.guests.map((guest, index) => ({
+              ...guest,
+              id: guestIds[index],
+            })),
+          },
+        }));
+        setModal({
+          type: localDocumentSaveError ? "error" : "success",
+          title: localDocumentSaveError
+            ? "Booking Completed, Local Documents Not Saved"
+            : "Booking Completed",
+          message: localDocumentSaveError
+            ? `Booking ${bookingData.booking?.booking_reference ?? bookingId} was completed, but the local document copy could not be saved: ${localDocumentSaveError}`
+            : `Booking ${bookingData.booking?.booking_reference ?? bookingId} was approved, paid, invoiced and allotted successfully.`,
+        });
+      } catch (error) {
+        console.error("Direct receptionist booking failed:", error);
+        setModal({
+          type: "error",
+          title: "Direct Booking Failed",
+          message:
+            error instanceof Error
+              ? error.message
+              : "The direct booking could not be completed.",
+        });
+        return false;
+      }
+      return true;
+    }
 
     try {
       const bookingPayload = {
@@ -1096,6 +1375,10 @@ function AppContent() {
                     bookingToSave.serviceman.address,
                   aadhaar_number:
                     bookingToSave.serviceman.aadhaar,
+                  applicant_type:
+                    bookingToSave.serviceman.applicantType,
+                  email:
+                    bookingToSave.serviceman.email || null,
                 },
 
                 created_by:
@@ -1127,6 +1410,12 @@ function AppContent() {
 
                       aadhaar:
                         guest.aadhaar,
+
+                      age:
+                        guest.age,
+
+                      email:
+                        guest.email || null,
 
                       family_profile_id:
                         guest.familyProfileId,
@@ -1405,6 +1694,7 @@ function AppContent() {
 
     }
 
+    return false;
   };
 
   /* =========================================
@@ -3405,6 +3695,19 @@ const handleRoomLockedContinue = async (
     "booking"
   ) {
 
+    if (loggedInUser.role === "RECEPTIONIST") {
+      return (
+        <>
+          <ReceptionistDashboard
+            user={loggedInUser}
+            onLogout={handleLogout}
+            onDirectContinue={handleBookingContinue}
+          />
+          {renderModal()}
+        </>
+      );
+    }
+
     const bookingCategory =
       explicitAuthoritySelection
         ? getAuthorityBookingCategory(
@@ -3444,6 +3747,7 @@ const handleRoomLockedContinue = async (
           onContinue={
             handleBookingContinue
           }
+
         />
 
         {renderModal()}
@@ -5139,6 +5443,19 @@ const handleRoomLockedContinue = async (
   /* =========================================
      DASHBOARD
   ========================================= */
+
+  if (loggedInUser.role === "RECEPTIONIST") {
+    return (
+      <>
+        <ReceptionistDashboard
+          user={loggedInUser}
+          onLogout={handleLogout}
+          onDirectContinue={handleBookingContinue}
+        />
+        {renderModal()}
+      </>
+    );
+  }
 
   return (
     <>

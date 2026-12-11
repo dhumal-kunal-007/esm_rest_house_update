@@ -215,6 +215,33 @@ router.post("/", parseBookingFiles, async (req, res) => {
             });
         }
 
+        for (let index = 0; index < guests.length; index++) {
+            const age = guests[index]?.age;
+            if (
+                age !== undefined &&
+                age !== null &&
+                (!Number.isInteger(Number(age)) || Number(age) < 0 || Number(age) > 130)
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: `Guest ${index + 1}: age must be a whole number between 0 and 130.`,
+                });
+            }
+        }
+
+        if (
+            service_member?.applicant_type !== undefined &&
+            service_member?.applicant_type !== null &&
+            !["EX_SERVICEMAN", "SERVING", "CIVILIAN"].includes(
+                String(service_member.applicant_type).trim().toUpperCase()
+            )
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Applicant type must be EX_SERVICEMAN, SERVING, or CIVILIAN.",
+            });
+        }
+
         const requiredServiceMemberFields = [
             "service_number",
             "rank",
@@ -809,9 +836,11 @@ router.post("/", parseBookingFiles, async (req, res) => {
                     mobile_number,
                     address,
                     identity_number,
-                    aadhaar_number
+                    aadhaar_number,
+                    applicant_type,
+                    email
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 `,
                 [
                     booking.id,
@@ -822,6 +851,10 @@ router.post("/", parseBookingFiles, async (req, res) => {
                     service_member.address.trim(),
                     null,
                     service_member.aadhaar_number,
+                    service_member.applicant_type
+                        ? String(service_member.applicant_type).trim().toUpperCase()
+                        : null,
+                    service_member.email || null,
                 ]
             );
 
@@ -934,7 +967,8 @@ router.post("/", parseBookingFiles, async (req, res) => {
                         identity_proof_number,
                         relationship_proof_type,
                         relationship_proof_number,
-                        aadhaar_number
+                        aadhaar_number,
+                        age
                     )
                     VALUES (
                         $1,
@@ -957,7 +991,8 @@ router.post("/", parseBookingFiles, async (req, res) => {
                         $18,
                         $19,
                         $20,
-                        $21
+                        $21,
+                        $22
                     )
                     RETURNING id;
                     `,
@@ -1021,6 +1056,7 @@ router.post("/", parseBookingFiles, async (req, res) => {
                             null,
 
                         guest.aadhaar,
+                        guest.age == null ? null : Number(guest.age),
                     ]
                 );
 
@@ -1702,7 +1738,8 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
                         address = $7,
                         relationship_proof_type = $8,
                         relationship_proof_number = $9,
-                        aadhaar_number = COALESCE(NULLIF($10, ''), aadhaar_number)
+                        aadhaar_number = COALESCE(NULLIF($10, ''), aadhaar_number),
+                        age = $11
                     WHERE id = $1
                     `,
                     [
@@ -1718,6 +1755,7 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
                         guest.relationshipProofType || null,
                         guest.relationshipProofNumber || null,
                         guest.aadhaar || "",
+                        guest.age == null ? null : Number(guest.age),
                     ]
                 );
                 retainedGuestIds.push(guest.id);
@@ -1734,9 +1772,10 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
                         relationship,
                         relationship_proof_type,
                         relationship_proof_number,
-                        aadhaar_number
+                        aadhaar_number,
+                        age
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                     RETURNING id
                     `,
                     [
@@ -1751,6 +1790,7 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
                         guest.relationshipProofType || null,
                         guest.relationshipProofNumber || null,
                         guest.aadhaar || null,
+                        guest.age == null ? null : Number(guest.age),
                     ]
                 );
                 retainedGuestIds.push(guestResult.rows[0].id);
@@ -1867,7 +1907,9 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
                 full_name = $4,
                 mobile_number = $5,
                 address = $6,
-                aadhaar_number = COALESCE(NULLIF($7, ''), aadhaar_number)
+                aadhaar_number = COALESCE(NULLIF($7, ''), aadhaar_number),
+                applicant_type = COALESCE(NULLIF($8, ''), applicant_type),
+                email = COALESCE(NULLIF($9, ''), email)
             WHERE booking_id = $1
             `,
             [
@@ -1878,6 +1920,10 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
                 serviceMember.mobile_number,
                 serviceMember.address.trim(),
                 serviceMember.aadhaar_number || "",
+                serviceMember.applicant_type
+                    ? String(serviceMember.applicant_type).trim().toUpperCase()
+                    : "",
+                serviceMember.email || "",
             ]
         );
 

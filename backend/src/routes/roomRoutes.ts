@@ -1662,6 +1662,13 @@ router.get("/", async (req, res) => {
               g.mobile_number,
               b.check_in_date,
               b.expected_check_out_date,
+              sm.full_name AS booking_person_name,
+              sm.mobile_number AS booking_person_mobile,
+              g.address AS guest_address,
+              NULLIF(
+                wp.progress_data ->> 'expected_check_out_time',
+                ''
+              ) AS expected_check_out_time,
               ci.check_in_time,
               CASE
                 WHEN ci.id IS NULL
@@ -1685,6 +1692,10 @@ router.get("/", async (req, res) => {
                 a.guest_id,
                 primary_guest.guest_id
               )
+            LEFT JOIN booking_service_members sm
+              ON sm.booking_id = b.id
+            LEFT JOIN booking_workflow_progress wp
+              ON wp.booking_id = b.id
             LEFT JOIN LATERAL (
               SELECT
                 ci.id,
@@ -2719,9 +2730,71 @@ router.get(
                 THEN UPPER(b.bed_status)
               ELSE 'AVAILABLE'
             END AS bed_status,
+            assignment.allotment_id,
+            assignment.booking_id,
+            assignment.booking_reference,
+            assignment.guest_name,
+            assignment.mobile_number,
+            assignment.guest_address,
+            assignment.booking_person_name,
+            assignment.booking_person_mobile,
+            assignment.check_in_date,
+            assignment.expected_check_out_date,
+            assignment.check_in_time,
+            assignment.expected_check_out_time,
             b.is_active
 
           FROM beds b
+
+          LEFT JOIN LATERAL (
+            SELECT
+              a.id AS allotment_id,
+              a.booking_id,
+              bk.booking_reference,
+              g.guest_name,
+              g.mobile_number,
+              g.address AS guest_address,
+              sm.full_name AS booking_person_name,
+              sm.mobile_number AS booking_person_mobile,
+              bk.check_in_date,
+              bk.expected_check_out_date,
+              ci.check_in_time,
+              NULLIF(
+                wp.progress_data ->> 'expected_check_out_time',
+                ''
+              ) AS expected_check_out_time
+            FROM allotments a
+            INNER JOIN bookings bk
+              ON bk.id = a.booking_id
+            INNER JOIN guests g
+              ON g.id = a.guest_id
+            LEFT JOIN booking_service_members sm
+              ON sm.booking_id = bk.id
+            LEFT JOIN booking_workflow_progress wp
+              ON wp.booking_id = bk.id
+            LEFT JOIN check_ins ci
+              ON ci.allotment_id = a.id
+            WHERE
+              a.room_id = b.room_id
+              AND (
+                a.bed_id = b.id
+                OR a.bed_id IS NULL
+              )
+              AND a.allotment_status = 'ALLOTTED'
+              AND NOT EXISTS (
+                SELECT 1
+                FROM check_outs co
+                WHERE co.allotment_id = a.id
+              )
+              AND bk.check_in_date <
+                GREATEST($3::date, $2::date + 1)
+              AND GREATEST(
+                bk.expected_check_out_date,
+                bk.check_in_date + 1
+              ) > $2::date
+            ORDER BY ci.check_in_time DESC NULLS LAST, a.allotted_at DESC
+            LIMIT 1
+          ) assignment ON TRUE
 
           WHERE
             b.room_id = $1

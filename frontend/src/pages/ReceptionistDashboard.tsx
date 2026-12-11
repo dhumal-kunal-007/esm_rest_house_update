@@ -1,0 +1,1609 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import "../App.css";
+import { apiFetch } from "../api";
+import type { User } from "../App";
+import type { BookingDraft, DirectBookingDetails, Guest } from "./Booking";
+
+type Operation = "CURRENT" | "ADVANCE" | "CHECK_IN" | "CHECK_OUT";
+
+interface RoomOption {
+  id: string;
+  room_number: string;
+  category_name: string;
+  room_status: string;
+  total_beds: number;
+  available_beds: number;
+  room_capacity?: number | null;
+  bed_capacity?: number | null;
+  can_book?: boolean;
+  can_approve?: boolean;
+  is_other_authority_room?: boolean;
+  esm_room_rate?: number | null;
+  serving_room_rate?: number | null;
+  civilian_room_rate?: number | null;
+  allowed_gender?: string | null;
+  gender_restriction?: string | null;
+  assignments?: RoomAssignment[];
+}
+
+interface RoomAssignment {
+  booking_reference?: string;
+  booking_person_name?: string;
+  booking_person_mobile?: string;
+  guest_name?: string;
+  mobile_number?: string;
+  guest_address?: string;
+  check_in_date?: string;
+  expected_check_out_date?: string;
+  check_in_time?: string;
+  expected_check_out_time?: string;
+  check_in_status?: string;
+}
+
+interface BedOption {
+  id: string;
+  bed_number: number;
+  bed_status: string;
+  booking_reference?: string;
+  booking_person_name?: string;
+  booking_person_mobile?: string;
+  guest_name?: string;
+  mobile_number?: string;
+  guest_address?: string;
+  check_in_date?: string;
+  expected_check_out_date?: string;
+  check_in_time?: string;
+  expected_check_out_time?: string;
+}
+
+interface Reservation {
+  allotment_id: string;
+  booking_id: string;
+  booking_reference: string;
+  booking_person_name?: string | null;
+  guest_id: string;
+  guest_name: string;
+  mobile_number?: string | null;
+  room_id: string;
+  room_number: string;
+  bed_id?: string | null;
+  bed_number?: number | null;
+  check_in_date: string;
+  expected_check_out_date: string;
+  check_in_available?: boolean;
+  check_in_status?: string;
+  booking_person_address?: string | null;
+  guest_type?: "ESM" | "SERVING" | "CIVILIAN" | null;
+  is_final_checkout_group?: boolean;
+}
+
+interface SavedGuestProfile {
+  id: string;
+  guest_name: string;
+  gender: string;
+  guest_category: string;
+  relationship: string;
+  mobile_number: string;
+  address: string | null;
+  aadhaar_number: string;
+  has_document: boolean;
+}
+
+interface SavedServiceMemberProfile {
+  id: string;
+  service_number: string;
+  rank: string;
+  full_name: string;
+  mobile_number: string;
+  address: string;
+  aadhaar_number: string;
+  has_document: boolean;
+}
+
+interface ReceptionistDashboardProps {
+  user: User;
+  onLogout: () => void;
+  onDirectContinue: (
+    booking: BookingDraft,
+    details: DirectBookingDetails
+  ) => boolean | void | Promise<boolean | void>;
+}
+
+const today = () => {
+  const date = new Date();
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-");
+};
+
+const addDays = (dateValue: string, days: number) => {
+  const date = new Date(`${dateValue}T12:00:00`);
+  date.setDate(date.getDate() + days);
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-");
+};
+
+const formatDateTime = (
+  dateValue?: string,
+  timeValue?: string,
+  fallbackTime = ""
+) => {
+  if (!dateValue) return "Not available";
+  const date = String(dateValue).slice(0, 10);
+  const time = String(timeValue || fallbackTime).slice(0, 5);
+  return time ? `${date} · ${time}` : date;
+};
+
+const emptyGuest = (): Guest => ({
+  name: "",
+  gender: "",
+  actualGender: "",
+  relationship: "",
+  mobile: "",
+  address: "",
+  relationshipProofType: "",
+  relationshipProofNumber: "",
+  aadhaar: "",
+  age: "",
+  email: "",
+});
+
+const operationLabels: Record<Operation, string> = {
+  CURRENT: "Current Booking",
+  ADVANCE: "Advance Booking",
+  CHECK_IN: "Check-in",
+  CHECK_OUT: "Check-out",
+};
+
+const categoryForRoom = (category: string) => {
+  const normalized = category.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  if (["DM", "DORMITORY", "HALL"].includes(normalized)) return "DORMITORY";
+  if (normalized === "VIP") return "VIP";
+  if (normalized === "AC") return "AC";
+  return "NON_AC";
+};
+
+const roomCategoryKey = (category: string, roomNumber = "") => {
+  const normalized = category.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  if (normalized === "AC") return "AC";
+  if (normalized === "VIP") return "VIP";
+  if (["DM", "DORMITORY", "HALL"].includes(normalized)) return "DM_HALL";
+  const normalizedRoomNumber = roomNumber.trim().toUpperCase();
+  if (/^AC(?:\s|$)/.test(normalizedRoomNumber)) return "AC";
+  if (/^(?:NAC|NON(?:[\s_-]?AC))(?:\s|$)/.test(normalizedRoomNumber)) {
+    return "NON_AC";
+  }
+  return "NON_AC";
+};
+
+const isBedRoom = (room: RoomOption | null) =>
+  Boolean(room && ["DM", "DORMITORY", "HALL"].includes(
+    room.category_name.trim().toUpperCase().replace(/[\s-]+/g, "_")
+  ));
+
+const roomGender = (room: RoomOption) =>
+  String(room.gender_restriction || room.allowed_gender || "ANY")
+    .trim()
+    .toUpperCase();
+
+const dmSortOrder = (room: RoomOption) => {
+  const normalizedCategory = room.category_name
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
+  if (normalizedCategory === "HALL") return 3;
+  const gender = roomGender(room);
+  if (gender === "FEMALE") return 0;
+  if (gender === "MALE") return 1;
+  return 2;
+};
+
+function ReceptionistDashboard({
+  user,
+  onLogout,
+  onDirectContinue,
+}: ReceptionistDashboardProps) {
+  const currentDate = today();
+  const [operation, setOperation] = useState<Operation>("CURRENT");
+  const [dateMode, setDateMode] = useState<"TODAY" | "SELECT">("TODAY");
+  const [selectedDate, setSelectedDate] = useState(currentDate);
+  const [checkOutDate, setCheckOutDate] = useState(addDays(currentDate, 1));
+  const [rooms, setRooms] = useState<RoomOption[]>([]);
+  const [beds, setBeds] = useState<BedOption[]>([]);
+  const [reservations, setReservations] = useState<Reservation[]>([]);
+  const [selectedRoomId, setSelectedRoomId] = useState("");
+  const [selectedReservationId, setSelectedReservationId] = useState("");
+  const [selectedBedIds, setSelectedBedIds] = useState<Record<string, string>>({});
+  const [selectedDetailsBedId, setSelectedDetailsBedId] = useState("");
+  const [openRoomGroup, setOpenRoomGroup] = useState<string | null>(null);
+  const [hoverDetails, setHoverDetails] = useState<{
+    x: number;
+    y: number;
+    room: RoomOption | null;
+    bed: BedOption | null;
+  } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [verified, setVerified] = useState(false);
+
+  const [applicantType, setApplicantType] = useState("EX_SERVICEMAN");
+  const [serviceNumber, setServiceNumber] = useState("");
+  const [rank, setRank] = useState("");
+  const [applicantName, setApplicantName] = useState("");
+  const [mobile, setMobile] = useState("");
+  const [aadhaar, setAadhaar] = useState("");
+  const [address, setAddress] = useState("");
+  const [email, setEmail] = useState("");
+  const [applicantDocument, setApplicantDocument] = useState<File | null>(null);
+  const [serviceNumberSuggestions, setServiceNumberSuggestions] = useState<string[]>([]);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [savedGuestProfiles, setSavedGuestProfiles] = useState<SavedGuestProfile[]>([]);
+  const [loadedProfileNumber, setLoadedProfileNumber] = useState("");
+  const [guestType, setGuestType] = useState<"ESM" | "SERVING" | "CIVILIAN">("ESM");
+  const [paymentMethod, setPaymentMethod] = useState<"CASH" | "UPI" | "CHEQUE">("CASH");
+  const [transactionNumber, setTransactionNumber] = useState("");
+  const [checkoutType, setCheckoutType] = useState<
+    "SCHEDULED" | "PRE_CHECKOUT" | "DELAYED_CHECKOUT"
+  >("SCHEDULED");
+  const [childrenBelowTwelve, setChildrenBelowTwelve] = useState("0");
+  const [occupants, setOccupants] = useState<Guest[]>([emptyGuest()]);
+
+  const selectedRoom = rooms.find((room) => room.id === selectedRoomId) ?? null;
+  const selectedReservation =
+    reservations.find((item) => item.allotment_id === selectedReservationId) ?? null;
+  const isBookingOperation = operation === "CURRENT" || operation === "ADVANCE";
+  const isRoomLocked =
+    !selectedRoomId ||
+    (isBookingOperation &&
+      (selectedRoom?.available_beds ?? 0) <= 0);
+  const selectedDetailsBed =
+    beds.find((bed) => bed.id === selectedDetailsBedId) ?? null;
+  const hoverAssignment =
+    hoverDetails?.bed?.bed_status === "OCCUPIED"
+      ? hoverDetails.bed
+      : hoverDetails?.room?.assignments?.[0];
+  const hoverOccupants =
+    hoverDetails?.bed?.bed_status === "OCCUPIED"
+      ? [hoverDetails.bed.guest_name].filter(
+          (name): name is string => Boolean(name)
+        )
+      : hoverDetails?.room?.assignments
+          ?.map((assignment) => assignment.guest_name)
+          .filter((name): name is string => Boolean(name)) ?? [];
+
+  const showHoverDetails = (
+    event: React.MouseEvent<HTMLButtonElement> | React.FocusEvent<HTMLButtonElement>,
+    room: RoomOption | null,
+    bed: BedOption | null
+  ) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const panelRect =
+      event.currentTarget.closest(".receptionist-room-options")?.getBoundingClientRect();
+    setHoverDetails({
+      x: Math.max(
+        8,
+        Math.min(
+          (panelRect?.right ?? rect.right) + 14,
+          window.innerWidth - 470
+        )
+      ),
+      y: Math.max(
+        8,
+        Math.min(
+          rect.top,
+          window.innerHeight - 190
+        )
+      ),
+      room,
+      bed,
+    });
+  };
+  const roomCapacity = selectedRoom
+    ? Number(selectedRoom.room_capacity ?? selectedRoom.bed_capacity ?? selectedRoom.total_beds)
+    : 0;
+  const stayDays = Math.max(1, Math.ceil(
+    (new Date(`${checkOutDate}T12:00:00`).getTime() -
+      new Date(`${selectedDate}T12:00:00`).getTime()) /
+      86_400_000
+  ));
+  const rate = selectedRoom
+    ? Number(
+        guestType === "ESM"
+          ? selectedRoom.esm_room_rate
+          : guestType === "SERVING"
+          ? selectedRoom.serving_room_rate
+          : selectedRoom.civilian_room_rate
+      )
+    : 0;
+  const total = rate * stayDays;
+
+  const fetchSavedProfileDocument = useCallback(
+    async (profileId: string, isServiceMember = false): Promise<File> => {
+      const endpoint = isServiceMember
+        ? `http://localhost:5000/api/bookings/family-profiles/member/${profileId}/document`
+        : `http://localhost:5000/api/bookings/family-profiles/${profileId}/document`;
+      const response = await apiFetch(endpoint);
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(data?.message || "Unable to retrieve the saved ID document.");
+      }
+      const blob = await response.blob();
+      const extension =
+        blob.type === "application/pdf"
+          ? "pdf"
+          : blob.type === "image/png"
+          ? "png"
+          : "jpg";
+      return new File([blob], `saved-document-${profileId}.${extension}`, {
+        type: blob.type,
+      });
+    },
+    []
+  );
+
+  const loadSavedProfiles = useCallback(
+    async (number: string) => {
+      const normalized = number.trim().toUpperCase();
+      if (!normalized || loadedProfileNumber === normalized) return;
+      try {
+        const response = await apiFetch(
+          `http://localhost:5000/api/bookings/family-profiles?service_number=${encodeURIComponent(normalized)}`
+        );
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.message || "Unable to load saved family profiles.");
+        }
+        const member = data.serviceMember as SavedServiceMemberProfile | null;
+        const profiles = (data.guests ?? []) as SavedGuestProfile[];
+        setSavedGuestProfiles(profiles);
+        setLoadedProfileNumber(normalized);
+        if (member) {
+          setServiceNumber(member.service_number);
+          setRank(member.rank);
+          setApplicantName(member.full_name);
+          setMobile(member.mobile_number ?? "");
+          setAddress(member.address ?? "");
+          setAadhaar(member.aadhaar_number ?? "");
+          if (member.has_document) {
+            try {
+              setApplicantDocument(
+                await fetchSavedProfileDocument(member.id, true)
+              );
+            } catch (error) {
+              console.error("Saved applicant document retrieval failed:", error);
+              setMessage(
+                error instanceof Error
+                  ? error.message
+                  : "Unable to retrieve the saved applicant document."
+              );
+            }
+          }
+        } else {
+          setSavedGuestProfiles([]);
+        }
+      } catch (error) {
+        setLoadedProfileNumber("");
+        setSavedGuestProfiles([]);
+        setMessage(
+          error instanceof Error
+            ? error.message
+            : "Unable to load saved family profiles."
+        );
+      }
+    },
+    [fetchSavedProfileDocument, loadedProfileNumber]
+  );
+
+  const filteredReservations = useMemo(() => {
+    if (operation === "CHECK_IN") {
+      return reservations.filter(
+        (item) => item.check_in_date.slice(0, 10) === selectedDate
+      );
+    }
+    return reservations.filter(
+      (item) => item.expected_check_out_date.slice(0, 10) === selectedDate
+    );
+  }, [operation, reservations, selectedDate]);
+
+  const resetDependentState = () => {
+    setSelectedRoomId("");
+    setSelectedReservationId("");
+    setSelectedBedIds({});
+    setSelectedDetailsBedId("");
+    setOpenRoomGroup(null);
+    setHoverDetails(null);
+    setVerified(false);
+    setMessage("");
+  };
+
+  const resetBookingFields = () => {
+    setApplicantType("EX_SERVICEMAN");
+    setServiceNumber("");
+    setRank("");
+    setApplicantName("");
+    setMobile("");
+    setAadhaar("");
+    setAddress("");
+    setEmail("");
+    setApplicantDocument(null);
+    setSavedGuestProfiles([]);
+    setLoadedProfileNumber("");
+    setServiceNumberSuggestions([]);
+    setSuggestionsOpen(false);
+    setGuestType("ESM");
+    setPaymentMethod("CASH");
+    setTransactionNumber("");
+    setCheckoutType("SCHEDULED");
+    setChildrenBelowTwelve("0");
+    setOccupants([emptyGuest()]);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      setMessage("");
+      try {
+        if (operation === "CHECK_IN" || operation === "CHECK_OUT") {
+          const endpoint =
+            operation === "CHECK_IN"
+              ? "http://localhost:5000/api/check-ins/eligible"
+              : "http://localhost:5000/api/check-outs/eligible";
+          const response = await apiFetch(endpoint, { cache: "no-store" });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.message || "Unable to load reservations.");
+          const list = Array.isArray(data)
+            ? data
+            : Array.isArray(data.guests)
+            ? data.guests
+            : Array.isArray(data.value)
+            ? data.value
+            : [];
+          if (!cancelled) {
+            setReservations(list);
+            setRooms(
+              list.map((item: Reservation) => ({
+                id: item.room_id,
+                room_number: item.room_number,
+                category_name: item.bed_id ? "DORMITORY" : "ROOM",
+                room_status: operation === "CHECK_IN" ? "RESERVED" : "OCCUPIED",
+                total_beds: item.bed_id ? 1 : 1,
+                available_beds: operation === "CHECK_IN" ? 1 : 0,
+              }))
+            );
+          }
+        } else {
+          const endDate = operation === "CURRENT" ? addDays(selectedDate, 1) : checkOutDate;
+          const query = `check_in_date=${encodeURIComponent(selectedDate)}&expected_check_out_date=${encodeURIComponent(endDate)}`;
+          const [roomResponse, capacityResponse] = await Promise.all([
+            apiFetch(`http://localhost:5000/api/rooms?${query}`, { cache: "no-store" }),
+            apiFetch("http://localhost:5000/api/rooms/capacities", { cache: "no-store" }),
+          ]);
+          const [roomData, capacityData] = await Promise.all([
+            roomResponse.json(),
+            capacityResponse.json(),
+          ]);
+          if (!roomResponse.ok || !capacityResponse.ok) {
+            throw new Error(roomData.message || capacityData.message || "Unable to load rooms.");
+          }
+          const capacities = new Map<string, Record<string, number | null>>(
+            (capacityData.capacities ?? []).map((item: Record<string, unknown>) => [
+              String(item.room_id),
+              {
+                room_capacity: item.room_capacity == null ? null : Number(item.room_capacity),
+                bed_capacity: item.bed_capacity == null ? null : Number(item.bed_capacity),
+                esm_room_rate: item.esm_room_rate == null ? null : Number(item.esm_room_rate),
+                serving_room_rate: item.serving_room_rate == null ? null : Number(item.serving_room_rate),
+                civilian_room_rate: item.civilian_room_rate == null ? null : Number(item.civilian_room_rate),
+              },
+            ])
+          );
+          const nextRooms = Array.from(
+            new Map<string, RoomOption>(
+              (roomData.rooms ?? [])
+                .filter((room: RoomOption) => room.room_status !== "STORE")
+                .map((room: RoomOption) => [
+                  room.id,
+                  { ...room, ...capacities.get(room.id) },
+                ])
+            ).values()
+          );
+          if (!cancelled) setRooms(nextRooms);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setRooms([]);
+          setReservations([]);
+          setMessage(error instanceof Error ? error.message : "Unable to load data.");
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [operation, selectedDate, checkOutDate]);
+
+  useEffect(() => {
+    const normalized = serviceNumber.trim();
+    if (isRoomLocked || normalized.length < 2) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await apiFetch(
+          `http://localhost:5000/api/bookings/family-profiles/suggestions?service_number=${encodeURIComponent(normalized)}`
+        );
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.message || "Unable to load Service Number suggestions.");
+        }
+        const suggestions = (data.serviceNumbers ?? []) as string[];
+        if (!cancelled) {
+          setServiceNumberSuggestions(suggestions);
+          setSuggestionsOpen(true);
+          if (suggestions.includes(normalized.toUpperCase())) {
+            void loadSavedProfiles(normalized);
+          }
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setServiceNumberSuggestions([]);
+          setMessage(
+            error instanceof Error
+              ? error.message
+              : "Unable to load Service Number suggestions."
+          );
+        }
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isRoomLocked, loadSavedProfiles, serviceNumber]);
+
+  useEffect(() => {
+    if (!selectedRoom || !isBedRoom(selectedRoom)) {
+      return;
+    }
+    let cancelled = false;
+    const query = `check_in_date=${encodeURIComponent(selectedDate)}&expected_check_out_date=${encodeURIComponent(
+      operation === "CURRENT" ? addDays(selectedDate, 1) : checkOutDate
+    )}`;
+    void apiFetch(`http://localhost:5000/api/rooms/${selectedRoom.id}/beds?${query}`)
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Unable to load beds.");
+        if (!cancelled) {
+          setBeds(data.beds ?? []);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setMessage(error instanceof Error ? error.message : "Unable to load beds.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRoom, operation, selectedDate, checkOutDate]);
+
+  const selectOperation = (next: Operation) => {
+    setOperation(next);
+    if (next === "ADVANCE") {
+      const tomorrow = addDays(currentDate, 1);
+      setDateMode("SELECT");
+      setSelectedDate(tomorrow);
+      setCheckOutDate(addDays(tomorrow, 1));
+    } else {
+      setDateMode("TODAY");
+      setSelectedDate(currentDate);
+      setCheckOutDate(addDays(currentDate, 1));
+    }
+    resetBookingFields();
+  };
+
+  const updateOccupant = (index: number, field: keyof Guest, value: string) => {
+    setOccupants((current) =>
+      current.map((guest, guestIndex) =>
+        guestIndex === index ? { ...guest, [field]: value } : guest
+      )
+    );
+    setVerified(false);
+  };
+
+  const setOccupantCount = (count: number) => {
+    const nextCount = Math.max(1, Math.min(10, count));
+    setOccupants((current) => {
+      const next = [...current];
+      while (next.length < nextCount) next.push(emptyGuest());
+      return next.slice(0, nextCount);
+    });
+    setVerified(false);
+  };
+
+  const toggleSavedGuest = async (
+    profile: SavedGuestProfile,
+    selected: boolean
+  ) => {
+    if (!selected) {
+      setOccupants((current) =>
+        current.filter((guest) => guest.familyProfileId !== profile.id)
+      );
+      setVerified(false);
+      return;
+    }
+    if (occupants.some((guest) => guest.familyProfileId === profile.id)) return;
+    let document: File | null = null;
+    if (profile.has_document) {
+      try {
+        document = await fetchSavedProfileDocument(profile.id);
+      } catch (error) {
+        setMessage(
+          error instanceof Error
+            ? error.message
+            : "Unable to retrieve the saved guest document."
+        );
+      }
+    }
+    const savedGuest: Guest = {
+      familyProfileId: profile.id,
+      hasSavedDocument: profile.has_document && Boolean(document),
+      name: profile.guest_name,
+      gender: profile.guest_category,
+      actualGender: profile.gender,
+      relationship: profile.relationship,
+      mobile: profile.mobile_number ?? "",
+      address: profile.address ?? "",
+      relationshipProofType: "",
+      relationshipProofNumber: "",
+      aadhaar: profile.aadhaar_number ?? "",
+      document,
+    };
+    setOccupants((current) => {
+      const emptyIndex = current.findIndex(
+        (guest) =>
+          !guest.name &&
+          !guest.aadhaar &&
+          !guest.familyProfileId
+      );
+      if (emptyIndex >= 0) {
+        return current.map((guest, index) =>
+          index === emptyIndex ? savedGuest : guest
+        );
+      }
+      return [...current, savedGuest].slice(0, 10);
+    });
+    setVerified(false);
+  };
+
+  const viewDocument = (file: File | null) => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const viewer = window.open(url, "_blank", "noopener,noreferrer");
+    if (!viewer) {
+      setMessage("Allow pop-ups to view the selected document.");
+      URL.revokeObjectURL(url);
+      return;
+    }
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+
+  const selectRoom = (roomId: string) => {
+    setSelectedRoomId(roomId);
+    setSelectedReservationId("");
+    setSelectedBedIds({});
+    setSelectedDetailsBedId("");
+    setHoverDetails(null);
+    setVerified(false);
+    if (!roomId) {
+      resetBookingFields();
+      setMessage("Please select a room to continue.");
+    } else {
+      setMessage("");
+    }
+  };
+
+  const selectBed = (bedId: string) => {
+    const bed = beds.find((item) => item.id === bedId);
+    setSelectedDetailsBedId(bedId);
+    if (bed && bed.bed_status === "AVAILABLE") {
+      const nextIndex = occupants.findIndex(
+        (_, index) => !selectedBedIds[String(index)]
+      );
+      if (nextIndex >= 0) {
+        setSelectedBedIds((current) => ({
+          ...current,
+          [String(nextIndex)]: bedId,
+        }));
+      }
+    }
+  };
+
+  const selectReservation = (reservationId: string) => {
+    const reservation = filteredReservations.find(
+      (item) => item.allotment_id === reservationId
+    );
+    setSelectedReservationId(reservationId);
+    setSelectedRoomId(reservation?.room_id ?? "");
+    setVerified(false);
+    setMessage("");
+    if (reservation) {
+      setApplicantName(reservation.booking_person_name ?? "");
+      setMobile(reservation.mobile_number ?? "");
+      setAddress(reservation.booking_person_address ?? "");
+      setGuestType(reservation.guest_type ?? "ESM");
+      setOccupants([
+        {
+          ...emptyGuest(),
+          name: reservation.guest_name,
+          mobile: reservation.mobile_number ?? "",
+          relationship: "SELF",
+        },
+      ]);
+    }
+  };
+
+  const formValid = () => {
+    if (!selectedRoom) return false;
+    if (isBookingOperation) {
+      if (operation === "CURRENT" && selectedDate !== currentDate) return false;
+      if (operation === "ADVANCE" && selectedDate <= currentDate) return false;
+      if (checkOutDate <= selectedDate) return false;
+      if (
+        !applicantType ||
+        !serviceNumber.trim() ||
+        !rank.trim() ||
+        !applicantName.trim() ||
+        !/^\d{10}$/.test(mobile) ||
+        !/^\d{12}$/.test(aadhaar) ||
+        !address.trim()
+      ) return false;
+      if (!applicantDocument) return false;
+      if (occupants.length > roomCapacity) return false;
+      if (
+        occupants.some(
+          (guest) =>
+            !guest.name.trim() ||
+            !guest.gender ||
+            !guest.relationship ||
+            !/^\d{10}$/.test(guest.mobile) ||
+            !/^\d{12}$/.test(guest.aadhaar) ||
+            !guest.document ||
+            guest.age === "" ||
+            !Number.isInteger(Number(guest.age)) ||
+            Number(guest.age) < 0 ||
+            Number(guest.age) > 130
+        )
+      ) return false;
+      if (
+        isBedRoom(selectedRoom) &&
+        occupants.some((_, index) => !selectedBedIds[String(index)])
+      ) return false;
+      if (paymentMethod !== "CASH" && !transactionNumber.trim()) return false;
+      if (!Number.isFinite(total) || total <= 0) return false;
+    }
+    return true;
+  };
+
+  const verifyApplication = () => {
+    if (!formValid()) {
+      setVerified(false);
+      setMessage("Complete and validate all mandatory fields.");
+      return;
+    }
+    setVerified(true);
+    setMessage("Application verified successfully.");
+  };
+
+  const book = async () => {
+    if (!formValid()) {
+      setMessage("Complete all mandatory fields before booking.");
+      return;
+    }
+    const booking: BookingDraft = {
+      category: categoryForRoom(selectedRoom!.category_name) as BookingDraft["category"],
+      bookingType: operation === "CURRENT" ? "CURRENT" : "ADVANCE",
+      serviceman: {
+        number: serviceNumber,
+        rank,
+        name: applicantName,
+        mobile,
+        address,
+        aadhaar,
+        applicantType,
+        email,
+        document: applicantDocument,
+      },
+      guests: occupants,
+      checkIn: `${selectedDate}T13:00`,
+      checkOut: `${checkOutDate}T13:00`,
+    };
+    const details: DirectBookingDetails = {
+      roomType: isBedRoom(selectedRoom!) ? "BED" : "ROOM",
+      roomId: selectedRoom!.id,
+      bedIds: selectedBedIds,
+      guestType,
+      paymentMethod,
+      paymentReceived: true,
+      transactionNumber,
+      roomCategory: selectedRoom!.category_name,
+    };
+    setBusy(true);
+    try {
+      const result = await onDirectContinue(booking, details);
+      if (result === false) return;
+      setMessage("Booking completed successfully.");
+      resetBookingFields();
+      resetDependentState();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Booking failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const performCheckIn = async () => {
+    if (!selectedReservation) return;
+    setBusy(true);
+    try {
+      const isRoomGroup = !selectedReservation.bed_id;
+      const response = await apiFetch(
+        isRoomGroup ? "http://localhost:5000/api/check-ins/room" : "http://localhost:5000/api/check-ins",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            isRoomGroup
+              ? {
+                  booking_id: selectedReservation.booking_id,
+                  room_id: selectedReservation.room_id,
+                  checked_in_by: user.id,
+                }
+              : {
+                  allotment_id: selectedReservation.allotment_id,
+                  booking_id: selectedReservation.booking_id,
+                  guest_id: selectedReservation.guest_id,
+                  room_id: selectedReservation.room_id,
+                  bed_id: selectedReservation.bed_id,
+                  checked_in_by: user.id,
+                }
+          ),
+        }
+      );
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Check-in failed.");
+      setMessage("Check-in completed successfully.");
+      setReservations((current) =>
+        current.filter((item) => item.allotment_id !== selectedReservation.allotment_id)
+      );
+      resetDependentState();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Check-in failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const performCheckOut = async () => {
+    if (!selectedReservation) return;
+    setBusy(true);
+    try {
+      const isRoomGroup = !selectedReservation.bed_id;
+      const response = await apiFetch(
+        isRoomGroup
+          ? "http://localhost:5000/api/check-outs/room"
+          : "http://localhost:5000/api/check-outs",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            isRoomGroup
+              ? {
+                  booking_id: selectedReservation.booking_id,
+                  room_id: selectedReservation.room_id,
+                  checked_out_by: user.id,
+                  checkout_type: checkoutType,
+                  remarks: "Receptionist dashboard check-out.",
+                }
+              : {
+                  booking_id: selectedReservation.booking_id,
+                  guest_id: selectedReservation.guest_id,
+                  allotment_id: selectedReservation.allotment_id,
+                  checked_out_by: user.id,
+                  checkout_type: checkoutType,
+                  remarks: "Receptionist dashboard check-out.",
+                }
+          ),
+        }
+      );
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Check-out failed.");
+      setMessage("Check-out completed successfully.");
+      setReservations((current) =>
+        current.filter((item) => item.allotment_id !== selectedReservation.allotment_id)
+      );
+      resetDependentState();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Check-out failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancel = () => {
+    resetBookingFields();
+    resetDependentState();
+  };
+
+  const roomGroups = [
+    { key: "AC", label: "AC Rooms" },
+    { key: "VIP", label: "VIP Rooms" },
+    { key: "NON_AC", label: "Non-AC Rooms" },
+    { key: "DM_HALL", label: "DM / Hall" },
+  ].map((group) => ({
+    ...group,
+    rooms: rooms
+      .filter(
+        (room) =>
+          roomCategoryKey(room.category_name, room.room_number) === group.key
+      )
+      .sort((first, second) => {
+        if (group.key === "DM_HALL") {
+          const genderDifference = dmSortOrder(first) - dmSortOrder(second);
+          if (genderDifference !== 0) return genderDifference;
+        }
+        return first.room_number.localeCompare(second.room_number, undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
+      }),
+  }));
+
+  return (
+    <main className="receptionist-static-dashboard">
+      <header className="receptionist-static-header">
+        <div>
+          <span className="receptionist-static-eyebrow">Sainik Rest House</span>
+          <h1>Receptionist Dashboard</h1>
+        </div>
+        <div className="receptionist-static-user">
+          <span>{user.name}</span>
+          <button type="button" className="secondary-action" onClick={onLogout}>
+            Logout
+          </button>
+        </div>
+      </header>
+
+      <nav className="receptionist-static-tabs" aria-label="Receptionist operations">
+        {(Object.keys(operationLabels) as Operation[]).map((item) => (
+          <button
+            type="button"
+            key={item}
+            className={operation === item ? "active" : ""}
+            onClick={() => selectOperation(item)}
+          >
+            {operationLabels[item]}
+          </button>
+        ))}
+      </nav>
+
+      <section className="receptionist-static-controls">
+        <div className="receptionist-date-mode">
+          <button
+            type="button"
+            className={dateMode === "TODAY" ? "active" : ""}
+            disabled={operation === "CURRENT" || operation === "ADVANCE"}
+            title={
+              operation === "CURRENT"
+                ? "Current Booking is available only for today."
+                : operation === "ADVANCE"
+                ? "Advance Booking must start from tomorrow."
+                : undefined
+            }
+            onClick={() => {
+              setDateMode("TODAY");
+              setSelectedDate(currentDate);
+              resetDependentState();
+            }}
+          >
+            TODAY
+          </button>
+          <button
+            type="button"
+            className={dateMode === "SELECT" ? "active" : ""}
+            disabled={operation === "CURRENT"}
+            title={
+              operation === "CURRENT"
+                ? "Current Booking is available only for today."
+                : undefined
+            }
+            onClick={() => setDateMode("SELECT")}
+          >
+            SELECT DATE
+          </button>
+        </div>
+        <label>
+          Date
+          <input
+            type="date"
+            value={selectedDate}
+            disabled={operation === "CURRENT" || dateMode === "TODAY"}
+            min={operation === "ADVANCE" ? addDays(currentDate, 1) : undefined}
+            onChange={(event) => {
+              setSelectedDate(event.target.value);
+              resetDependentState();
+            }}
+          />
+        </label>
+        {operation === "ADVANCE" && (
+          <label>
+            Check-out Date
+            <input
+              type="date"
+              value={checkOutDate}
+              min={addDays(selectedDate, 1)}
+              onChange={(event) => {
+                setCheckOutDate(event.target.value);
+                resetDependentState();
+              }}
+            />
+          </label>
+        )}
+        {isBookingOperation ? (
+          <>
+            <div className="receptionist-room-groups">
+              {roomGroups.map((group) => {
+                const selectedInGroup =
+                  selectedRoom &&
+                  roomCategoryKey(
+                    selectedRoom.category_name,
+                    selectedRoom.room_number
+                  ) === group.key;
+                return (
+                  <div className="receptionist-room-picker" key={group.key}>
+                    <span>{group.label}</span>
+                    <button
+                      type="button"
+                      className={selectedInGroup ? "selected" : ""}
+                      aria-expanded={openRoomGroup === group.key}
+                      onClick={() =>
+                        setOpenRoomGroup((current) =>
+                          current === group.key ? null : group.key
+                        )
+                      }
+                    >
+                      {selectedInGroup
+                        ? selectedRoom?.room_number
+                        : "Select room"}
+                    </button>
+                    {openRoomGroup === group.key && (
+                      <div className="receptionist-room-options" role="listbox">
+                        {group.rooms.map((room) => {
+                          const occupied =
+                            room.available_beds <= 0 ||
+                            room.room_status === "OCCUPIED";
+                          return (
+                            <button
+                              type="button"
+                              role="option"
+                              aria-selected={room.id === selectedRoomId}
+                              className={occupied ? "occupied" : "available"}
+                              key={room.id}
+                              disabled={room.is_other_authority_room}
+                              onMouseEnter={(event) => {
+                                if (occupied) {
+                                  showHoverDetails(event, room, null);
+                                }
+                              }}
+                              onMouseMove={(event) => {
+                                if (occupied) {
+                                  showHoverDetails(event, room, null);
+                                }
+                              }}
+                              onMouseLeave={() => setHoverDetails(null)}
+                              onFocus={(event) => {
+                                if (occupied) {
+                                  showHoverDetails(event, room, null);
+                                }
+                              }}
+                              onBlur={() => setHoverDetails(null)}
+                              onClick={() => selectRoom(room.id)}
+                            >
+                              <strong>{room.room_number}</strong>
+                              <span>
+                                {room.is_other_authority_room
+                                  ? "Authority approval required"
+                                  : occupied
+                                  ? "Occupied"
+                                  : "Available"}
+                                {" · Capacity "}
+                                {room.room_capacity ??
+                                  room.bed_capacity ??
+                                  room.total_beds}
+                                {group.key === "DM_HALL" &&
+                                  ` · ${roomGender(room)}`}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {isBedRoom(selectedRoom) && (
+              <div className="receptionist-bed-picker">
+                <span>Bed / Seat</span>
+                <button
+                  type="button"
+                  aria-expanded={openRoomGroup === "BEDS"}
+                  onClick={() =>
+                    setOpenRoomGroup((current) =>
+                      current === "BEDS" ? null : "BEDS"
+                    )
+                  }
+                >
+                  {selectedDetailsBed
+                    ? `Bed ${selectedDetailsBed.bed_number}`
+                    : "Select bed"}
+                </button>
+                {openRoomGroup === "BEDS" && (
+                  <div className="receptionist-room-options" role="listbox">
+                    {beds.map((bed) => {
+                      const occupied = bed.bed_status === "OCCUPIED";
+                      return (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={bed.id === selectedDetailsBedId}
+                          className={occupied ? "occupied" : "available"}
+                          key={bed.id}
+                          onMouseEnter={(event) => {
+                            if (occupied) {
+                              showHoverDetails(event, null, bed);
+                            }
+                          }}
+                          onMouseMove={(event) => {
+                            if (occupied) {
+                              showHoverDetails(event, null, bed);
+                            }
+                          }}
+                          onMouseLeave={() => setHoverDetails(null)}
+                          onFocus={(event) => {
+                            if (occupied) {
+                              showHoverDetails(event, null, bed);
+                            }
+                          }}
+                          onBlur={() => setHoverDetails(null)}
+                          onClick={() => {
+                            selectBed(bed.id);
+                          }}
+                        >
+                          <strong>Bed {bed.bed_number}</strong>
+                          <span>{occupied ? "Occupied" : bed.bed_status}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        ) : (
+          <label className="receptionist-room-select">
+            Reservation
+            <select
+              value={selectedReservationId}
+              onChange={(event) => selectReservation(event.target.value)}
+            >
+              <option value="">Select reservation</option>
+              {filteredReservations.map((reservation) => (
+                <option
+                  key={reservation.allotment_id}
+                  value={reservation.allotment_id}
+                >
+                  {reservation.room_number} · {reservation.guest_name} · {reservation.booking_reference}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {hoverDetails && hoverAssignment && (
+          <div
+            className="receptionist-occupancy-details"
+            role="region"
+            aria-label="Occupied room details"
+            style={{ left: hoverDetails.x, top: hoverDetails.y }}
+          >
+            <div className="receptionist-occupancy-details-heading">
+              <strong>
+                {hoverDetails.bed
+                  ? `Bed ${hoverDetails.bed.bed_number}`
+                  : hoverDetails.room?.room_number}
+              </strong>
+              <span>Occupied</span>
+            </div>
+            <dl>
+              <div>
+                <dt>Guest</dt>
+                <dd>
+                  {hoverAssignment.booking_person_name ||
+                    hoverAssignment.guest_name ||
+                    "Not available"}
+                </dd>
+              </div>
+              <div>
+                <dt>Mobile</dt>
+                <dd>
+                  {hoverAssignment.booking_person_mobile ||
+                    hoverAssignment.mobile_number ||
+                    "Not available"}
+                </dd>
+              </div>
+              <div>
+                <dt>Room / Bed</dt>
+                <dd>
+                  {hoverDetails.room?.room_number ||
+                    selectedRoom?.room_number}
+                  {hoverDetails.bed
+                    ? ` · Bed ${hoverDetails.bed.bed_number}`
+                    : ""}
+                </dd>
+              </div>
+              <div>
+                <dt>Occupants</dt>
+                <dd>{hoverOccupants.join(", ") || "Not available"}</dd>
+              </div>
+              <div>
+                <dt>Check-in</dt>
+                <dd>
+                  {formatDateTime(
+                    hoverAssignment.check_in_date,
+                    hoverAssignment.check_in_time,
+                    "13:00"
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Expected Check-out</dt>
+                <dd>
+                  {formatDateTime(
+                    hoverAssignment.expected_check_out_date,
+                    hoverAssignment.expected_check_out_time,
+                    "13:00"
+                  )}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        )}
+        <div className={`receptionist-room-state ${selectedRoom ? "active" : ""}`}>
+          <span>{selectedRoom ? selectedRoom.room_status : "NO ROOM SELECTED"}</span>
+          <strong>{selectedRoom ? `${selectedRoom.room_number} · ${selectedRoom.category_name}` : "Select a room to continue"}</strong>
+          {selectedRoom && <small>Capacity {roomCapacity} · ₹{Number.isFinite(total) ? total : 0}</small>}
+        </div>
+      </section>
+
+      <section className="receptionist-static-status" aria-live="polite">
+        {loading ? "Loading current data…" : message || (isRoomLocked
+          ? "Please select a room to continue."
+          : isBookingOperation
+          ? "Room selected. Complete the booking details."
+          : "Reservation selected. Review details and continue.")}
+      </section>
+
+      <section className="receptionist-static-workspace">
+        <div className="receptionist-applicant-panel">
+          <h2>{isBookingOperation ? "Applicant Details" : "Booking Details"}</h2>
+          <div className="receptionist-field-grid applicant-grid">
+            <label>
+              Applicant Type
+              <select
+                value={applicantType}
+                disabled={isRoomLocked || !isBookingOperation}
+                onChange={(event) => setApplicantType(event.target.value)}
+              >
+                <option value="EX_SERVICEMAN">Ex-Serviceman</option>
+                <option value="SERVING">Serving</option>
+                <option value="CIVILIAN">Civilian</option>
+              </select>
+            </label>
+            <label>
+              Service / Registration No.
+              <div className="receptionist-service-number">
+                <input
+                  value={serviceNumber}
+                  disabled={isRoomLocked || !isBookingOperation}
+                  onFocus={() => setSuggestionsOpen(true)}
+                  onBlur={() =>
+                    window.setTimeout(() => setSuggestionsOpen(false), 150)
+                  }
+                  onChange={(event) => {
+                    setServiceNumber(event.target.value);
+                    setLoadedProfileNumber("");
+                    setSavedGuestProfiles([]);
+                    setSuggestionsOpen(true);
+                  }}
+                />
+                {suggestionsOpen && serviceNumberSuggestions.length > 0 && (
+                  <div className="receptionist-service-suggestions" role="listbox">
+                    {serviceNumberSuggestions.map((suggestion) => (
+                      <button
+                        type="button"
+                        role="option"
+                        key={suggestion}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          setServiceNumber(suggestion);
+                          setSuggestionsOpen(false);
+                          void loadSavedProfiles(suggestion);
+                        }}
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </label>
+            <label>
+              Rank
+              <input value={rank} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setRank(event.target.value)} />
+            </label>
+            <label>
+              Full Name
+              <input value={applicantName} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setApplicantName(event.target.value)} />
+            </label>
+            <label>
+              Mobile
+              <input inputMode="numeric" maxLength={10} value={mobile} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setMobile(event.target.value.replace(/\D/g, ""))} />
+            </label>
+            <label>
+              Aadhaar
+              <input inputMode="numeric" maxLength={12} value={aadhaar} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setAadhaar(event.target.value.replace(/\D/g, ""))} />
+            </label>
+            <label className="wide">
+              Address
+              <input value={address} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setAddress(event.target.value)} />
+            </label>
+            <label>
+              Email
+              <input type="email" value={email} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setEmail(event.target.value)} />
+            </label>
+            <label>
+              Occupancy Category
+              <select
+                value={guestType}
+                disabled={isRoomLocked || !isBookingOperation}
+                onChange={(event) => setGuestType(event.target.value as typeof guestType)}
+              >
+                <option value="ESM">Ex-Serviceman</option>
+                <option value="SERVING">Serving</option>
+                <option value="CIVILIAN">Civilian</option>
+              </select>
+            </label>
+            <label>
+              Children Below 12
+              <input
+                type="number"
+                min="0"
+                max="10"
+                value={childrenBelowTwelve}
+                disabled={isRoomLocked || !isBookingOperation}
+                onChange={(event) => setChildrenBelowTwelve(event.target.value)}
+              />
+            </label>
+            <label className="wide receptionist-document-field">
+              Applicant ID Document *
+              <input
+                type="file"
+                accept="application/pdf,image/jpeg,image/png"
+                disabled={isRoomLocked || !isBookingOperation}
+                onChange={(event) => {
+                  const file = event.target.files?.[0] ?? null;
+                  if (file && file.size > 5 * 1024 * 1024) {
+                    setMessage("Each document must be 5 MB or smaller.");
+                    event.target.value = "";
+                    setApplicantDocument(null);
+                    return;
+                  }
+                  setApplicantDocument(file);
+                  setVerified(false);
+                }}
+              />
+              <small>{applicantDocument?.name ?? "PDF, JPG or PNG"}</small>
+              {applicantDocument && (
+                <button
+                  type="button"
+                  className="receptionist-document-view"
+                  onClick={() => viewDocument(applicantDocument)}
+                >
+                  View Document
+                </button>
+              )}
+            </label>
+          </div>
+        </div>
+
+        <div className="receptionist-occupants-panel">
+          <div className="receptionist-panel-heading">
+            <h2>Guest / Occupant Details</h2>
+            <label>
+              Count
+              <input
+                type="number"
+                min="1"
+                max="10"
+                value={occupants.length}
+                disabled={isRoomLocked || !isBookingOperation}
+                onChange={(event) => setOccupantCount(Number(event.target.value))}
+              />
+            </label>
+          </div>
+          {savedGuestProfiles.length > 0 && (
+            <div className="receptionist-saved-guests">
+              <span>Saved occupants</span>
+              {savedGuestProfiles.map((profile) => {
+                const selected = occupants.some(
+                  (guest) => guest.familyProfileId === profile.id
+                );
+                return (
+                  <label key={profile.id}>
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      disabled={isRoomLocked || !isBookingOperation}
+                      onChange={(event) =>
+                        void toggleSavedGuest(profile, event.target.checked)
+                      }
+                    />
+                    {profile.guest_name} · {profile.relationship}
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          <div className="receptionist-occupant-table">
+            <div className="receptionist-occupant-row header">
+              <span>Name</span><span>Gender</span><span>Relationship</span><span>Mobile</span><span>Aadhaar</span><span>Age</span><span>Address</span><span>Document</span>
+              {isBedRoom(selectedRoom!) && <span>Bed</span>}
+            </div>
+            {occupants.map((guest, index) => (
+              <div className="receptionist-occupant-row" key={index}>
+                <input aria-label={`Occupant ${index + 1} name`} value={guest.name} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "name", event.target.value)} />
+                <select aria-label={`Occupant ${index + 1} gender`} value={guest.gender} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "gender", event.target.value)}>
+                  <option value="">Select</option><option value="MALE">Male</option><option value="FEMALE">Female</option>
+                </select>
+                <select aria-label={`Occupant ${index + 1} relationship`} value={guest.relationship} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "relationship", event.target.value)}>
+                  <option value="">Select</option><option value="SELF">Self</option><option value="WIFE">Wife</option><option value="CHILD">Child</option><option value="GUEST">Guest</option>
+                </select>
+                <input aria-label={`Occupant ${index + 1} mobile`} inputMode="numeric" maxLength={10} value={guest.mobile} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "mobile", event.target.value.replace(/\D/g, ""))} />
+                <input aria-label={`Occupant ${index + 1} aadhaar`} inputMode="numeric" maxLength={12} value={guest.aadhaar} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "aadhaar", event.target.value.replace(/\D/g, ""))} />
+                <input aria-label={`Occupant ${index + 1} age`} type="number" min="0" max="130" value={guest.age ?? ""} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "age", event.target.value)} />
+                <input aria-label={`Occupant ${index + 1} address`} value={guest.address} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "address", event.target.value)} />
+                <div className="receptionist-occupant-document">
+                  <input
+                    aria-label={`Occupant ${index + 1} ID document`}
+                    type="file"
+                    accept="application/pdf,image/jpeg,image/png"
+                    disabled={isRoomLocked || !isBookingOperation}
+                    title={guest.document?.name ?? "Upload ID document"}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0] ?? null;
+                      if (file && file.size > 5 * 1024 * 1024) {
+                        setMessage("Each document must be 5 MB or smaller.");
+                        event.target.value = "";
+                        setOccupants((current) =>
+                          current.map((item, itemIndex) =>
+                            itemIndex === index
+                              ? { ...item, document: null }
+                              : item
+                          )
+                        );
+                        return;
+                      }
+                      setOccupants((current) =>
+                        current.map((item, itemIndex) =>
+                          itemIndex === index
+                            ? { ...item, document: file }
+                            : item
+                        )
+                      );
+                      setVerified(false);
+                    }}
+                  />
+                  {guest.document && (
+                    <button
+                      type="button"
+                      onClick={() => viewDocument(guest.document ?? null)}
+                    >
+                      View
+                    </button>
+                  )}
+                </div>
+                {isBedRoom(selectedRoom!) && (
+                  <select
+                    aria-label={`Occupant ${index + 1} bed`}
+                    value={selectedBedIds[String(index)] ?? ""}
+                    disabled={isRoomLocked || !isBookingOperation}
+                    onChange={(event) => setSelectedBedIds((current) => ({ ...current, [String(index)]: event.target.value }))}
+                  >
+                    <option value="">Select bed</option>
+                    {beds.map((bed) => (
+                      <option key={bed.id} value={bed.id} disabled={Object.entries(selectedBedIds).some(([key, value]) => key !== String(index) && value === bed.id)}>
+                        Bed {bed.bed_number}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <aside className="receptionist-payment-panel">
+          <h2>Payment & Amount</h2>
+          <div className="receptionist-payment-summary">
+            <span>Room Rent / Day</span><strong>₹{Number.isFinite(rate) ? rate : 0}</strong>
+            <span>Stay Days</span><strong>{stayDays}</strong>
+            <span>Total Rent</span><strong>₹{Number.isFinite(total) ? total : 0}</strong>
+          </div>
+          <label>
+            Payment Method
+            <select value={paymentMethod} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setPaymentMethod(event.target.value as typeof paymentMethod)}>
+              <option value="CASH">Cash</option><option value="UPI">UPI</option><option value="CHEQUE">Cheque</option>
+            </select>
+          </label>
+          {paymentMethod !== "CASH" && (
+            <label>
+              Transaction / Cheque No.
+              <input value={transactionNumber} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setTransactionNumber(event.target.value)} />
+            </label>
+          )}
+          {operation === "CHECK_OUT" && (
+            <label>
+              Check-out Type
+              <select
+                value={checkoutType}
+                disabled={!selectedReservation}
+                onChange={(event) =>
+                  setCheckoutType(event.target.value as typeof checkoutType)
+                }
+              >
+                <option value="SCHEDULED">Scheduled</option>
+                <option value="PRE_CHECKOUT">Pre Check-out</option>
+                <option value="DELAYED_CHECKOUT">Delayed Check-out</option>
+              </select>
+            </label>
+          )}
+          <label className="receptionist-verification">
+            <input type="checkbox" checked={verified} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setVerified(event.target.checked)} />
+            Application verified
+          </label>
+        </aside>
+      </section>
+
+      <footer className="receptionist-static-actions">
+        <span className={verified ? "verified" : ""}>{verified ? "Application verified" : "Verification pending"}</span>
+        <button type="button" className="secondary-action" disabled={isRoomLocked || !isBookingOperation || busy} onClick={cancel}>Cancel</button>
+        <button type="button" className="secondary-action" disabled={isRoomLocked || !isBookingOperation || busy} onClick={verifyApplication}>Verify Application</button>
+        <button type="button" className="secondary-action" disabled={isRoomLocked || !isBookingOperation || busy} onClick={() => window.print()}>Print Application</button>
+        <button type="button" className="primary-action" disabled={isRoomLocked || !isBookingOperation || !formValid() || busy} onClick={() => void book()}>Book</button>
+        <button type="button" className="primary-action" disabled={operation !== "CHECK_IN" || !selectedReservation || busy} onClick={() => void performCheckIn()}>Check-in</button>
+        <button type="button" className="primary-action" disabled={operation !== "CHECK_OUT" || !selectedReservation || busy} onClick={() => void performCheckOut()}>Check-out</button>
+      </footer>
+    </main>
+  );
+}
+
+export default ReceptionistDashboard;

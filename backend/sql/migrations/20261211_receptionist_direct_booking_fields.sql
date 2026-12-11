@@ -1,0 +1,10 @@
+BEGIN;
+
+ALTER TABLE public.booking_service_members
+    ADD COLUMN IF NOT EXISTS applicant_type TEXT,
+    ADD COLUMN IF NOT EXISTS email TEXT;
+
+ALTER TABLE public.guests
+    ADD COLUMN IF NOT EXISTS age INTEGER CHECK (age IS NULL OR age BETWEEN 0 AND 130);
+
+COMMIT;

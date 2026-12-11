@@ -5,6 +5,8 @@ import {
 
 import "../App.css";
 import { apiFetch } from "../api";
+import CheckIn from "./CheckIn";
+import CheckOut from "./CheckOut";
 
 import type {
   AccommodationCategory,
@@ -91,7 +93,21 @@ export interface Guest {
 
   aadhaar: string;
 
+  age?: number | string | null;
+  email?: string;
+
   document?: File | null;
+}
+
+export interface DirectBookingDetails {
+  roomType: "ROOM" | "BED";
+  roomId: string;
+  bedIds: Record<string, string>;
+  guestType: "ESM" | "SERVING" | "CIVILIAN";
+  paymentMethod: "CASH" | "UPI" | "CHEQUE";
+  paymentReceived: boolean;
+  transactionNumber: string;
+  roomCategory: string;
 }
 
 interface SavedGuestProfile {
@@ -133,6 +149,30 @@ interface SavedServiceMemberProfile {
   has_document: boolean;
 }
 
+interface DirectRoomOption {
+  id: string;
+  room_number: string;
+  category_name: string;
+  total_beds: number;
+  room_capacity?: number | null;
+  bed_capacity?: number | null;
+  can_book?: boolean;
+  can_approve?: boolean;
+  is_other_authority_room?: boolean;
+  current_status?: string;
+  is_under_maintenance?: boolean;
+  available_beds?: number;
+  esm_room_rate?: number | null;
+  serving_room_rate?: number | null;
+  civilian_room_rate?: number | null;
+}
+
+interface DirectBedOption {
+  id: string;
+  bed_number: number;
+  bed_status: string;
+}
+
 /* =================================
    BOOKING DRAFT
 ================================== */
@@ -153,6 +193,8 @@ export interface BookingDraft {
     mobile: string;
     address: string;
     aadhaar: string;
+    applicantType?: string;
+    email?: string;
     document?: File | null;
   };
 
@@ -177,11 +219,17 @@ interface BookingProps {
   userId: string;
 
   role: string;
+  receptionistDirect?: boolean;
+  onOpenLegacyDashboard?: () => void;
 
   onBack: () => void;
 
   onContinue: (
     booking: BookingDraft
+  ) => void;
+  onDirectContinue?: (
+    booking: BookingDraft,
+    details: DirectBookingDetails
   ) => void;
 }
 
@@ -309,9 +357,13 @@ function Booking({
   category,
   initialBooking,
   officerName,
+  userId,
   role,
+  receptionistDirect = false,
+  onOpenLegacyDashboard,
   onBack,
   onContinue,
+  onDirectContinue,
 }: BookingProps) {
 
   const {
@@ -413,32 +465,158 @@ function Booking({
   const canManageFamilyProfiles = ["ADMIN", "RECEPTIONIST"].includes(
     role.toUpperCase()
   );
+  const [directRooms, setDirectRooms] = useState<DirectRoomOption[]>([]);
+  const [directBeds, setDirectBeds] = useState<DirectBedOption[]>([]);
+  const [directRoomType, setDirectRoomType] =
+    useState<DirectBookingDetails["roomType"]>("ROOM");
+  const [directRoomId, setDirectRoomId] = useState("");
+  const [directBedIds, setDirectBedIds] = useState<Record<string, string>>({});
+  const [directGuestType, setDirectGuestType] =
+    useState<DirectBookingDetails["guestType"]>("ESM");
+  const [directPaymentMethod, setDirectPaymentMethod] =
+    useState<DirectBookingDetails["paymentMethod"]>("CASH");
+  const [directPaymentReceived, setDirectPaymentReceived] = useState(true);
+  const [directTransactionNumber, setDirectTransactionNumber] = useState("");
+  const [showInlineCheckIn, setShowInlineCheckIn] = useState(false);
+  const [showInlineCheckOut, setShowInlineCheckOut] = useState(false);
+  const [checkIn, setCheckIn] = useState(
+    initialBooking?.checkIn ?? createDateTime(today, STANDARD_CHECK_IN_TIME)
+  );
+  const [checkInTime, setCheckInTime] = useState(
+    getTimePart(initialBooking?.checkIn)
+  );
+  const [checkOut, setCheckOut] = useState(initialBooking?.checkOut ?? "");
+  const [checkOutTime, setCheckOutTime] = useState(
+    getTimePart(initialBooking?.checkOut)
+  );
+
+  useEffect(() => {
+    if (!receptionistDirect) {
+      return;
+    }
+
+    const startDate = getDatePart(checkIn);
+    const endDate = getDatePart(checkOut) || (() => {
+      const next = new Date(`${startDate}T12:00:00`);
+      next.setDate(next.getDate() + 1);
+      return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}-${String(next.getDate()).padStart(2, "0")}`;
+    })();
+    if (!startDate || !endDate || endDate < startDate) {
+      setDirectRooms([]);
+      return;
+    }
+
+    let cancelled = false;
+    const loadDirectRooms = async () => {
+      try {
+        const query = `check_in_date=${encodeURIComponent(startDate)}&expected_check_out_date=${encodeURIComponent(endDate)}`;
+        const [roomResponse, capacityResponse] = await Promise.all([
+          apiFetch(`http://localhost:5000/api/rooms?${query}`, { cache: "no-store" }),
+          apiFetch("http://localhost:5000/api/rooms/capacities", { cache: "no-store" }),
+        ]);
+        const [roomData, capacityData] = await Promise.all([
+          roomResponse.json(),
+          capacityResponse.json(),
+        ]);
+        if (!roomResponse.ok || !capacityResponse.ok) {
+          throw new Error(
+            roomData.message || capacityData.message ||
+              "Unable to load available rooms."
+          );
+        }
+
+        const capacities = new Map<string, Record<string, number | null>>(
+          (capacityData.capacities ?? []).map((item: Record<string, unknown>) => [
+            String(item.room_id),
+            {
+              room_capacity: item.room_capacity == null ? null : Number(item.room_capacity),
+              bed_capacity: item.bed_capacity == null ? null : Number(item.bed_capacity),
+              esm_room_rate: item.esm_room_rate == null ? null : Number(item.esm_room_rate),
+              serving_room_rate: item.serving_room_rate == null ? null : Number(item.serving_room_rate),
+              civilian_room_rate: item.civilian_room_rate == null ? null : Number(item.civilian_room_rate),
+            },
+          ])
+        );
+        const rooms = (roomData.rooms ?? [])
+          .filter((room: DirectRoomOption) =>
+            room.can_book &&
+            room.can_approve &&
+            !room.is_other_authority_room &&
+            !room.is_under_maintenance &&
+            (room.category_name?.toUpperCase() !== "STORE")
+          )
+          .map((room: DirectRoomOption) => ({
+            ...room,
+            ...capacities.get(room.id),
+          }));
+        if (!cancelled) {
+          setDirectRooms(rooms);
+          if (!rooms.some((room: DirectRoomOption) => room.id === directRoomId)) {
+            setDirectRoomId("");
+            setDirectBeds([]);
+            setDirectBedIds({});
+          }
+        }
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        console.error("Receptionist room availability load failed:", error);
+        showValidationMessage(
+          error instanceof Error
+            ? error.message
+            : "Unable to load available rooms."
+        );
+      }
+    };
+
+    void loadDirectRooms();
+    return () => {
+      cancelled = true;
+    };
+  }, [receptionistDirect, checkIn, checkOut, directRoomId]);
+
+  useEffect(() => {
+    if (!receptionistDirect || directRoomType !== "BED" || !directRoomId) {
+      setDirectBeds([]);
+      return;
+    }
+    let cancelled = false;
+    const query = `check_in_date=${encodeURIComponent(getDatePart(checkIn))}&expected_check_out_date=${encodeURIComponent(getDatePart(checkOut))}`;
+    void apiFetch(
+      `http://localhost:5000/api/rooms/${directRoomId}/beds?${query}`,
+      { cache: "no-store" }
+    )
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.message || "Unable to load available beds.");
+        }
+        if (!cancelled) {
+          setDirectBeds((data.beds ?? []).filter(
+            (bed: DirectBedOption) => bed.bed_status === "AVAILABLE"
+          ));
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          console.error("Receptionist bed availability load failed:", error);
+          showValidationMessage(
+            error instanceof Error
+              ? error.message
+              : "Unable to load available beds."
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [receptionistDirect, directRoomType, directRoomId, checkIn, checkOut]);
 
   /* =================================
      DURATION
   ================================== */
 
-  const [
-    checkIn,
-    setCheckIn,
-  ] = useState(
-    initialBooking?.checkIn ??
-      createDateTime(
-        today,
-        STANDARD_CHECK_IN_TIME
-      )
-  );
-  const [checkInTime, setCheckInTime] = useState(
-    getTimePart(initialBooking?.checkIn)
-  );
-
-  const [
-    checkOut,
-    setCheckOut,
-  ] = useState(initialBooking?.checkOut ?? "");
-  const [checkOutTime, setCheckOutTime] = useState(
-    getTimePart(initialBooking?.checkOut)
-  );
   const [checkInError, setCheckInError] = useState("");
   const [checkOutError, setCheckOutError] = useState("");
   const [validationMessage, setValidationMessage] = useState("");
@@ -858,6 +1036,28 @@ function Booking({
       : category === "Dormitory"
       ? tr("Dormitory", "वसतिगृह")
       : tr("VIP", "व्हीआयपी");
+  const selectedDirectRoom = directRooms.find(
+    (room) => room.id === directRoomId
+  ) ?? null;
+  const directStayDays = Math.max(
+    1,
+    Math.ceil(
+      (
+        new Date(`${getDatePart(checkOut)}T12:00:00`).getTime() -
+        new Date(`${getDatePart(checkIn)}T12:00:00`).getTime()
+      ) / 86_400_000
+    )
+  );
+  const directRate = selectedDirectRoom
+    ? Number(
+        directGuestType === "ESM"
+          ? selectedDirectRoom.esm_room_rate
+          : directGuestType === "SERVING"
+          ? selectedDirectRoom.serving_room_rate
+          : selectedDirectRoom.civilian_room_rate
+      )
+    : 0;
+  const directTotal = directRate * directStayDays;
 
   /* =================================
      LANGUAGE SWITCH
@@ -1440,6 +1640,82 @@ function Booking({
       return false;
     }
 
+    if (receptionistDirect) {
+      if (!serviceman.applicantType) {
+        showValidationMessage(
+          tr("Select the applicant type.", "अर्जदाराचा प्रकार निवडा.")
+        );
+        return false;
+      }
+      if (
+        guests.some((guest) =>
+          guest.age === "" ||
+          guest.age === null ||
+          guest.age === undefined ||
+          !Number.isInteger(Number(guest.age)) ||
+          Number(guest.age) < 0 ||
+          Number(guest.age) > 130
+        )
+      ) {
+        showValidationMessage(
+          tr("Enter a valid age for every occupant.", "प्रत्येक अतिथीसाठी वैध वय प्रविष्ट करा.")
+        );
+        return false;
+      }
+      if (!selectedDirectRoom) {
+        showValidationMessage(
+          tr("Select an available room or bed.", "उपलब्ध खोली किंवा बेड निवडा.")
+        );
+        return false;
+      }
+      const roomCapacity = Number(
+        selectedDirectRoom.room_capacity ??
+          selectedDirectRoom.bed_capacity ??
+          selectedDirectRoom.total_beds
+      );
+      if (Number.isFinite(roomCapacity) && guests.length > roomCapacity) {
+        showValidationMessage(
+          tr(
+            `This room can accommodate up to ${roomCapacity} guests.`,
+            `या खोलीत जास्तीत जास्त ${roomCapacity} अतिथी राहू शकतात.`
+          )
+        );
+        return false;
+      }
+      if (
+        directRoomType === "BED" &&
+        guests.some((_, index) => !directBedIds[String(index)])
+      ) {
+        showValidationMessage(
+          tr("Select a separate available bed for each occupant.", "प्रत्येक अतिथीसाठी स्वतंत्र उपलब्ध बेड निवडा.")
+        );
+        return false;
+      }
+      if (!(directRate > 0) || !Number.isFinite(directTotal)) {
+        showValidationMessage(
+          tr("No valid rate is configured for this room and guest type.", "या खोलीसाठी आणि अतिथी प्रकारासाठी वैध दर उपलब्ध नाही.")
+        );
+        return false;
+      }
+      if (
+        !directPaymentReceived
+      ) {
+        showValidationMessage(
+          tr("Payment must be received before a direct booking can be completed.", "थेट बुकिंग पूर्ण करण्यापूर्वी पेमेंट प्राप्त झालेले असणे आवश्यक आहे.")
+        );
+        return false;
+      }
+      if (
+        directPaymentMethod !== "CASH" &&
+        !directTransactionNumber.trim()
+      ) {
+        showValidationMessage(
+          tr("Enter the payment transaction or cheque number.", "पेमेंट व्यवहार किंवा धनादेश क्रमांक प्रविष्ट करा.")
+        );
+        return false;
+      }
+    }
+
     for (
       let i = 0;
       i < guests.length;
@@ -1541,7 +1817,7 @@ function Booking({
       return;
     }
 
-    onContinue({
+    const bookingDraft: BookingDraft = {
       id: initialBooking?.id,
 
       category,
@@ -1556,8 +1832,52 @@ function Booking({
 
       checkOut,
 
-    });
+    };
+
+    if (receptionistDirect) {
+      if (!onDirectContinue) {
+        showValidationMessage(
+          tr("Direct booking is not available.", "थेट बुकिंग उपलब्ध नाही.")
+        );
+        return;
+      }
+      onDirectContinue(bookingDraft, {
+        roomType: directRoomType,
+        roomId: directRoomId,
+        bedIds: directBedIds,
+        guestType: directGuestType,
+        paymentMethod: directPaymentMethod,
+        paymentReceived: directPaymentReceived,
+        transactionNumber: directTransactionNumber,
+        roomCategory: selectedDirectRoom?.category_name ?? "",
+      });
+      return;
+    }
+
+    onContinue(bookingDraft);
   };
+
+  if (showInlineCheckIn) {
+    return (
+      <CheckIn
+        userId={userId}
+        userName={officerName}
+        userRole={role}
+        onBack={() => setShowInlineCheckIn(false)}
+      />
+    );
+  }
+
+  if (showInlineCheckOut) {
+    return (
+      <CheckOut
+        userId={userId}
+        userName={officerName}
+        userRole={role}
+        onBack={() => setShowInlineCheckOut(false)}
+      />
+    );
+  }
 
   /* =================================
      UI
@@ -1565,7 +1885,7 @@ function Booking({
 
   return (
     <main
-      className="booking-screen"
+      className={receptionistDirect ? "booking-screen receptionist-booking-screen" : "booking-screen"}
       onChangeCapture={() => setValidationMessage("")}
     >
 
@@ -1579,15 +1899,15 @@ function Booking({
 
           <span className="section-label">
             {tr(
-              "NEW BOOKING",
-              "नवीन बुकिंग"
+              receptionistDirect ? "RECEPTION DESK" : "NEW BOOKING",
+              receptionistDirect ? "रिसेप्शन डेस्क" : "नवीन बुकिंग"
             )}
           </span>
 
           <h1>
             {tr(
-              "Accommodation Booking Form",
-              "निवास बुकिंग फॉर्म"
+              receptionistDirect ? "Receptionist Dashboard" : "Accommodation Booking Form",
+              receptionistDirect ? "रिसेप्शनिस्ट डॅशबोर्ड" : "निवास बुकिंग फॉर्म"
             )}
           </h1>
 
@@ -1595,10 +1915,10 @@ function Booking({
             {categoryLabel}
             {" • "}
             {tr(
-              "Officer",
-              "अधिकारी"
+              receptionistDirect ? "Room Booking & Guest Management" : "Officer",
+              receptionistDirect ? "खोली बुकिंग आणि अतिथी व्यवस्थापन" : "अधिकारी"
             )}
-            : {officerName}
+            : {receptionistDirect ? officerName : officerName}
           </p>
 
         </div>
@@ -1614,6 +1934,34 @@ function Booking({
         >
 
           {languageSwitcher}
+
+          {receptionistDirect && (
+            <>
+              <button
+                type="button"
+                className="secondary-action"
+                onClick={() => setShowInlineCheckIn(true)}
+              >
+                {tr("Check-In", "चेक-इन")}
+              </button>
+              <button
+                type="button"
+                className="secondary-action"
+                onClick={() => setShowInlineCheckOut(true)}
+              >
+                {tr("Check-Out", "चेक-आउट")}
+              </button>
+              {onOpenLegacyDashboard && (
+                <button
+                  type="button"
+                  className="secondary-action"
+                  onClick={onOpenLegacyDashboard}
+                >
+                  {tr("More menu", "अधिक पर्याय")}
+                </button>
+              )}
+            </>
+          )}
 
           <button
             type="button"
@@ -2127,6 +2475,217 @@ function Booking({
       </section>
 
 
+      {receptionistDirect && (
+        <section className="booking-card receptionist-direct-section">
+          <div className="booking-section-title">
+            <span>01</span>
+            <div>
+              <h2>{tr("Stay Duration & Room Occupancy", "मुक्काम कालावधी आणि खोलीतील अतिथी")}</h2>
+              <p>{tr("Select stay dates, room type, room and occupancy category.", "मुक्कामाच्या तारखा, खोलीचा प्रकार, खोली आणि अतिथी वर्ग निवडा.")}</p>
+            </div>
+          </div>
+          <div className="booking-grid receptionist-direct-grid">
+            <label className="form-field">
+              {tr("From Date *", "पासून तारीख *")}
+              <input
+                type="date"
+                value={getDatePart(checkIn)}
+                min={bookingType === "CURRENT" ? today : tomorrow}
+                onChange={(event) => handleCheckInChange(event.target.value)}
+              />
+            </label>
+            <label className="form-field">
+              {tr("From Time *", "पासून वेळ *")}
+              <input
+                type="time"
+                value={checkInTime}
+                onChange={(event) => {
+                  setCheckInTime(event.target.value);
+                  if (event.target.value && checkIn) {
+                    setCheckIn(createDateTime(getDatePart(checkIn), event.target.value));
+                  }
+                }}
+              />
+            </label>
+            <label className="form-field">
+              {tr("To Date *", "पर्यंत तारीख *")}
+              <input
+                type="date"
+                value={getDatePart(checkOut)}
+                min={getDatePart(checkIn)}
+                onChange={(event) => handleCheckOutChange(event.target.value)}
+              />
+            </label>
+            <label className="form-field">
+              {tr("To Time *", "पर्यंत वेळ *")}
+              <input
+                type="time"
+                value={checkOutTime}
+                onChange={(event) => {
+                  setCheckOutTime(event.target.value);
+                  if (event.target.value && checkOut) {
+                    setCheckOut(createDateTime(getDatePart(checkOut), event.target.value));
+                  }
+                }}
+              />
+            </label>
+            <label className="form-field">
+              {tr("Room Type *", "खोलीचा प्रकार *")}
+              <select
+                value={directRoomType}
+                onChange={(event) => {
+                  setDirectRoomType(event.target.value as DirectBookingDetails["roomType"]);
+                  setDirectRoomId("");
+                  setDirectBedIds({});
+                }}
+              >
+                <option value="ROOM">{tr("Room", "खोली")}</option>
+                <option value="BED">{tr("Bed / Seat", "बेड / जागा")}</option>
+              </select>
+            </label>
+            <label className="form-field">
+              {tr("Room No. *", "खोली क्र. *")}
+              <select
+                value={directRoomId}
+                onChange={(event) => {
+                  setDirectRoomId(event.target.value);
+                  setDirectBedIds({});
+                }}
+              >
+                <option value="">{tr("Select an available room", "उपलब्ध खोली निवडा")}</option>
+                {directRooms
+                  .filter((room) => {
+                    const isBedCategory = ["DORMITORY", "HALL"].includes(
+                      room.category_name.toUpperCase().replace(/[\s-]+/g, "_")
+                    );
+                    return directRoomType === "BED" ? isBedCategory : !isBedCategory;
+                  })
+                  .map((room) => (
+                    <option key={room.id} value={room.id}>
+                      {room.room_number} · {room.category_name}
+                    </option>
+                  ))}
+              </select>
+              {directRooms.length === 0 && (
+                <small>{tr("No directly bookable rooms are available for this date.", "या तारखेसाठी थेट बुक करता येणाऱ्या खोल्या उपलब्ध नाहीत.")}</small>
+              )}
+            </label>
+            <label className="form-field">
+              {tr("Occupancy / Category *", "अतिथी वर्ग *")}
+              <select
+                value={directGuestType}
+                onChange={(event) => setDirectGuestType(event.target.value as DirectBookingDetails["guestType"])}
+              >
+                <option value="ESM">{tr("Ex-Serviceman", "माजी सैनिक")}</option>
+                <option value="SERVING">{tr("Serving", "सेवारत")}</option>
+                <option value="CIVILIAN">{tr("Civilian", "नागरिक")}</option>
+              </select>
+            </label>
+            <div className="receptionist-summary-tile">
+              <span>{tr("Room Capacity", "खोलीची क्षमता")}</span>
+              <strong>
+                {selectedDirectRoom
+                  ? `${selectedDirectRoom.room_capacity ?? selectedDirectRoom.bed_capacity ?? selectedDirectRoom.total_beds} ${tr("Guests", "अतिथी")}`
+                  : "—"}
+              </strong>
+            </div>
+            <div className="receptionist-summary-tile">
+              <span>{tr("Room Rent (Per Day)", "दररोजचे भाडे")}</span>
+              <strong>{directRate > 0 ? `₹ ${directRate.toLocaleString("en-IN")}` : "—"}</strong>
+            </div>
+            <div className="receptionist-summary-tile receptionist-summary-total">
+              <span>{tr("Stay Duration / Total Rent", "मुक्काम / एकूण भाडे")}</span>
+              <strong>
+                {Number.isFinite(directTotal)
+                  ? `${directStayDays} ${tr("Days", "दिवस")} · ₹ ${directTotal.toLocaleString("en-IN")}`
+                  : "—"}
+              </strong>
+            </div>
+          </div>
+          {directRoomType === "BED" && selectedDirectRoom && (
+            <div className="direct-bed-allocation">
+              <h3>{tr("Assign one available bed to each occupant", "प्रत्येक अतिथीसाठी एक उपलब्ध बेड निवडा")}</h3>
+              {guests.map((guest, index) => (
+                <label className="form-field" key={`direct-bed-${index}`}>
+                  {guest.name || `${tr("Occupant", "अतिथी")} ${index + 1}`}
+                  <select
+                    value={directBedIds[String(index)] ?? ""}
+                    onChange={(event) => setDirectBedIds((current) => ({
+                      ...current,
+                      [String(index)]: event.target.value,
+                    }))}
+                  >
+                    <option value="">{tr("Select available bed", "उपलब्ध बेड निवडा")}</option>
+                    {directBeds.map((bed) => (
+                      <option
+                        key={bed.id}
+                        value={bed.id}
+                        disabled={Object.entries(directBedIds).some(
+                          ([guestIndex, bedId]) => guestIndex !== String(index) && bedId === bed.id
+                        )}
+                      >
+                        {tr("Bed", "बेड")} {bed.bed_number}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {receptionistDirect && (
+        <section className="booking-card receptionist-direct-section">
+          <div className="booking-section-title">
+            <span>02</span>
+            <div>
+              <h2>{tr("Payment Details", "पेमेंट तपशील")}</h2>
+              <p>{tr("Record the amount received for this booking.", "या बुकिंगसाठी प्राप्त झालेली रक्कम नोंदवा.")}</p>
+            </div>
+          </div>
+          <div className="booking-grid receptionist-direct-grid">
+            <label className="form-field">
+              {tr("Payment Method *", "पेमेंट पद्धत *")}
+              <select
+                value={directPaymentMethod}
+                onChange={(event) =>
+                  setDirectPaymentMethod(event.target.value as DirectBookingDetails["paymentMethod"])
+                }
+              >
+                <option value="CASH">{tr("Cash", "रोख")}</option>
+                <option value="UPI">UPI</option>
+                <option value="CHEQUE">{tr("Cheque", "धनादेश")}</option>
+              </select>
+            </label>
+            <label className="form-field">
+              {tr("Payment Received", "पेमेंट प्राप्त")}
+              <select
+                value={directPaymentReceived ? "YES" : "NO"}
+                onChange={(event) => setDirectPaymentReceived(event.target.value === "YES")}
+              >
+                <option value="YES">{tr("Yes", "होय")}</option>
+                <option value="NO">{tr("No", "नाही")}</option>
+              </select>
+            </label>
+            {directPaymentMethod !== "CASH" && (
+              <label className="form-field">
+                {tr("Transaction / Cheque No. *", "व्यवहार / धनादेश क्रमांक *")}
+                <input
+                  value={directTransactionNumber}
+                  onChange={(event) => setDirectTransactionNumber(event.target.value)}
+                  placeholder={tr("Enter reference number", "संदर्भ क्रमांक प्रविष्ट करा")}
+                />
+              </label>
+            )}
+            <div className="receptionist-summary-tile receptionist-summary-total">
+              <span>{tr("Amount to Receive", "प्राप्त करावयाची रक्कम")}</span>
+              <strong>{Number.isFinite(directTotal) ? `₹ ${directTotal.toLocaleString("en-IN")}` : "—"}</strong>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* =================================
           SECTION 1
       ================================== */}
@@ -2161,6 +2720,32 @@ function Booking({
 
 
         <div className="booking-grid">
+
+        {receptionistDirect && (
+          <>
+            <div className="form-field">
+              <label>{tr("Applicant Type *", "अर्जदाराचा प्रकार *")}</label>
+              <select
+                value={serviceman.applicantType ?? ""}
+                onChange={(event) => updateServiceman("applicantType", event.target.value)}
+              >
+                <option value="">{tr("Select applicant type", "अर्जदाराचा प्रकार निवडा")}</option>
+                <option value="EX_SERVICEMAN">{tr("Ex-Serviceman", "माजी सैनिक")}</option>
+                <option value="SERVING">{tr("Serving", "सेवारत")}</option>
+                <option value="CIVILIAN">{tr("Civilian", "नागरिक")}</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label>{tr("Email", "ई-मेल")}</label>
+              <input
+                type="email"
+                value={serviceman.email ?? ""}
+                onChange={(event) => updateServiceman("email", event.target.value)}
+                placeholder={tr("Applicant email", "अर्जदाराचा ई-मेल")}
+              />
+            </div>
+          </>
+        )}
 
           <div className="form-field service-number-autocomplete">
 
@@ -2379,7 +2964,6 @@ function Booking({
               placeholder="12 digits"
             />
           </div>
-
           <div className="form-field">
             <label>{tr("Booking person's ID document *", "बुकिंग व्यक्तीचे ओळखपत्र *")}</label>
             <div className="booking-document-control">
@@ -2955,6 +3539,21 @@ function Booking({
                     placeholder="12 digits"
                   />
                 </div>
+                {receptionistDirect && (
+                  <div className="form-field">
+                    <label>{tr("Age *", "वय *")}</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="130"
+                      value={guest.age ?? ""}
+                      onChange={(event) =>
+                        updateGuest(index, "age", event.target.value)
+                      }
+                      placeholder={tr("Age in years", "वय (वर्षे)")}
+                    />
+                  </div>
+                )}
                 <div className="form-field">
                   <label>{tr("Occupant ID document *", "अतिथीचे ओळखपत्र *")}</label>
                   <div className="booking-document-control">
@@ -3469,8 +4068,8 @@ function Booking({
           }
         >
           {tr(
-            "CONTINUE TO SEAT MATRIX →",
-            "सीट मॅट्रिक्सकडे पुढे जा →"
+            receptionistDirect ? "BOOK & ALLOT" : "CONTINUE TO SEAT MATRIX →",
+            receptionistDirect ? "बुक आणि वाटप करा" : "सीट मॅट्रिक्सकडे पुढे जा →"
           )}
         </button>
 
