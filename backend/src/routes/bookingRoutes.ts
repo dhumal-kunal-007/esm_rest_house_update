@@ -46,6 +46,23 @@ const canManageFamilyProfiles = (
 const normalizeServiceNumber = (value: unknown): string =>
     typeof value === "string" ? value.trim().toUpperCase() : "";
 
+// Optional so older clients and historical free-text addresses remain valid.
+const parseStructuredAddress = (value: unknown) => {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid structured address");
+    const input = value as Record<string, unknown>;
+    const keys = ["pincode", "locality", "taluka", "district", "state", "postalRecordId"] as const;
+    const result: Record<string, string> = {};
+    for (const key of keys) {
+        if (input[key] !== undefined && typeof input[key] !== "string") throw new Error("Invalid structured address");
+        const text = String(input[key] ?? "").trim();
+        if (text.length > 200) throw new Error("Invalid structured address");
+        result[key] = text;
+    }
+    if (!/^[1-9][0-9]{5}$/.test(result.pincode)) throw new Error("Invalid PIN Code");
+    return result;
+};
+
 const parseBookingFiles: RequestHandler = (req, res, next) => {
     bookingDocumentUpload.any()(req, res, (error: unknown) => {
         if (error instanceof multer.MulterError) {
@@ -144,6 +161,10 @@ router.post("/", parseBookingFiles, async (req, res) => {
             service_member,
             guests,
         } = requestBody;
+
+        let structuredAddress;
+        try { structuredAddress = parseStructuredAddress(service_member?.structured_address); }
+        catch { return res.status(400).json({ success: false, message: "Invalid structured address or PIN Code." }); }
 
         /* =========================================
            BASIC BOOKING VALIDATION
@@ -887,6 +908,7 @@ router.post("/", parseBookingFiles, async (req, res) => {
                 full_name = EXCLUDED.full_name,
                 mobile_number = EXCLUDED.mobile_number,
                 address = EXCLUDED.address,
+                structured_address = CASE WHEN service_member_profiles.address = EXCLUDED.address THEN service_member_profiles.structured_address ELSE NULL END,
                 aadhaar_number = EXCLUDED.aadhaar_number,
                 document_content_type = COALESCE(
                     EXCLUDED.document_content_type,
@@ -923,6 +945,11 @@ router.post("/", parseBookingFiles, async (req, res) => {
             ]
         );
         const familyMemberId = familyMemberResult.rows[0].id;
+
+        if (structuredAddress) {
+            await client.query("UPDATE booking_service_members SET structured_address = $2::jsonb WHERE booking_id = $1", [booking.id, JSON.stringify(structuredAddress)]);
+            await client.query("UPDATE service_member_profiles SET structured_address = $2::jsonb WHERE id = $1", [familyMemberId, JSON.stringify(structuredAddress)]);
+        }
 
         /* =========================================
            CREATE GUESTS + BOOKING_GUESTS
@@ -1448,6 +1475,10 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
     } = requestBody;
     const guestCount = Number(guestCountValue);
 
+    let structuredAddress;
+    try { structuredAddress = parseStructuredAddress(serviceMember?.structured_address); }
+    catch { return res.status(400).json({ success: false, message: "Invalid structured address or PIN Code." }); }
+
     if (
         !["CURRENT", "ADVANCE"].includes(booking_type) ||
         typeof checkInDate !== "string" ||
@@ -1907,6 +1938,7 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
                 full_name = $4,
                 mobile_number = $5,
                 address = $6,
+                structured_address = CASE WHEN address = $6 THEN structured_address ELSE NULL END,
                 aadhaar_number = COALESCE(NULLIF($7, ''), aadhaar_number),
                 applicant_type = COALESCE(NULLIF($8, ''), applicant_type),
                 email = COALESCE(NULLIF($9, ''), email)
@@ -1951,6 +1983,7 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
                 full_name = EXCLUDED.full_name,
                 mobile_number = EXCLUDED.mobile_number,
                 address = EXCLUDED.address,
+                structured_address = CASE WHEN service_member_profiles.address = EXCLUDED.address THEN service_member_profiles.structured_address ELSE NULL END,
                 aadhaar_number = EXCLUDED.aadhaar_number,
                 document_content_type = COALESCE(
                     EXCLUDED.document_content_type,
@@ -1987,6 +2020,11 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
             ]
         );
         const familyMemberId = familyMemberResult.rows[0].id;
+
+        if (structuredAddress) {
+            await client.query("UPDATE booking_service_members SET structured_address = $2::jsonb WHERE booking_id = $1", [booking.id, JSON.stringify(structuredAddress)]);
+            await client.query("UPDATE service_member_profiles SET structured_address = $2::jsonb WHERE id = $1", [familyMemberId, JSON.stringify(structuredAddress)]);
+        }
 
         if (bookingTermsChanged) {
             await client.query(
@@ -2434,6 +2472,7 @@ router.get("/:bookingId/resume", async (req, res) => {
                 sm.full_name AS service_name,
                 sm.mobile_number AS service_mobile,
                 sm.address AS service_address,
+                sm.structured_address AS service_structured_address,
                 wp.current_step,
                 wp.progress_data
             FROM bookings b
@@ -2660,6 +2699,7 @@ router.get("/:bookingId/resume", async (req, res) => {
                     full_name: booking.service_name,
                     mobile: booking.service_mobile,
                     address: booking.service_address,
+                    structured_address: booking.service_structured_address,
                 },
                 guests: guestResult.rows,
             },
@@ -3534,6 +3574,7 @@ router.get("/family-profiles", async (req, res) => {
                 full_name,
                 mobile_number,
                 address,
+                structured_address,
                 aadhaar_number,
                 document_content_type IS NOT NULL AS has_document
             FROM service_member_profiles

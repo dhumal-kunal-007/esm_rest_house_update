@@ -1080,8 +1080,8 @@ function AppContent() {
       try {
         const bookingPayload = {
             booking_type: booking.bookingType,
-            check_in_date: booking.checkIn,
-            expected_check_out_date: booking.checkOut,
+            check_in_date: booking.checkIn.split("T")[0],
+            expected_check_out_date: booking.checkOut.split("T")[0],
             number_of_guests: booking.guests.length,
             purpose_of_visit: null,
             special_requirements: null,
@@ -1093,6 +1093,7 @@ function AppContent() {
               full_name: booking.serviceman.name,
               mobile_number: booking.serviceman.mobile,
               address: booking.serviceman.address,
+              structured_address: booking.serviceman.structuredAddress,
               aadhaar_number: booking.serviceman.aadhaar,
               applicant_type: booking.serviceman.applicantType,
               email: booking.serviceman.email || null,
@@ -1373,6 +1374,8 @@ function AppContent() {
                     bookingToSave.serviceman.mobile,
                   address:
                     bookingToSave.serviceman.address,
+                  structured_address:
+                    bookingToSave.serviceman.structuredAddress,
                   aadhaar_number:
                     bookingToSave.serviceman.aadhaar,
                   applicant_type:
@@ -1836,6 +1839,7 @@ function AppContent() {
           name: String(savedBooking.service_member?.full_name ?? ""),
           mobile: String(savedBooking.service_member?.mobile ?? ""),
           address: String(savedBooking.service_member?.address ?? ""),
+          structuredAddress: savedBooking.service_member?.structured_address ?? null,
           aadhaar: "",
         },
         guests,

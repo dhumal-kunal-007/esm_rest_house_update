@@ -145,6 +145,7 @@ interface SavedServiceMemberProfile {
   full_name: string;
   mobile_number: string;
   address: string;
+  structured_address?: BookingDraft["serviceman"]["structuredAddress"];
   aadhaar_number: string;
   has_document: boolean;
 }
@@ -192,6 +193,14 @@ export interface BookingDraft {
     name: string;
     mobile: string;
     address: string;
+    structuredAddress?: {
+      pincode: string;
+      locality: string;
+      taluka: string;
+      district: string;
+      state: string;
+      postalRecordId: string;
+    } | null;
     aadhaar: string;
     applicantType?: string;
     email?: string;
@@ -740,6 +749,7 @@ function Booking({
           name: member.full_name,
           mobile: member.mobile_number ?? "",
           address: member.address ?? "",
+          structuredAddress: member.structured_address ?? null,
           aadhaar: member.aadhaar_number ?? "",
         }));
         if (member.has_document) {
@@ -1161,6 +1171,7 @@ function Booking({
       (current) => ({
         ...current,
         [field]: value,
+        ...(field === "address" && value !== current.address ? { structuredAddress: null } : {}),
         ...(serviceNumberChanged ? { document: null } : {}),
       })
     );

@@ -23,6 +23,7 @@ import feedbackRoutes from "./routes/feedbackRoutes.js";
 import checkoutFeedbackRoutes from "./routes/checkoutFeedbackRoutes.js";
 import { requireAuth } from "./auth/authMiddleware.js";
 import { startDailyReportScheduler } from "./services/dailyReport.js";
+import addressRoutes from "./routes/addressRoutes.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -64,6 +65,7 @@ app.get("/api/health", async (_req, res) => {
 });
 
 app.use("/api", requireAuth);
+app.use("/api/address", addressRoutes);
 app.use("/api/acceptances", acceptanceRoutes);
 app.use("/api/rooms", roomRoutes);
 app.use("/api/allotments", allotmentRoutes);

@@ -109,6 +109,7 @@ router.get(
                     b.booking_reference,
                     sm.full_name AS booking_person_name,
                     sm.address AS booking_person_address,
+                    sm.structured_address AS booking_person_structured_address,
                     bp.guest_type,
 
                     ci.guest_id AS guest_id,

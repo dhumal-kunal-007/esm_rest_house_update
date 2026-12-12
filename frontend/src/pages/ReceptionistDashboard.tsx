@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../App.css";
 import { apiFetch } from "../api";
 import type { User } from "../App";
@@ -76,9 +76,32 @@ interface Reservation {
   check_in_available?: boolean;
   check_in_status?: string;
   booking_person_address?: string | null;
+  booking_person_structured_address?: NonNullable<BookingDraft["serviceman"]["structuredAddress"]> | null;
   guest_type?: "ESM" | "SERVING" | "CIVILIAN" | null;
   is_final_checkout_group?: boolean;
 }
+
+interface PostalRecord {
+  id: string | number;
+  post_office_name: string;
+  locality?: string | null;
+  taluka?: string | null;
+  district?: string | null;
+  state?: string | null;
+}
+
+const postalLocality = (record: PostalRecord) =>
+  [record.locality, record.post_office_name !== record.locality ? record.post_office_name : null]
+    .filter(Boolean).join(", ");
+
+const postalLabel = (record: PostalRecord) =>
+  [postalLocality(record), record.taluka, record.district, record.state].filter(Boolean).join(" — ");
+
+const uniquePostalLabel = (record: PostalRecord, records: PostalRecord[]) => {
+  const label = postalLabel(record);
+  return records.filter((item) => postalLabel(item) === label).length > 1
+    ? `${label} — ${record.id}` : label;
+};
 
 interface SavedGuestProfile {
   id: string;
@@ -99,6 +122,7 @@ interface SavedServiceMemberProfile {
   full_name: string;
   mobile_number: string;
   address: string;
+  structured_address?: NonNullable<BookingDraft["serviceman"]["structuredAddress"]> | null;
   aadhaar_number: string;
   has_document: boolean;
 }
@@ -253,8 +277,14 @@ function ReceptionistDashboard({
   const [mobile, setMobile] = useState("");
   const [aadhaar, setAadhaar] = useState("");
   const [applicantPincode, setApplicantPincode] = useState("");
-  const [applicantDistrictCityVillage, setApplicantDistrictCityVillage] =
-    useState("");
+  const [applicantLocality, setApplicantLocality] = useState("");
+  const [applicantTaluka, setApplicantTaluka] = useState("");
+  const [applicantDistrict, setApplicantDistrict] = useState("");
+  const [applicantState, setApplicantState] = useState("");
+  const [postalRecordId, setPostalRecordId] = useState("");
+  const [postalRecords, setPostalRecords] = useState<PostalRecord[]>([]);
+  const [postalStatus, setPostalStatus] = useState("");
+  const postalRequest = useRef(0);
   const [email, setEmail] = useState("");
   const [applicantDocument, setApplicantDocument] = useState<File | null>(null);
   const [serviceNumberSuggestions, setServiceNumberSuggestions] = useState<string[]>([]);
@@ -272,7 +302,10 @@ function ReceptionistDashboard({
 
   const selectedRoom = rooms.find((room) => room.id === selectedRoomId) ?? null;
   const applicantAddress = [
-    applicantDistrictCityVillage.trim(),
+    applicantLocality.trim(),
+    applicantTaluka.trim(),
+    applicantDistrict.trim(),
+    applicantState.trim(),
     applicantPincode.trim(),
   ]
     .filter(Boolean)
@@ -286,6 +319,35 @@ function ReceptionistDashboard({
       !selectedReservationId) ||
     (isBookingOperation &&
       (selectedRoom?.available_beds ?? 0) <= 0);
+  useEffect(() => {
+    if (isRoomLocked || !isBookingOperation || !/^[1-9][0-9]{5}$/.test(applicantPincode)) return;
+    const controller = new AbortController();
+    const request = ++postalRequest.current;
+    let current = true;
+    const lookup = async () => {
+      setPostalStatus("Searching…");
+      try {
+        const response = await apiFetch(
+          "http://localhost:5000/api/address/pincode/" + applicantPincode,
+          { signal: controller.signal }
+        );
+        if (!response.ok) throw new Error("Lookup unavailable");
+        const data = await response.json();
+        if (!current || request !== postalRequest.current) return;
+        const records = Array.isArray(data.records) ? data.records as PostalRecord[] : [];
+        setPostalRecords(records);
+        setPostalStatus(records.length ? records.length + " post office(s)" : "No records; enter manually");
+      } catch {
+        if (current && request === postalRequest.current) {
+          setPostalRecords([]);
+          setPostalStatus("Lookup unavailable; enter manually");
+        }
+      }
+    };
+    void lookup();
+    return () => { current = false; controller.abort(); };
+  }, [applicantPincode, isRoomLocked, isBookingOperation]);
+
   const selectedDetailsBed =
     beds.find((bed) => bed.id === selectedDetailsBedId) ?? null;
   const hoverAssignment =
@@ -392,8 +454,15 @@ function ReceptionistDashboard({
           setRank(member.rank);
           setApplicantName(member.full_name);
           setMobile(member.mobile_number ?? "");
-          setApplicantPincode("");
-          setApplicantDistrictCityVillage(member.address ?? "");
+          const savedAddress = member.structured_address;
+          setApplicantPincode(savedAddress?.pincode ?? "");
+          setApplicantLocality(savedAddress?.locality ?? member.address ?? "");
+          setApplicantTaluka(savedAddress?.taluka ?? "");
+          setApplicantDistrict(savedAddress?.district ?? "");
+          setApplicantState(savedAddress?.state ?? "");
+          setPostalRecordId(savedAddress?.postalRecordId ?? "");
+          setPostalRecords([]);
+          setPostalStatus("");
           setAadhaar(member.aadhaar_number ?? "");
           if (member.has_document) {
             try {
@@ -449,6 +518,7 @@ function ReceptionistDashboard({
   };
 
   const resetBookingFields = () => {
+    postalRequest.current += 1;
     setApplicantType("EX_SERVICEMAN");
     setServiceNumber("");
     setRank("");
@@ -456,7 +526,13 @@ function ReceptionistDashboard({
     setMobile("");
     setAadhaar("");
     setApplicantPincode("");
-    setApplicantDistrictCityVillage("");
+    setApplicantLocality("");
+    setApplicantTaluka("");
+    setApplicantDistrict("");
+    setApplicantState("");
+    setPostalRecordId("");
+    setPostalRecords([]);
+    setPostalStatus("");
     setEmail("");
     setApplicantDocument(null);
     setSavedGuestProfiles([]);
@@ -803,10 +879,15 @@ function ReceptionistDashboard({
     if (reservation) {
       setApplicantName(reservation.booking_person_name ?? "");
       setMobile(reservation.mobile_number ?? "");
-      setApplicantPincode("");
-      setApplicantDistrictCityVillage(
-        reservation.booking_person_address ?? ""
-      );
+      const savedAddress = reservation.booking_person_structured_address;
+      setApplicantPincode(savedAddress?.pincode ?? "");
+      setApplicantLocality(savedAddress?.locality ?? reservation.booking_person_address ?? "");
+      setApplicantTaluka(savedAddress?.taluka ?? "");
+      setApplicantDistrict(savedAddress?.district ?? "");
+      setApplicantState(savedAddress?.state ?? "");
+      setPostalRecordId(savedAddress?.postalRecordId ?? "");
+      setPostalRecords([]);
+      setPostalStatus("");
       setGuestType(reservation.guest_type ?? "ESM");
       setOccupants([
         {
@@ -832,8 +913,10 @@ function ReceptionistDashboard({
         !applicantName.trim() ||
         !/^\d{10}$/.test(mobile) ||
         !/^\d{12}$/.test(aadhaar) ||
-        !applicantPincode.trim() ||
-        !applicantDistrictCityVillage.trim()
+        !/^[1-9][0-9]{5}$/.test(applicantPincode) ||
+        !applicantLocality.trim() ||
+        !applicantDistrict.trim() ||
+        !applicantState.trim()
       ) return false;
       if (!applicantDocument) return false;
       if (occupants.length > roomCapacity) return false;
@@ -886,6 +969,14 @@ function ReceptionistDashboard({
         name: applicantName,
         mobile,
         address: applicantAddress,
+        structuredAddress: {
+          pincode: applicantPincode,
+          locality: applicantLocality.trim(),
+          taluka: applicantTaluka.trim(),
+          district: applicantDistrict.trim(),
+          state: applicantState.trim(),
+          postalRecordId,
+        },
         aadhaar,
         applicantType,
         email,
@@ -1440,33 +1531,86 @@ function ReceptionistDashboard({
               <input inputMode="numeric" maxLength={12} value={aadhaar} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setAadhaar(event.target.value.replace(/\D/g, ""))} />
             </label>
             <div className="wide receptionist-applicant-address">
-              <span>Address</span>
+              <div className="receptionist-address-heading">
+                <span>Address</span>
+                <small role="status" aria-live="polite">{postalStatus}</small>
+              </div>
               <div className="receptionist-applicant-address-fields">
                 <label>
-                  Pincode
+                  PIN Code
                   <input
-                    aria-label="Applicant pincode"
+                    aria-label="Applicant PIN Code"
                     inputMode="numeric"
                     maxLength={6}
                     value={applicantPincode}
                     disabled={isRoomLocked || !isBookingOperation}
-                    onChange={(event) =>
-                      setApplicantPincode(
-                        event.target.value.replace(/\D/g, "")
-                      )
-                    }
+                    onChange={(event) => {
+                      const pin = event.target.value.replace(/\D/g, "").slice(0, 6);
+                      postalRequest.current += 1;
+                      setApplicantPincode(pin);
+                      setApplicantLocality("");
+                      setApplicantTaluka("");
+                      setApplicantDistrict("");
+                      setApplicantState("");
+                      setPostalRecordId("");
+                      setPostalRecords([]);
+                      setPostalStatus(pin && !/^[1-9][0-9]{5}$/.test(pin) ? "Enter a valid 6-digit PIN" : "");
+                      setVerified(false);
+                    }}
                   />
                 </label>
                 <label>
-                  District / City / Village
+                  Village / City / Locality / Post Office
                   <input
-                    aria-label="Applicant district, city or village"
-                    value={applicantDistrictCityVillage}
-                    disabled={isRoomLocked || !isBookingOperation}
-                    onChange={(event) =>
-                      setApplicantDistrictCityVillage(event.target.value)
-                    }
+                    aria-label="Applicant locality or post office"
+                    list="applicant-post-offices"
+                    value={applicantLocality}
+                    disabled={isRoomLocked || !isBookingOperation || !/^[1-9][0-9]{5}$/.test(applicantPincode)}
+                    placeholder="Search or enter manually"
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      const record = postalRecords.find((item) => uniquePostalLabel(item, postalRecords) === value);
+                      if (value === "Other / Enter Manually") {
+                        setPostalRecordId("");
+                        setApplicantLocality("");
+                        setApplicantTaluka("");
+                        setApplicantDistrict("");
+                        setApplicantState("");
+                      } else if (record) {
+                        setPostalRecordId(String(record.id));
+                        setApplicantLocality(postalLocality(record));
+                        setApplicantTaluka(record.taluka || "");
+                        setApplicantDistrict(record.district || "");
+                        setApplicantState(record.state || "");
+                      } else {
+                        setPostalRecordId("");
+                        setApplicantLocality(value);
+                      }
+                      setVerified(false);
+                    }}
                   />
+                  <datalist id="applicant-post-offices">
+                    {postalRecords.map((record) => <option key={record.id} value={uniquePostalLabel(record, postalRecords)} />)}
+                    <option value="Other / Enter Manually" />
+                  </datalist>
+                </label>
+                <label>
+                  Taluka / Sub-District
+                  <input aria-label="Applicant taluka or sub-district" value={applicantTaluka}
+                    disabled={isRoomLocked || !isBookingOperation || !/^[1-9][0-9]{5}$/.test(applicantPincode)}
+                    onChange={(event) => { setApplicantTaluka(event.target.value); setVerified(false); }} />
+                </label>
+                <label>
+                  District
+                  <input aria-label="Applicant district" value={applicantDistrict}
+                    disabled={isRoomLocked || !isBookingOperation || !/^[1-9][0-9]{5}$/.test(applicantPincode)}
+                    onChange={(event) => { setApplicantDistrict(event.target.value); setVerified(false); }} />
+                </label>
+                <label>
+                  State / Union Territory
+                  <input aria-label="Applicant state or union territory" value={applicantState}
+                    disabled={isRoomLocked || !isBookingOperation || !/^[1-9][0-9]{5}$/.test(applicantPincode)}
+                    onChange={(event) => { setApplicantState(event.target.value); setVerified(false); }} />
                 </label>
               </div>
             </div>
@@ -1700,6 +1844,17 @@ function ReceptionistDashboard({
         <button type="button" className="primary-action" disabled={operation !== "CHECK_IN" || !selectedReservation || busy} onClick={() => void performCheckIn()}>Check-in</button>
         <button type="button" className="primary-action" disabled={operation !== "CHECK_OUT" || !selectedReservation || busy} onClick={() => void performCheckOut()}>Check-out</button>
       </footer>
+      <article className="receptionist-application-print">
+        <h1>ESM Rest House — Booking Application</h1>
+        <p><strong>Applicant:</strong> {rank} {applicantName}</p>
+        <p><strong>Service Number:</strong> {serviceNumber}</p>
+        <p><strong>Mobile:</strong> {mobile}</p>
+        <p><strong>Address:</strong> {applicantAddress}</p>
+        <p><strong>Room:</strong> {selectedRoom?.room_number} &nbsp; <strong>Dates:</strong> {selectedDate} to {checkOutDate}</p>
+        <h2>Occupants</h2>
+        {occupants.map((guest, index) => <p key={index}>{index + 1}. {guest.name} — {guest.relationship}</p>)}
+        <p><strong>Payment:</strong> {paymentMethod} &nbsp; <strong>Total:</strong> {Number.isFinite(total) ? total : 0}</p>
+      </article>
     </main>
   );
 }

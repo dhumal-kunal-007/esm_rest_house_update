@@ -74,6 +74,8 @@ router.get(
           a.booking_id,
           b.booking_reference,
           sm.full_name AS booking_person_name,
+          sm.address AS booking_person_address,
+          sm.structured_address AS booking_person_structured_address,
 
           a.guest_id,
           g.guest_name,

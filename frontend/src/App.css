@@ -455,11 +455,29 @@
 }
 
 .applicant-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .applicant-grid .wide {
   grid-column: 1 / -1;
+}
+
+.receptionist-application-print { display: none; }
+
+@media print {
+  .receptionist-application-print,
+  .receptionist-application-print * { visibility: visible !important; }
+  .receptionist-application-print {
+    display: block !important;
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+    color: #111;
+    background: #fff;
+    font: 12pt Arial, sans-serif;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 .receptionist-applicant-address {
@@ -472,8 +490,53 @@
 
 .receptionist-applicant-address-fields {
   display: grid;
-  grid-template-columns: minmax(100px, 0.7fr) minmax(0, 1.3fr);
-  gap: 7px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 3px 7px;
+}
+
+.receptionist-applicant-address-fields label {
+  grid-column: span 2;
+  min-width: 0;
+}
+
+.receptionist-applicant-address-fields label:nth-child(2) { grid-column: span 4; }
+
+.receptionist-address-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  height: 12px;
+}
+
+.receptionist-address-heading small {
+  overflow: hidden;
+  color: #59675a;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.receptionist-applicant-panel .applicant-grid {
+  gap: 3px 7px;
+}
+
+.receptionist-applicant-panel { padding: 5px 7px; }
+.receptionist-applicant-panel h2 { margin-bottom: 3px; }
+
+.receptionist-applicant-panel .applicant-grid label {
+  gap: 2px;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: 9px;
+}
+
+.receptionist-applicant-address-fields label { overflow: hidden; }
+
+.receptionist-applicant-panel .applicant-grid input,
+.receptionist-applicant-panel .applicant-grid select {
+  height: 25px;
+  padding: 3px 5px;
 }
 
 .receptionist-document-field input {
