@@ -123,7 +123,7 @@ router.post(
           approval_status
         FROM bookings
         WHERE id = $1
-        LIMIT 1
+        FOR UPDATE
         `,
         [booking_id]
       );
@@ -134,6 +134,15 @@ router.post(
         return res.status(404).json({
           success: false,
           message: "Booking not found.",
+        });
+      }
+
+      // Cancellation uses the same booking lock and calculates its own refund.
+      if (bookingResult.rows[0].booking_status === "CANCELLED") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          success: false,
+          message: "A cancelled booking cannot be recalculated through checkout.",
         });
       }
 
@@ -245,12 +254,16 @@ router.post(
             calculated_by,
             calculated_at,
             processed_at,
-            remarks
+            remarks,
+            EXISTS (
+              SELECT 1 FROM refund_memos m WHERE m.refund_id = refunds.id
+            ) AS has_memo
           FROM refunds
           WHERE booking_id = $1
             AND payment_id = $2
           ORDER BY calculated_at DESC
           LIMIT 1
+          FOR UPDATE
           `,
           [booking_id, payment_id]
         );
@@ -264,8 +277,15 @@ router.post(
         // UPDATE EXISTING CALCULATION
         // --------------------------------------------------
 
-        const refundId =
-          existingRefundResult.rows[0].id;
+        const existing = existingRefundResult.rows[0];
+        if (existing.refund_status !== "CALCULATED" || existing.has_memo) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            success: false,
+            message: "This refund is no longer editable.",
+          });
+        }
+        const refundId = existing.id;
 
         const updateResult =
           await client.query(
@@ -556,6 +576,21 @@ router.post(
       // GET REFUND
       // ----------------------------------------------------
 
+      // Always take the booking lock before the refund lock, as in /calculate.
+      const booking = await client.query(
+        `SELECT booking_status FROM bookings
+         WHERE id = (SELECT booking_id FROM refunds WHERE id = $1)
+         FOR UPDATE`,
+        [refundId]
+      );
+      if (booking.rows[0]?.booking_status === "CANCELLED") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          success: false,
+          message: "Use the saved cancellation record to reprint the refund memo.",
+        });
+      }
+
       const refundResult =
         await client.query(
           `
@@ -639,7 +674,7 @@ router.post(
       }
 
       // ----------------------------------------------------
-      // PREVENT DUPLICATE MEMO NUMBER
+      // PREVENT DUPLICATE MEMOS, INCLUDING A NEW NUMBER FOR THE SAME REFUND
       // ----------------------------------------------------
 
       const duplicateMemoResult =
@@ -647,10 +682,10 @@ router.post(
           `
           SELECT id
           FROM refund_memos
-          WHERE memo_number = $1
+          WHERE memo_number = $1 OR refund_id = $2
           LIMIT 1
           `,
-          [memo_number]
+          [memo_number, refundId]
         );
 
       if (
@@ -661,7 +696,7 @@ router.post(
         return res.status(409).json({
           success: false,
           message:
-            "Refund memo number already exists.",
+            "A memo already exists for this number or refund.",
         });
       }
 
@@ -792,17 +827,24 @@ router.get(
       const result = await pool.query(
         `
         SELECT
-          id,
-          refund_id,
-          memo_number,
-          memo_date,
-          amount,
-          generated_by,
-          remarks,
-          created_at
-        FROM refund_memos
-        WHERE refund_id = $1
-        ORDER BY created_at DESC
+          m.id,
+          m.refund_id,
+          m.memo_number,
+          m.memo_date,
+          m.amount,
+          m.generated_by,
+          m.remarks,
+          m.created_at,
+          bc.cancellation_rule,
+          bc.rule_code,
+          r.deduction_amount,
+          r.refund_amount,
+          r.refund_status
+        FROM refund_memos m
+        JOIN refunds r ON r.id = m.refund_id
+        LEFT JOIN booking_cancellations bc ON bc.refund_id = r.id
+        WHERE m.refund_id = $1
+        ORDER BY m.created_at DESC
         `,
         [refundId]
       );

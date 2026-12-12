@@ -1,0 +1,23 @@
+.cancellation-refund-printable {
+  display: none;
+}
+
+@media print {
+  html:has(.cancellation-refund-printable),
+  body:has(> .cancellation-refund-printable) {
+    page: refundMemo;
+    min-height: 0;
+    overflow: visible;
+    background: white;
+  }
+
+  body:has(> .cancellation-refund-printable) > :not(.cancellation-refund-printable) {
+    display: none !important;
+  }
+
+  body > .cancellation-refund-printable {
+    display: block;
+    position: static !important;
+    overflow-wrap: anywhere;
+  }
+}

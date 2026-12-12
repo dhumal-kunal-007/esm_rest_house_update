@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { Router, type RequestHandler } from "express";
 import multer from "multer";
 import { pool } from "../config/db.js";
@@ -6,7 +5,9 @@ import {
   encryptBookingDocument,
   getDocumentEncryptionKey,
 } from "../services/bookingDocuments.js";
-import { calculateCancellationCharge } from "../services/bookingCancellation.js";
+import { cancellationCandidates, cancellationHistory, getCancellationQuote } from "../services/cancellationQuote.js";
+import { createCancellationRefundMemo } from "../services/cancellationRefundMemo.js";
+import { releaseCancelledBooking } from "../services/releaseCancelledBooking.js";
 
 const router = Router();
 const upload = multer({
@@ -63,87 +64,54 @@ const parsePayload = (value: unknown): Record<string, unknown> | null => {
   }
 };
 
-const money = (value: unknown): number => {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-};
+const isBookingId = (id: string) =>
+  /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id);
+
+router.use((req, res, next) => {
+  if (!req.authUser || !["RECEPTIONIST", "ADMIN"].includes(req.authUser.role)) {
+    return res.status(403).json({ success: false, message: "Cancellation access is required." });
+  }
+  res.set("Cache-Control", "no-store");
+  return next();
+});
 
 router.get("/eligible", async (_req, res) => {
   try {
-    const result = await pool.query(`
-      SELECT
-        b.id AS booking_id,
-        b.booking_reference,
-        b.booking_type,
-        b.check_in_date::TEXT AS check_in_date,
-        b.expected_check_out_date::TEXT AS check_out_date,
-        b.number_of_guests,
-        b.booking_status,
-        b.approval_status,
-        sm.service_number,
-        sm.rank,
-        sm.full_name AS booking_person_name,
-        sm.mobile_number,
-        sm.address AS booking_person_address,
-        COALESCE(bp.total_amount, 0)::NUMERIC(12, 2) AS total_amount,
-        latest_payment.id AS payment_id,
-        COALESCE(latest_payment.amount, 0)::NUMERIC(12, 2) AS amount_paid,
-        STRING_AGG(
-          DISTINCT CASE
-            WHEN bd.bed_number IS NULL THEN r.room_number
-            ELSE r.room_number || ' / Bed ' || bd.bed_number
-          END,
-          ', '
-          ORDER BY CASE
-            WHEN bd.bed_number IS NULL THEN r.room_number
-            ELSE r.room_number || ' / Bed ' || bd.bed_number
-          END
-        ) FILTER (WHERE r.id IS NOT NULL) AS room_details,
-        bc.refund_status,
-        bc.refund_amount,
-        bc.cancellation_charge
-      FROM bookings b
-      LEFT JOIN booking_service_members sm ON sm.booking_id = b.id
-      LEFT JOIN booking_pricing bp ON bp.booking_id = b.id
-      LEFT JOIN LATERAL (
-        SELECT p.id, p.amount
-        FROM payments p
-        WHERE p.booking_id = b.id
-          AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
-        ORDER BY p.payment_date DESC NULLS LAST, p.created_at DESC
-        LIMIT 1
-      ) latest_payment ON TRUE
-      LEFT JOIN booking_acceptances ba ON ba.booking_id = b.id
-      LEFT JOIN rooms r ON r.id = ba.room_id
-      LEFT JOIN beds bd ON bd.id = ba.bed_id
-      LEFT JOIN booking_cancellations bc ON bc.booking_id = b.id
-      WHERE b.booking_status NOT IN ('CANCELLED', 'CHECKED_OUT', 'REJECTED')
-        AND b.check_in_date >= CURRENT_DATE
-        AND NOT EXISTS (
-          SELECT 1
-          FROM check_ins ci
-          INNER JOIN allotments a ON a.id = ci.allotment_id
-          WHERE a.booking_id = b.id
-        )
-      GROUP BY
-        b.id, sm.service_number, sm.rank, sm.full_name, sm.mobile_number,
-        sm.address, bp.total_amount, latest_payment.id, latest_payment.amount,
-        bc.refund_status, bc.refund_amount, bc.cancellation_charge
-      ORDER BY b.check_in_date ASC, b.booking_reference ASC
-    `);
-
-    return res.json({ success: true, bookings: result.rows });
+    const bookings = await cancellationCandidates(pool);
+    return res.json({ success: true, bookings });
   } catch (error) {
     console.error("Eligible cancellation booking load error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Unable to load cancellable bookings.",
-    });
+    return res.status(500).json({ success: false, message: "Unable to load cancellable bookings." });
+  }
+});
+
+router.get("/history", async (_req, res) => {
+  try {
+    const cancellations = await cancellationHistory(pool);
+    return res.json({ success: true, cancellations });
+  } catch (error) {
+    console.error("Cancellation history load error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load cancellation history." });
+  }
+});
+
+router.get("/:bookingId/quote", async (req, res) => {
+  const { bookingId } = req.params;
+  if (!isBookingId(bookingId)) {
+    return res.status(400).json({ success: false, message: "Invalid booking ID." });
+  }
+  try {
+    const result = await getCancellationQuote(pool, bookingId);
+    if (!result.quote) return res.status(409).json({ success: false, message: result.error });
+    return res.json({ success: true, quote: result.quote });
+  } catch (error) {
+    console.error("Cancellation quote error:", error);
+    return res.status(500).json({ success: false, message: "Unable to calculate the cancellation charges." });
   }
 });
 
 router.post("/", parseCancellationFiles, async (req, res) => {
-  const payload = parsePayload(req.body.payload);
+  const payload = parsePayload(req.body?.payload);
   if (!payload) {
     return res.status(400).json({
       success: false,
@@ -153,12 +121,12 @@ router.post("/", parseCancellationFiles, async (req, res) => {
 
   const bookingId = String(payload.booking_id || "");
   const reason = String(payload.reason || "").trim();
-  const cancelledBy = String(payload.cancelled_by || "");
+  const cancelledBy = req.authUser!.id;
   const bankDetails = payload.bank_details;
-  if (!bookingId || !reason || !cancelledBy) {
+  if (!isBookingId(bookingId) || !reason || !payload.quote_key) {
     return res.status(400).json({
       success: false,
-      message: "booking_id, reason and cancelled_by are required.",
+      message: "Select a booking, review its cancellation charges and enter a reason.",
     });
   }
   if (!bankDetails || typeof bankDetails !== "object" || Array.isArray(bankDetails)) {
@@ -188,74 +156,6 @@ router.post("/", parseCancellationFiles, async (req, res) => {
 
   const client = await pool.connect();
   try {
-    await client.query("BEGIN");
-    const bookingResult = await client.query(
-      `
-      SELECT
-        b.id,
-        b.booking_reference,
-        b.check_in_date,
-        b.expected_check_out_date,
-        b.booking_status,
-        COALESCE(bp.total_amount, 0)::NUMERIC(12, 2) AS total_amount,
-        p.id AS payment_id,
-        COALESCE(p.amount, 0)::NUMERIC(12, 2) AS amount_paid
-      FROM bookings b
-      LEFT JOIN booking_pricing bp ON bp.booking_id = b.id
-      LEFT JOIN LATERAL (
-        SELECT p.id, p.amount
-        FROM payments p
-        WHERE p.booking_id = b.id
-          AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
-        ORDER BY p.payment_date DESC NULLS LAST, p.created_at DESC
-        LIMIT 1
-      ) p ON TRUE
-      WHERE b.id = $1
-        AND b.booking_status NOT IN ('CANCELLED', 'CHECKED_OUT', 'REJECTED')
-        AND NOT EXISTS (
-          SELECT 1
-          FROM check_ins ci
-          INNER JOIN allotments a ON a.id = ci.allotment_id
-          WHERE a.booking_id = b.id
-        )
-      FOR UPDATE OF b
-      `,
-      [bookingId]
-    );
-    if (bookingResult.rowCount === 0) {
-      await client.query("ROLLBACK");
-      return res.status(409).json({
-        success: false,
-        message: "This booking cannot be cancelled.",
-      });
-    }
-
-    const booking = bookingResult.rows[0];
-    const checkInAt = new Date(
-      `${String(booking.check_in_date).slice(0, 10)}T13:00:00+05:30`
-    );
-    const hoursUntilCheckIn =
-      (checkInAt.getTime() - Date.now()) / 3_600_000;
-    const paidAmount = money(booking.amount_paid);
-    const totalAmount = money(booking.total_amount);
-    const stayDays = Math.max(
-      1,
-      Math.ceil(
-        (new Date(`${String(booking.expected_check_out_date).slice(0, 10)}T12:00:00`)
-          .getTime() -
-          new Date(`${String(booking.check_in_date).slice(0, 10)}T12:00:00`)
-            .getTime()) /
-          86_400_000
-      )
-    );
-    const { cancellationCharge, refundAmount } =
-      calculateCancellationCharge({
-        amountPaid: paidAmount,
-        totalAmount,
-        stayDays,
-        hoursUntilCheckIn,
-      });
-
     const documentKey = getDocumentEncryptionKey();
     const encryptedApplication = encryptBookingDocument(application.buffer, documentKey);
     const encryptedPassbook = encryptBookingDocument(passbook.buffer, documentKey);
@@ -264,104 +164,81 @@ router.post("/", parseCancellationFiles, async (req, res) => {
       documentKey
     );
 
+    await client.query("BEGIN");
+    // Serialize with payments, check-in, refund calculation and other cancellations.
+    // Re-read receipts and the clock in a separate statement after acquiring the lock.
+    await client.query("SELECT id FROM bookings WHERE id = $1 FOR UPDATE", [bookingId]);
+    const { booking, quote, error } = await getCancellationQuote(client, bookingId);
+    if (!quote || quote.quote_key !== payload.quote_key) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        success: false,
+        message: error ?? "The cancellation details changed. Review them and confirm again.",
+        quote,
+      });
+    }
+
+    const memo = quote.refund_amount > 0
+      ? await createCancellationRefundMemo(client, {
+          bookingId,
+          paymentId: booking.payment_id,
+          amountPaid: quote.amount_paid,
+          cancellationCharge: quote.cancellation_charge,
+          refundAmount: quote.refund_amount,
+          cancellationRule: quote.cancellation_rule,
+          reason,
+          cancelledBy,
+          cancelledAt: quote.cancelled_at,
+        })
+      : null;
+
     await client.query(
       `
       INSERT INTO booking_cancellations (
-        id, booking_id, payment_id, cancellation_reason,
-        amount_paid, cancellation_charge, refund_amount,
+        booking_id, payment_id, payment_ids, cancellation_reason, cancelled_by,
+        scheduled_check_in_at, cancelled_at, booking_person_name, room_details,
+        total_amount, amount_paid, one_day_charge, rule_code, cancellation_rule,
+        cancellation_charge, refund_amount, refund_status, refund_id,
         application_document_name, application_document_type,
-        application_document_encrypted, application_document_iv,
-        application_document_auth_tag,
+        application_document_encrypted, application_document_iv, application_document_auth_tag,
         passbook_document_name, passbook_document_type,
-        passbook_document_encrypted, passbook_document_iv,
-        passbook_document_auth_tag,
-        bank_details_encrypted, bank_details_iv, bank_details_auth_tag,
-        cancelled_by
+        passbook_document_encrypted, passbook_document_iv, passbook_document_auth_tag,
+        bank_details_encrypted, bank_details_iv, bank_details_auth_tag
       )
       VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-        $13, $14, $15, $16, $17, $18, $19, $20, $21
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+        $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31
       )
-      ON CONFLICT (booking_id) DO UPDATE SET
-        payment_id = EXCLUDED.payment_id,
-        cancellation_reason = EXCLUDED.cancellation_reason,
-        amount_paid = EXCLUDED.amount_paid,
-        cancellation_charge = EXCLUDED.cancellation_charge,
-        refund_amount = EXCLUDED.refund_amount,
-        refund_status = 'PENDING',
-        application_document_name = EXCLUDED.application_document_name,
-        application_document_type = EXCLUDED.application_document_type,
-        application_document_encrypted = EXCLUDED.application_document_encrypted,
-        application_document_iv = EXCLUDED.application_document_iv,
-        application_document_auth_tag = EXCLUDED.application_document_auth_tag,
-        passbook_document_name = EXCLUDED.passbook_document_name,
-        passbook_document_type = EXCLUDED.passbook_document_type,
-        passbook_document_encrypted = EXCLUDED.passbook_document_encrypted,
-        passbook_document_iv = EXCLUDED.passbook_document_iv,
-        passbook_document_auth_tag = EXCLUDED.passbook_document_auth_tag,
-        bank_details_encrypted = EXCLUDED.bank_details_encrypted,
-        bank_details_iv = EXCLUDED.bank_details_iv,
-        bank_details_auth_tag = EXCLUDED.bank_details_auth_tag,
-        cancelled_by = EXCLUDED.cancelled_by,
-        cancelled_at = CURRENT_TIMESTAMP
       `,
       [
-        randomUUID(),
-        bookingId,
-        booking.payment_id,
-        reason,
-        paidAmount,
-        cancellationCharge,
-        refundAmount,
-        application.originalname,
-        application.mimetype,
-        encryptedApplication.encryptedContent,
-        encryptedApplication.iv,
-        encryptedApplication.authTag,
-        passbook.originalname,
-        passbook.mimetype,
-        encryptedPassbook.encryptedContent,
-        encryptedPassbook.iv,
-        encryptedPassbook.authTag,
-        encryptedBankDetails.encryptedContent,
-        encryptedBankDetails.iv,
-        encryptedBankDetails.authTag,
-        cancelledBy,
+        bookingId, booking.payment_id, booking.payment_ids, reason, cancelledBy,
+        quote.scheduled_check_in_at, quote.cancelled_at, quote.booking_person_name, quote.room_details,
+        quote.total_amount, quote.amount_paid, quote.one_day_charge, quote.rule_code, quote.cancellation_rule,
+        quote.cancellation_charge, quote.refund_amount, memo ? "PENDING" : "NOT_REQUIRED", memo?.refundId,
+        application.originalname, application.mimetype,
+        encryptedApplication.encryptedContent, encryptedApplication.iv, encryptedApplication.authTag,
+        passbook.originalname, passbook.mimetype,
+        encryptedPassbook.encryptedContent, encryptedPassbook.iv, encryptedPassbook.authTag,
+        encryptedBankDetails.encryptedContent, encryptedBankDetails.iv, encryptedBankDetails.authTag,
       ]
     );
 
     await client.query(
-      "UPDATE bookings SET booking_status = 'CANCELLED' WHERE id = $1",
+      `UPDATE bookings SET booking_status = 'CANCELLED', acceptance_status = 'REJECTED',
+       updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
       [bookingId]
     );
-    await client.query(
-      "UPDATE allotments SET allotment_status = 'RELEASED', released_at = CURRENT_TIMESTAMP WHERE booking_id = $1 AND allotment_status = 'ALLOTTED'",
-      [bookingId]
-    );
-    await client.query(
-      "UPDATE booking_acceptances SET acceptance_status = 'REJECTED' WHERE booking_id = $1",
-      [bookingId]
-    );
-
+    await releaseCancelledBooking(client, bookingId, quote.cancelled_at);
+    const [cancellation] = await cancellationHistory(client, bookingId);
     await client.query("COMMIT");
-    return res.status(201).json({
-      success: true,
-      cancellation: {
-        booking_id: bookingId,
-        booking_reference: booking.booking_reference,
-        amount_paid: paidAmount,
-        cancellation_charge: cancellationCharge,
-        refund_amount: refundAmount,
-        refund_status: "PENDING",
-      },
-    });
+    return res.status(201).json({ success: true, cancellation });
   } catch (error) {
     await client.query("ROLLBACK");
+    if ((error as { code?: string }).code === "23505") {
+      return res.status(409).json({ success: false, message: "A cancellation or refund already exists." });
+    }
     console.error("Booking cancellation error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "Unable to cancel the booking.",
-    });
+    return res.status(500).json({ success: false, message: "Unable to cancel the booking." });
   } finally {
     client.release();
   }

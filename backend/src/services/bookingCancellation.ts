@@ -1,32 +1,48 @@
 export interface CancellationChargeInput {
   amountPaid: number;
   totalAmount: number;
-  stayDays: number;
-  hoursUntilCheckIn: number;
+  accommodationAmount: number;
+  accommodationDays: number;
+  scheduledCheckInAt: Date;
+  cancelledAt: Date;
 }
 
-export interface CancellationChargeResult {
-  cancellationCharge: number;
-  refundAmount: number;
-}
+const paise = (amount: number): number => {
+  const rounded = Math.round(amount * 100);
+  if (!Number.isSafeInteger(rounded) || amount < 0) {
+    throw new Error("Invalid cancellation amount.");
+  }
+  return rounded;
+};
 
-export const calculateCancellationCharge = ({
+export function calculateCancellationCharge({
   amountPaid,
   totalAmount,
-  stayDays,
-  hoursUntilCheckIn,
-}: CancellationChargeInput): CancellationChargeResult => {
-  const safePaid = Math.max(0, Number.isFinite(amountPaid) ? amountPaid : 0);
-  const safeTotal = Math.max(0, Number.isFinite(totalAmount) ? totalAmount : 0);
-  const safeStayDays = Math.max(1, Math.floor(stayDays) || 1);
-  const oneDayCharge = safeTotal / safeStayDays;
-  const cancellationCharge =
-    hoursUntilCheckIn >= 24
-      ? safePaid * 0.25
-      : Math.min(safePaid, oneDayCharge);
+  accommodationAmount,
+  accommodationDays,
+  scheduledCheckInAt,
+  cancelledAt,
+}: CancellationChargeInput) {
+  const remainingMs = scheduledCheckInAt.getTime() - cancelledAt.getTime();
+  if (!Number.isFinite(remainingMs)) throw new Error("Invalid cancellation timestamp.");
+  if (!Number.isInteger(accommodationDays) || accommodationDays < 1) {
+    throw new Error("Invalid accommodation duration.");
+  }
+
+  const paid = paise(amountPaid);
+  const total = paise(totalAmount);
+  // The stored rate is an average per unit. Use all rooms/beds, excluding extras.
+  const daily = Math.round(paise(accommodationAmount) / accommodationDays);
+  const early = remainingMs > 24 * 60 * 60 * 1000;
+  const fee = early ? Math.round(total / 4) : daily;
 
   return {
-    cancellationCharge,
-    refundAmount: Math.max(0, safePaid - cancellationCharge),
+    ruleCode: early ? "PERCENT_25" : "ONE_DAY",
+    cancellationRule: early
+      ? "More than 24 hours before check-in · 25% of the booking total"
+      : "24 hours or less before check-in · One day’s room charges",
+    oneDayCharge: daily / 100,
+    cancellationCharge: fee / 100,
+    refundAmount: Math.max(0, paid - fee) / 100,
   };
-};
+}

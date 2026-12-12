@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import type { PoolClient } from "pg";
 import { pool } from "../config/db.js";
 import { resolveActualCheckInTimestamp } from "../services/checkInAccounting.js";
 import {
@@ -7,6 +8,27 @@ import {
 } from "../services/bookingSchedule.js";
 
 const router = Router();
+
+// Match the cancellation lock order: booking first, then allotments and rooms.
+async function lockBookingForCheckIn(client: PoolClient, bookingId: string, res: Response) {
+  const { rows } = await client.query(
+    `SELECT id, booking_reference, booking_status, approval_status, acceptance_status,
+            check_in_date, expected_check_out_date
+     FROM bookings WHERE id = $1 FOR UPDATE`,
+    [bookingId]
+  );
+  const booking = rows[0];
+  if (!booking || booking.booking_status === "CANCELLED") {
+    await client.query("ROLLBACK");
+    if (!booking) {
+      res.status(404).json({ message: "Booking was not found." });
+    } else {
+      res.status(409).json({ message: "A cancelled booking cannot be checked in." });
+    }
+    return;
+  }
+  return booking;
+}
 
 async function getSuccessfulPaymentStatus(
   client: any
@@ -200,6 +222,9 @@ router.post(
     try {
       await client.query("BEGIN");
 
+      const booking = await lockBookingForCheckIn(client, booking_id, res);
+      if (!booking) return;
+
       const allotmentsResult = await client.query(
         `
         SELECT a.id, a.guest_id, a.room_id
@@ -221,21 +246,6 @@ router.post(
 
       await client.query("SELECT id FROM rooms WHERE id = $1 FOR UPDATE", [room_id]);
 
-      const bookingResult = await client.query(
-        `
-        SELECT id, booking_reference, approval_status, acceptance_status, check_in_date
-        FROM bookings
-        WHERE id = $1
-        FOR UPDATE
-        `,
-        [booking_id]
-      );
-      if (bookingResult.rowCount === 0) {
-        await client.query("ROLLBACK");
-        res.status(404).json({ message: "Booking was not found." });
-        return;
-      }
-      const booking = bookingResult.rows[0];
       if (booking.approval_status !== "APPROVED" || booking.acceptance_status !== "ACCEPTED") {
         await client.query("ROLLBACK");
         res.status(403).json({
@@ -414,6 +424,9 @@ router.post(
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      const booking = await lockBookingForCheckIn(client, booking_id, res);
+      if (!booking) return;
+
       const allotmentsResult = await client.query(
         `
         SELECT a.id, a.guest_id
@@ -432,16 +445,6 @@ router.post(
       }
       await client.query("SELECT id FROM rooms WHERE id = $1 FOR UPDATE", [room_id]);
 
-      const bookingResult = await client.query(
-        "SELECT id, approval_status, acceptance_status FROM bookings WHERE id = $1 FOR UPDATE",
-        [booking_id]
-      );
-      if (bookingResult.rowCount === 0) {
-        await client.query("ROLLBACK");
-        res.status(404).json({ message: "Booking was not found." });
-        return;
-      }
-      const booking = bookingResult.rows[0];
       if (booking.approval_status !== "APPROVED" || booking.acceptance_status !== "ACCEPTED") {
         await client.query("ROLLBACK");
         res.status(403).json({ message: "Manual room check-in requires an approved booking and accepted accommodation." });
@@ -638,6 +641,9 @@ router.post(
     try {
       await client.query("BEGIN");
 
+      const booking = await lockBookingForCheckIn(client, booking_id, res);
+      if (!booking) return;
+
       const allotmentResult = await client.query(
         `
         SELECT
@@ -686,33 +692,6 @@ router.post(
         });
         return;
       }
-
-      const bookingResult = await client.query(
-        `
-        SELECT
-          id,
-          booking_reference,
-          booking_status,
-          approval_status,
-          acceptance_status,
-          check_in_date,
-          expected_check_out_date
-        FROM bookings
-        WHERE id = $1
-        FOR UPDATE
-        `,
-        [booking_id]
-      );
-
-      if (bookingResult.rows.length === 0) {
-        await client.query("ROLLBACK");
-        res.status(404).json({
-          message: "The booking associated with this allotment was not found.",
-        });
-        return;
-      }
-
-      const booking = bookingResult.rows[0];
 
       if (booking.approval_status !== "APPROVED") {
         await client.query("ROLLBACK");
@@ -1018,6 +997,9 @@ router.post(
 
       await client.query("BEGIN");
 
+      const booking = await lockBookingForCheckIn(client, booking_id, res);
+      if (!booking) return;
+
       /* =========================================
          LOCK AND VERIFY ALLOTMENT
       ========================================= */
@@ -1153,50 +1135,6 @@ router.post(
 
         return;
       }
-
-      /* =========================================
-         LOCK AND VERIFY BOOKING
-      ========================================= */
-
-      const bookingResult =
-        await client.query(
-          `
-          SELECT
-            id,
-            booking_reference,
-            booking_status,
-            approval_status,
-            acceptance_status,
-            check_in_date,
-            expected_check_out_date
-
-          FROM bookings
-
-          WHERE id = $1
-
-          FOR UPDATE
-          `,
-          [
-            booking_id,
-          ]
-        );
-
-      if (
-        bookingResult.rows.length === 0
-      ) {
-
-        await client.query("ROLLBACK");
-
-        res.status(404).json({
-          message:
-            "The booking associated with this allotment was not found.",
-        });
-
-        return;
-      }
-
-      const booking =
-        bookingResult.rows[0];
 
       if (booking.approval_status !== "APPROVED") {
 

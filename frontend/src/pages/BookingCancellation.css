@@ -1,0 +1,274 @@
+.booking-cancellation-screen {
+  --panel-gap: clamp(8px, 1.5vh, 16px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--panel-gap);
+  height: 100dvh;
+  padding: var(--panel-gap);
+  font-size: 13px;
+}
+
+.booking-cancellation-screen .booking-cancellation-header {
+  align-items: center;
+  margin: 0;
+  padding: var(--panel-gap) 16px;
+}
+
+.booking-cancellation-header h1 {
+  margin: 2px 0;
+  font-size: 22px;
+}
+
+.booking-cancellation-screen .booking-cancellation-layout {
+  flex: 1;
+  min-height: 0;
+  gap: var(--panel-gap);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.booking-cancellation-bookings,
+.booking-cancellation-form {
+  padding: var(--panel-gap);
+  min-width: 0;
+}
+
+.booking-cancellation-bookings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--panel-gap);
+}
+
+.booking-cancellation-list {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.cancellation-list-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.cancellation-list-tabs button,
+.booking-cancellation-actions .primary-action {
+  border-radius: 6px;
+  border: 1px solid #355d3b;
+  color: #355d3b;
+  background: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.cancellation-list-tabs button {
+  flex: 1 0 auto;
+}
+
+.cancellation-list-tabs [aria-pressed="true"],
+.booking-cancellation-actions .primary-action,
+.booking-cancellation-summary .cancellation-refund {
+  background: #355d3b;
+  color: white;
+}
+
+.booking-cancellation-screen button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.booking-cancellation-form h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: var(--panel-gap);
+}
+
+.booking-cancellation-form h2 small,
+.booking-cancellation-actions small {
+  color: #59675a;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.booking-cancellation-summary {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.cancellation-rooms,
+.cancellation-time {
+  grid-column: span 2;
+}
+
+.booking-cancellation-summary div {
+  align-content: start;
+  min-width: 0;
+  padding: clamp(5px, 1vh, 10px);
+}
+
+.booking-cancellation-summary .cancellation-refund :is(span, strong) {
+  color: inherit;
+}
+
+.booking-cancellation-summary strong,
+.booking-cancellation-form input,
+.booking-cancellation-form textarea {
+  font-size: 13px;
+}
+
+.booking-cancellation-summary .cancellation-rooms strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.booking-cancellation-rule {
+  margin: var(--panel-gap) 0;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.booking-cancellation-form textarea {
+  resize: none;
+}
+
+.booking-cancellation-form :is(input, label) {
+  min-width: 0;
+}
+
+.booking-cancellation-bank,
+.booking-cancellation-documents {
+  border: 0;
+  padding: 0;
+  margin: var(--panel-gap) 0 0;
+  min-width: 0;
+}
+
+.booking-cancellation-bank {
+  grid-template-columns: 1.2fr 1fr 1fr 0.9fr 1.2fr;
+}
+
+.booking-cancellation-bank legend {
+  margin-bottom: 5px;
+  font-weight: 700;
+  padding: 0;
+}
+
+.booking-cancellation-actions {
+  align-items: center;
+  margin-top: var(--panel-gap);
+}
+
+.booking-cancellation-actions :is(small, p) {
+  margin: 0 auto 0 0;
+}
+
+.booking-cancellation-screen .booking-cancellation-error {
+  color: #973d38;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.booking-cancellation-screen .booking-cancellation-success {
+  color: #355d3b;
+  margin-top: var(--panel-gap);
+}
+
+.booking-cancellation-screen :is(.secondary-action, .primary-action) {
+  min-height: 36px;
+  white-space: nowrap;
+  padding: 6px 14px;
+  letter-spacing: normal;
+}
+
+.cancellation-record-reason {
+  max-height: 15vh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cancellation-print-reason {
+  display: none;
+}
+
+@media (max-height: 730px) {
+  .booking-cancellation-screen {
+    --panel-gap: 7px;
+  }
+
+  .booking-cancellation-header h1 {
+    font-size: 18px;
+  }
+
+  .booking-cancellation-header p,
+  .booking-cancellation-summary strong {
+    font-size: 12px;
+  }
+
+  .booking-cancellation-summary {
+    gap: 4px;
+  }
+
+  .booking-cancellation-summary div {
+    gap: 2px;
+    padding: 5px 7px;
+  }
+
+  .booking-cancellation-form :is(textarea, input) {
+    min-height: 30px;
+    padding: 5px 6px;
+  }
+
+  .booking-cancellation-rule {
+    padding: 5px 7px;
+  }
+}
+
+@media print {
+  @page cancellationPreview {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  .booking-cancellation-screen {
+    page: cancellationPreview;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    background: #fff;
+  }
+
+  .booking-cancellation-layout {
+    display: block;
+  }
+
+  .booking-cancellation-form,
+  .booking-cancellation-form * {
+    visibility: visible !important;
+  }
+
+  .booking-cancellation-header,
+  .booking-cancellation-bookings,
+  .booking-cancellation-actions,
+  .booking-cancellation-form > label,
+  .booking-cancellation-form fieldset {
+    display: none;
+  }
+
+  .booking-cancellation-form .cancellation-print-reason {
+    display: block;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  .booking-cancellation-summary .cancellation-refund :is(span, strong) {
+    color: #263327;
+  }
+
+  .booking-cancellation-summary .cancellation-rooms strong {
+    white-space: normal;
+  }
+}

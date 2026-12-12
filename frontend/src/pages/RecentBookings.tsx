@@ -170,6 +170,7 @@ function RecentBookings({
                 <button
                   type="button"
                   className="secondary-action"
+                  disabled={["CANCELLED", "CHECKED_IN", "CHECKED_OUT", "REJECTED"].includes(booking.booking_status)}
                   onClick={() => onCancel(booking.id)}
                 >
                   Cancel

@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import "../App.css";
+import RefundMemoDocument from "../components/RefundMemoDocument";
 import { useLanguage } from "../i18n/LanguageContext";
 
 /* =========================================
@@ -1536,22 +1537,15 @@ function RefundMemo({
         </div>
 
 
-        <div className="refund-memo-print-document">
-          <header className="refund-memo-print-header">
-            <div className="refund-memo-brand">ESM REST HOUSE, PUNE</div>
-            <div className="refund-memo-print-title">{memoTypeLabel}</div>
-            <div className="refund-memo-print-number">
-              <span>{tr("Refund Memo No.", "रिफंड मेमो क्र.")}</span>
-              <strong>{memoNumber}</strong>
-              <span>{tr("Date", "दिनांक")}: {memoDate}</span>
-            </div>
-          </header>
-
-          <section className="refund-memo-print-person">
-            <div className="refund-memo-print-section-label">{tr("BOOKING PERSON", "बुकिंग व्यक्ती")}</div>
-            <h2>{bookingPersonName || "-"}</h2>
-            <p>{bookingPersonAddress || "-"}</p>
-          </section>
+        <RefundMemoDocument
+          title={memoTypeLabel}
+          memoNumber={memoNumber}
+          memoDate={memoDate}
+          bookingPersonName={bookingPersonName}
+          bookingPersonAddress={bookingPersonAddress}
+          officerName={officerName}
+          isMarathi={isMarathi}
+        >
 
           <section className="refund-memo-print-details">
             <div><span>{tr("Guest", "अतिथी")}</span><strong>{guestName || "-"}</strong></div>
@@ -1595,11 +1589,7 @@ function RefundMemo({
 
           {remarks && <section className="refund-memo-print-remarks"><strong>{tr("Remarks", "शेरा")}:</strong> {remarks}</section>}
 
-          <footer className="refund-memo-print-signatures">
-            <div><span>{tr("Booking person's signature", "बुकिंग व्यक्तीची स्वाक्षरी")}</span></div>
-            <div><span>{tr("Authorized officer", "अधिकृत अधिकारी")}</span><strong>{officerName}</strong></div>
-          </footer>
-        </div>
+        </RefundMemoDocument>
 
         <div className="refund-memo-screen-preview"
           style={{

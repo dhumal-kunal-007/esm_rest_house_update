@@ -662,6 +662,10 @@ router.post(
       const booking =
         bookingResult.rows[0];
 
+      if (booking.booking_status === "CANCELLED") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ message: "A cancelled booking cannot be allotted." });
+      }
 
       const requestedCheckIn =
         booking.check_in_date;
@@ -1782,6 +1786,10 @@ router.post(
       const booking =
         bookingResult.rows[0];
 
+      if (booking.booking_status === "CANCELLED") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ message: "A cancelled booking cannot be allotted." });
+      }
 
       const requestedCheckIn =
         booking.check_in_date;
