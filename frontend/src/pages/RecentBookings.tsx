@@ -1,0 +1,191 @@
+import { useEffect, useState } from "react";
+import "../App.css";
+import { apiFetch } from "../api";
+import type { User } from "../App";
+
+interface RecentBooking {
+  id: string;
+  booking_reference: string;
+  booking_status: string;
+  approval_status: string;
+  booking_type: string;
+  check_in_date: string;
+  expected_check_out_date: string;
+  created_at: string;
+  guest_name: string;
+  room_number: string;
+  resume_step?: string | null;
+  can_delete?: boolean;
+}
+
+interface RecentBookingsProps {
+  user: User;
+  onBack: () => void;
+  onContinue: (bookingId: string) => void;
+  onCancel: (bookingId: string) => void;
+}
+
+const formatDate = (value: string) => {
+  const date = value.slice(0, 10);
+  const [year, month, day] = date.split("-");
+  return year && month && day ? `${day}-${month}-${year}` : date;
+};
+
+const formatDateTime = (value: string) =>
+  value
+    ? new Date(value).toLocaleString("en-IN", {
+        dateStyle: "medium",
+        timeStyle: "short",
+      })
+    : "-";
+
+function RecentBookings({
+  user,
+  onBack,
+  onContinue,
+  onCancel,
+}: RecentBookingsProps) {
+  const [bookings, setBookings] = useState<RecentBooking[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      setError("");
+      try {
+        const response = await apiFetch(
+          "http://localhost:5000/api/dashboard/summary",
+          { cache: "no-store" }
+        );
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+          throw new Error(data.message || "Unable to load recent bookings.");
+        }
+        if (!cancelled) {
+          setBookings(
+            Array.isArray(data.recentBookings) ? data.recentBookings : []
+          );
+        }
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(
+            loadError instanceof Error
+              ? loadError.message
+              : "Unable to load recent bookings."
+          );
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <main className="recent-bookings-screen">
+      <header className="recent-bookings-header">
+        <div>
+          <span>Receptionist · Last 24 Hours</span>
+          <h1>Recent Bookings</h1>
+          <p>Continue incomplete bookings or cancel eligible bookings.</p>
+        </div>
+        <div>
+          <strong>{user.name}</strong>
+          <button type="button" className="secondary-action" onClick={onBack}>
+            Back to Dashboard
+          </button>
+        </div>
+      </header>
+
+      {error && (
+        <p className="recent-bookings-error" role="alert">
+          {error}
+        </p>
+      )}
+
+      {loading ? (
+        <p className="recent-bookings-message">Loading recent bookings...</p>
+      ) : bookings.length === 0 ? (
+        <p className="recent-bookings-message">
+          No bookings were created in the last 24 hours.
+        </p>
+      ) : (
+        <section className="recent-bookings-grid">
+          {bookings.map((booking) => (
+            <article className="recent-booking-card" key={booking.id}>
+              <div className="recent-booking-heading">
+                <div>
+                  <span>{booking.booking_type} Booking</span>
+                  <h2>{booking.booking_reference}</h2>
+                </div>
+                <strong>
+                  {booking.booking_status.replaceAll("_", " ")}
+                </strong>
+              </div>
+              <dl>
+                <div>
+                  <dt>Guest</dt>
+                  <dd>{booking.guest_name || "-"}</dd>
+                </div>
+                <div>
+                  <dt>Room</dt>
+                  <dd>{booking.room_number || "-"}</dd>
+                </div>
+                <div>
+                  <dt>Check-in</dt>
+                  <dd>{formatDate(booking.check_in_date)}</dd>
+                </div>
+                <div>
+                  <dt>Check-out</dt>
+                  <dd>{formatDate(booking.expected_check_out_date)}</dd>
+                </div>
+                <div>
+                  <dt>Created</dt>
+                  <dd>{formatDateTime(booking.created_at)}</dd>
+                </div>
+                <div>
+                  <dt>Approval</dt>
+                  <dd>{booking.approval_status}</dd>
+                </div>
+              </dl>
+              <div className="recent-booking-actions">
+                <button
+                  type="button"
+                  className="primary-action"
+                  disabled={!booking.resume_step}
+                  title={
+                    booking.resume_step
+                      ? undefined
+                      : "No saved workflow step is available to continue."
+                  }
+                  onClick={() => onContinue(booking.id)}
+                >
+                  Continue
+                </button>
+                <button
+                  type="button"
+                  className="secondary-action"
+                  onClick={() => onCancel(booking.id)}
+                >
+                  Cancel
+                </button>
+              </div>
+              {!booking.resume_step && (
+                <p className="recent-booking-note">
+                  This booking has no saved workflow step to continue.
+                </p>
+              )}
+            </article>
+          ))}
+        </section>
+      )}
+    </main>
+  );
+}
+
+export default RecentBookings;

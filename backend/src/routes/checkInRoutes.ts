@@ -83,6 +83,9 @@ router.get(
 
           a.room_id,
           r.room_number,
+          rc.category_name,
+          r.gender_restriction,
+          r.allowed_gender,
 
           a.bed_id,
           bd.bed_number,
@@ -117,6 +120,9 @@ router.get(
 
         INNER JOIN rooms r
           ON r.id = a.room_id
+
+        INNER JOIN room_categories rc
+          ON rc.id = r.category_id
 
         LEFT JOIN beds bd
           ON bd.id = a.bed_id

@@ -1713,12 +1713,22 @@ router.get("/", async (req, res) => {
                 FROM check_outs co
                 WHERE co.allotment_id = a.id
               )
+              AND (
+                $2::date IS NULL
+                OR (
+                  b.check_in_date < $3::date
+                  AND GREATEST(
+                    b.expected_check_out_date,
+                    b.check_in_date + 1
+                  ) > $2::date
+                )
+              )
             ORDER BY
               a.room_id,
               b.booking_reference,
               g.guest_name
             `,
-            [roomIds]
+            [roomIds, requestedDates.checkIn, requestedDates.checkOut]
           )
         : { rows: [] };
 
@@ -1766,6 +1776,8 @@ router.get("/", async (req, res) => {
 
           INNER JOIN allotments a
             ON a.id = ci.allotment_id
+          INNER JOIN bookings b
+            ON b.id = a.booking_id
 
           LEFT JOIN check_outs co
             ON co.allotment_id = ci.allotment_id
@@ -1774,8 +1786,18 @@ router.get("/", async (req, res) => {
             a.room_id = $1
             AND a.allotment_status = 'ALLOTTED'
             AND co.id IS NULL
+            AND (
+              $2::date IS NULL
+              OR (
+                b.check_in_date < $3::date
+                AND GREATEST(
+                  b.expected_check_out_date,
+                  b.check_in_date + 1
+                ) > $2::date
+              )
+            )
           `,
-          [room.id]
+          [room.id, requestedDates.checkIn, requestedDates.checkOut]
         );
 
       const checkedInCount = Number(
@@ -1799,6 +1821,8 @@ router.get("/", async (req, res) => {
             COUNT(*)::INTEGER AS count
 
           FROM allotments a
+          INNER JOIN bookings b
+            ON b.id = a.booking_id
 
           WHERE
             a.room_id = $1
@@ -1808,12 +1832,88 @@ router.get("/", async (req, res) => {
               FROM check_outs co
               WHERE co.allotment_id = a.id
             )
+            AND (
+              $2::date IS NULL
+              OR (
+                b.check_in_date < $3::date
+                AND GREATEST(
+                  b.expected_check_out_date,
+                  b.check_in_date + 1
+                ) > $2::date
+              )
+            )
           `,
-          [room.id]
+          [room.id, requestedDates.checkIn, requestedDates.checkOut]
         );
 
       const activeAllotmentCount = Number(
         activeAllotmentResult.rows[0]?.count || 0
+      );
+
+      const overlappingRoomBookingResult =
+        await pool.query(
+          `
+          SELECT COUNT(*)::INTEGER AS count
+          FROM (
+            SELECT a.id
+            FROM allotments a
+            INNER JOIN bookings b
+              ON b.id = a.booking_id
+            WHERE a.room_id = $1
+              AND a.bed_id IS NULL
+              AND a.allotment_status = 'ALLOTTED'
+              AND NOT EXISTS (
+                SELECT 1
+                FROM check_outs co
+                WHERE co.allotment_id = a.id
+              )
+              AND b.check_in_date < $3::date
+              AND GREATEST(
+                b.expected_check_out_date,
+                b.check_in_date + 1
+              ) > $2::date
+
+            UNION ALL
+
+            SELECT ba.id
+            FROM booking_acceptances ba
+            INNER JOIN bookings b
+              ON b.id = ba.booking_id
+            WHERE ba.room_id = $1
+              AND ba.bed_id IS NULL
+              AND ba.acceptance_status = 'ACCEPTED'
+              AND b.approval_status <> 'REJECTED'
+              AND b.booking_status NOT IN (
+                'CHECKED_OUT',
+                'CANCELLED',
+                'REJECTED'
+              )
+              AND b.check_in_date < $3::date
+              AND GREATEST(
+                b.expected_check_out_date,
+                b.check_in_date + 1
+              ) > $2::date
+              AND NOT EXISTS (
+                SELECT 1
+                FROM allotments accepted_allotment
+                WHERE accepted_allotment.booking_id = ba.booking_id
+                  AND accepted_allotment.room_id = ba.room_id
+                  AND accepted_allotment.bed_id IS NULL
+                  AND accepted_allotment.allotment_status = 'ALLOTTED'
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM check_outs accepted_checkout
+                    WHERE accepted_checkout.allotment_id =
+                      accepted_allotment.id
+                  )
+              )
+          ) overlapping_bookings
+          `,
+          [room.id, requestedDates.checkIn, requestedDates.checkOut]
+        );
+
+      const overlappingRoomBookingCount = Number(
+        overlappingRoomBookingResult.rows[0]?.count || 0
       );
 
       /*
@@ -1874,6 +1974,11 @@ router.get("/", async (req, res) => {
 
       if (room.is_under_maintenance) {
         calculatedRoomStatus = "MAINTENANCE";
+      } else if (
+        requestedDates.checkIn &&
+        overlappingRoomBookingCount > 0
+      ) {
+        calculatedRoomStatus = "BOOKED";
       } else if (checkedInCount > 0) {
         calculatedRoomStatus =
           "OCCUPIED";

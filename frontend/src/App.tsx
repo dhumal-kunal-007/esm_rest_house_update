@@ -12,6 +12,7 @@ import {
   clearAuthToken,
   getAuthToken,
 } from "./api";
+import { scheduleDailyReportPdfAutoSave } from "./reportPdf";
 
 import AppModal from "./components/AppModal";
 import BrandLogo from "./components/BrandLogo";
@@ -44,6 +45,10 @@ const CheckOut = lazy(() => import("./pages/CheckOut"));
 const Housekeeping = lazy(() => import("./pages/Housekeeping"));
 const Approval = lazy(() => import("./pages/Approval"));
 const LostAndFound = lazy(() => import("./pages/LostAndFound"));
+const BookingCancellation = lazy(
+  () => import("./pages/BookingCancellation")
+);
+const RecentBookings = lazy(() => import("./pages/RecentBookings"));
 const GuestType = lazy(() => import("./pages/GuestType"));
 const Rate = lazy(() => import("./pages/Rate"));
 const BookingConfirmation = lazy(() => import("./pages/BookingConfirmation"));
@@ -292,6 +297,9 @@ function AppContent() {
     setIsRestoringSession,
   ] = useState(true);
 
+  const [initialCancellationBookingId, setInitialCancellationBookingId] =
+    useState("");
+
   const [
     currentPage,
     setCurrentPage,
@@ -309,6 +317,8 @@ function AppContent() {
     | "housekeeping"
     | "approvals"
     | "lost-and-found"
+    | "booking-cancellation"
+    | "recent-bookings"
     | "workflow"
   >("dashboard");
 
@@ -355,6 +365,11 @@ function AppContent() {
 
     void restoreSession();
   }, []);
+
+  useEffect(() => {
+    if (!loggedInUser) return;
+    return scheduleDailyReportPdfAutoSave();
+  }, [loggedInUser]);
 
   /* =========================================
      WORKFLOW STATE
@@ -1062,7 +1077,7 @@ function AppContent() {
     if (details) {
       const requestJson = async (
         url: string,
-        method: "POST" | "PUT",
+        method: "POST" | "PUT" | "DELETE",
         body: Record<string, unknown>
       ) => {
         const response = await apiFetch(url, {
@@ -1076,6 +1091,9 @@ function AppContent() {
         }
         return data;
       };
+
+      let createdBookingId: string | null = null;
+      let paymentRecorded = false;
 
       try {
         const bookingPayload = {
@@ -1148,6 +1166,8 @@ function AppContent() {
           }
 
         const bookingId = bookingData.booking?.id;
+        createdBookingId =
+          typeof bookingId === "string" ? bookingId : null;
         const guestIds = (bookingData.guests ?? []).map(
           (guest: { id?: string }) => guest.id
         );
@@ -1278,6 +1298,7 @@ function AppContent() {
         if (!paymentId) {
           throw new Error("Payment was recorded but its ID was not returned.");
         }
+        paymentRecorded = true;
 
         await requestJson("http://localhost:5000/api/invoices", "POST", {
           booking_id: bookingId,
@@ -1324,6 +1345,23 @@ function AppContent() {
         });
       } catch (error) {
         console.error("Direct receptionist booking failed:", error);
+        if (
+          createdBookingId &&
+          !paymentRecorded
+        ) {
+          try {
+            await requestJson(
+              `http://localhost:5000/api/bookings/${createdBookingId}`,
+              "DELETE",
+              {}
+            );
+          } catch (cleanupError) {
+            console.error(
+              "Unable to remove the failed direct booking:",
+              cleanupError
+            );
+          }
+        }
         setModal({
           type: "error",
           title: "Direct Booking Failed",
@@ -3705,6 +3743,14 @@ const handleRoomLockedContinue = async (
           <ReceptionistDashboard
             user={loggedInUser}
             onLogout={handleLogout}
+            onHousekeeping={handleHousekeeping}
+            onLostAndFound={handleLostAndFound}
+            onDailyReport={() => setCurrentPage("daily-report")}
+            onBookingCancellation={() => {
+              setInitialCancellationBookingId("");
+              setCurrentPage("booking-cancellation");
+            }}
+            onRecentBookings={() => setCurrentPage("recent-bookings")}
             onDirectContinue={handleBookingContinue}
           />
           {renderModal()}
@@ -5303,6 +5349,45 @@ const handleRoomLockedContinue = async (
   ========================================= */
 
   if (
+    loggedInUser.role === "RECEPTIONIST" &&
+    currentPage === "booking-cancellation"
+  ) {
+    return (
+      <>
+        <BookingCancellation
+          user={loggedInUser}
+          onBack={() => {
+            setInitialCancellationBookingId("");
+            handleBackToDashboard();
+          }}
+          initialBookingId={initialCancellationBookingId}
+        />
+        {renderModal()}
+      </>
+    );
+  }
+
+  if (
+    loggedInUser.role === "RECEPTIONIST" &&
+    currentPage === "recent-bookings"
+  ) {
+    return (
+      <>
+        <RecentBookings
+          user={loggedInUser}
+          onBack={handleBackToDashboard}
+          onContinue={handleResumeBooking}
+          onCancel={(bookingId) => {
+            setInitialCancellationBookingId(bookingId);
+            setCurrentPage("booking-cancellation");
+          }}
+        />
+        {renderModal()}
+      </>
+    );
+  }
+
+  if (
     loggedInUser.role ===
       "RECEPTIONIST" &&
     currentPage ===
@@ -5454,6 +5539,14 @@ const handleRoomLockedContinue = async (
         <ReceptionistDashboard
           user={loggedInUser}
           onLogout={handleLogout}
+          onHousekeeping={handleHousekeeping}
+          onLostAndFound={handleLostAndFound}
+          onDailyReport={() => setCurrentPage("daily-report")}
+          onBookingCancellation={() => {
+            setInitialCancellationBookingId("");
+            setCurrentPage("booking-cancellation")
+          }}
+          onRecentBookings={() => setCurrentPage("recent-bookings")}
           onDirectContinue={handleBookingContinue}
         />
         {renderModal()}

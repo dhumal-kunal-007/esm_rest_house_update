@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("pdf:select-save-directory", category),
   savePrintablePdf: (category, fileName) =>
     ipcRenderer.invoke("pdf:save-printable", category, fileName),
+  saveReportPdf: (fileName, html) =>
+    ipcRenderer.invoke("pdf:save-report-html", fileName, html),
   saveBookingDocuments: (bookingReference, documents) =>
     ipcRenderer.invoke(
       "booking-documents:save-local",

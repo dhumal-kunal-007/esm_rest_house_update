@@ -29,6 +29,10 @@ interface Window {
         | "booking-documents",
       fileName: string
     ) => Promise<{ filePath: string }>;
+    saveReportPdf: (
+      fileName: string,
+      html: string
+    ) => Promise<{ filePath: string }>;
     saveBookingDocuments: (
       bookingReference: string,
       documents: Array<{

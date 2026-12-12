@@ -21,6 +21,7 @@ import invoiceRoutes from "./routes/invoiceRoutes.js";
 import refundRoutes from "./routes/refundRoutes.js";
 import feedbackRoutes from "./routes/feedbackRoutes.js";
 import checkoutFeedbackRoutes from "./routes/checkoutFeedbackRoutes.js";
+import bookingCancellationRoutes from "./routes/bookingCancellationRoutes.js";
 import { requireAuth } from "./auth/authMiddleware.js";
 import { startDailyReportScheduler } from "./services/dailyReport.js";
 import addressRoutes from "./routes/addressRoutes.js";
@@ -87,6 +88,10 @@ app.use(
 app.use(
   "/api/checkout-feedback",
   checkoutFeedbackRoutes
+);
+app.use(
+  "/api/booking-cancellations",
+  bookingCancellationRoutes
 );
 app.use(
   "/api/lost-and-found",

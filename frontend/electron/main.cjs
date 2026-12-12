@@ -288,6 +288,33 @@ async function getPdfSaveDirectory(category, defaultDirectory) {
   return directory || defaultDirectory;
 }
 
+async function createPdfFromHtml(outputPath, html, description) {
+  const reportWindow = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  try {
+    await reportWindow.loadURL(
+      `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
+    );
+    const pdf = await reportWindow.webContents.printToPDF({
+      printBackground: true,
+      preferCSSPageSize: true,
+    });
+    if (pdf.length < 1024 || pdf.subarray(0, 5).toString() !== "%PDF-") {
+      throw new Error(`The ${description} PDF could not be generated.`);
+    }
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    await fs.writeFile(outputPath, pdf);
+    return { filePath: outputPath };
+  } finally {
+    reportWindow.destroy();
+  }
+}
+
 async function createPdf(event, outputPath, description) {
   const pdf = await event.sender.printToPDF({
     printBackground: true,
@@ -421,6 +448,38 @@ ipcMain.handle("pdf:save-printable", async (event, category, fileName) => {
   }
 
   return createPdf(event, outputPath, "printable document");
+});
+
+ipcMain.handle("pdf:save-report-html", async (_event, fileName, html) => {
+  if (
+    typeof fileName !== "string" ||
+    fileName.length > 180 ||
+    !/^[\w .()-]+$/.test(fileName)
+  ) {
+    throw new Error("A valid report file name is required.");
+  }
+  if (typeof html !== "string" || html.length > 5_000_000) {
+    throw new Error("A valid report HTML document is required.");
+  }
+
+  const outputDirectory = await getPdfSaveDirectory(
+    "reports",
+    path.join(app.getPath("documents"), "ESM Rest House", "Reports")
+  );
+  const safeFileName = sanitizePdfFileName(fileName);
+  let outputPath = path.join(outputDirectory, `${safeFileName}.pdf`);
+  let suffix = 2;
+  while (true) {
+    try {
+      await fs.access(outputPath);
+      outputPath = path.join(outputDirectory, `${safeFileName} (${suffix}).pdf`);
+      suffix += 1;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      break;
+    }
+  }
+  return createPdfFromHtml(outputPath, html, "daily report");
 });
 
 ipcMain.handle(
