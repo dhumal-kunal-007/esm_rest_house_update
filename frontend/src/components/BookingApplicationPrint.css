@@ -1,0 +1,179 @@
+.receptionist-application-print {
+  display: none;
+}
+
+@media print {
+  @page bookingApplication {
+    size: A4 portrait;
+    margin: 15mm 15mm 18mm;
+
+    @bottom-left {
+      content: "ESM REST HOUSE   /   PUNE";
+      font: 600 8pt "Segoe UI", sans-serif;
+      color: #53675c;
+      letter-spacing: 0.8pt;
+    }
+    @bottom-right {
+      content: "Booking application     ·     " counter(page) " / " counter(pages);
+      color: #53675c;
+      font: 9pt "Segoe UI", sans-serif;
+    }
+  }
+
+  /* Only the booking form should participate in print pagination. The same
+     dashboard also hosts the separate checkout feedback print flow. */
+  html:has(.receptionist-application-print),
+  body:has(.receptionist-application-print),
+  #root:has(.receptionist-application-print),
+  .receptionist-static-dashboard:has(> .receptionist-application-print) {
+    page: bookingApplication;
+    display: block;
+    width: auto;
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    padding: 0;
+    background: white;
+  }
+
+  body:has(.receptionist-application-print) > :not(#root),
+  #root:has(.receptionist-application-print) > :not(.receptionist-static-dashboard),
+  .receptionist-static-dashboard:has(> .receptionist-application-print) > :not(.receptionist-application-print) {
+    display: none !important;
+  }
+
+  .receptionist-application-print,
+  .receptionist-application-print * {
+    visibility: visible !important;
+  }
+
+  .receptionist-application-print {
+    --ink: #193f35;
+    --muted: #485f55;
+    --line: #c4d0ca;
+    display: block;
+    color: #192622;
+    font: 10.5pt/1.35 "Segoe UI", Arial, sans-serif;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    print-color-adjust: exact;
+  }
+
+  .receptionist-application-print header {
+    display: grid;
+    grid-template-columns: 21mm 1fr auto;
+    align-items: center;
+    gap: 5mm;
+    padding-bottom: 5mm;
+    border-bottom: 2pt solid var(--ink);
+    break-inside: avoid;
+  }
+
+  .receptionist-application-print .brand-logo { width: 21mm; height: 23mm; }
+  .application-brand {
+    color: var(--ink);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 1.5pt;
+  }
+  .application-brand span { color: #976622; }
+  .receptionist-application-print h1 {
+    margin: 1.5mm 0 0;
+    font: bold 24pt/1.1 Georgia, serif;
+    color: var(--ink);
+  }
+  .application-date { text-align: right; }
+  .application-date strong { display: block; color: var(--ink); }
+  .application-date span { display: block; margin-top: 2mm; color: var(--muted); font-size: 9pt; }
+
+  .receptionist-application-print section { margin-top: 8mm; }
+  .receptionist-application-print section:not(.application-guests) { break-inside: avoid; }
+  .receptionist-application-print h2 {
+    display: flex;
+    align-items: center;
+    gap: 3mm;
+    margin: 0 0 3mm;
+    color: var(--ink);
+    font-size: 13pt;
+    font-weight: 700;
+    break-after: avoid;
+  }
+  .receptionist-application-print h2::after {
+    content: "";
+    flex: 1;
+    border-top: 0.7pt solid #96ab9f;
+  }
+  .receptionist-application-print dl {
+    display: grid;
+    gap: 4mm 5mm;
+    margin: 0;
+  }
+  .receptionist-application-print dt {
+    margin-bottom: 0.8mm;
+    color: var(--muted);
+    font-size: 9pt;
+  }
+  .receptionist-application-print dd { margin: 0; font-weight: 600; }
+  .application-applicant { grid-template-columns: 1.2fr 0.75fr 1.2fr; }
+  .application-applicant > :last-child { grid-column: 1 / -1; }
+  .application-stay { grid-template-columns: 1.2fr 1fr 1fr 0.65fr; }
+  .application-counts {
+    display: flex;
+    gap: 6mm;
+    margin-bottom: 3mm;
+    font-size: 9.5pt;
+    color: var(--muted);
+    break-after: avoid;
+  }
+  .application-counts b { color: var(--ink); margin-left: 1mm; }
+  .application-guests table {
+    table-layout: fixed;
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 9.5pt;
+  }
+  .application-guests thead { display: table-header-group; }
+  .application-guests tr { break-inside: avoid; }
+  .application-guests :is(th, td) {
+    text-align: left;
+    border-bottom: 0.6pt solid var(--line);
+    padding: 2.3mm 1.3mm;
+    vertical-align: top;
+  }
+  .application-guests th {
+    background: #eaf1ec;
+    color: var(--ink);
+    border-top: 0.7pt solid var(--line);
+    font-size: 9pt;
+    font-weight: 700;
+  }
+  .application-index { width: 10mm; }
+  .application-relation { width: 25mm; }
+  .application-age { width: 11mm; }
+  .application-gender { width: 17mm; }
+  .application-mobile { width: 26mm; }
+  .application-category { width: 29mm; }
+  .application-bed { width: 11mm; }
+
+  .application-summary dl {
+    grid-template-columns: 1fr 1fr 1fr;
+    background: #f1f5f2;
+    border-left: 2pt solid var(--ink);
+    padding: 3.5mm 4mm;
+    align-items: baseline;
+  }
+  .application-summary dl > :last-child { text-align: right; }
+  .application-summary dl > :last-child dd { color: var(--ink); font-size: 15pt; }
+  .application-summary footer {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 21mm;
+    color: var(--muted);
+    font-size: 9.5pt;
+  }
+  .application-summary footer span {
+    width: 62mm;
+    border-top: 0.7pt solid var(--muted);
+    padding-top: 2mm;
+  }
+}

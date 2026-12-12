@@ -692,24 +692,6 @@
   grid-column: 1 / -1;
 }
 
-.receptionist-application-print { display: none; }
-
-@media print {
-  .receptionist-application-print,
-  .receptionist-application-print * { visibility: visible !important; }
-  .receptionist-application-print {
-    display: block !important;
-    position: absolute;
-    inset: 0 auto auto 0;
-    width: 100%;
-    color: #111;
-    background: #fff;
-    font: 12pt Arial, sans-serif;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-}
-
 .receptionist-applicant-address,
 .receptionist-applicant-address-fields {
   display: contents;

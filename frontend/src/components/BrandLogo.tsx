@@ -10,7 +10,7 @@ export default function BrandLogo({
   return (
     <img
       className={`brand-logo ${className}`.trim()}
-      src="/esm-rest-house-logo.png"
+      src={`${import.meta.env.BASE_URL}esm-rest-house-logo.png`}
       alt={alt}
     />
   );

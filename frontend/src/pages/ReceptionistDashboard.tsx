@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import "../App.css";
 import { apiFetch } from "../api";
+import BookingApplicationPrint from "../components/BookingApplicationPrint";
 import type { User } from "../App";
 import type { BookingDraft, DirectBookingDetails, Guest } from "./Booking";
 import { MAX_BOOKING_GUESTS, removeGuestAt, roomGuestCapacity } from "./receptionistGuests";
@@ -2287,17 +2288,27 @@ function ReceptionistDashboard({
         <button type="button" className="primary-action" disabled={!isCheckIn || !selectedReservation || selectedReservation.check_in_available === false || busy} onClick={() => void performCheckIn()}>Check-in</button>
         <button type="button" className="primary-action" disabled={!isCheckOut || !selectedReservation || missingLateRate || busy} onClick={() => void performCheckOut()}>Check-out</button>
       </footer>
-      <article className="receptionist-application-print">
-        <h1>ESM Rest House — Booking Application</h1>
-        <p><strong>Applicant:</strong> {rank} {applicantName}</p>
-        <p><strong>Service Number:</strong> {serviceNumber}</p>
-        <p><strong>Mobile:</strong> {mobile}</p>
-        <p><strong>Address:</strong> {applicantAddress}</p>
-        <p><strong>Room:</strong> {selectedRoom?.room_number} &nbsp; <strong>Dates:</strong> {selectedDate} to {checkOutDate}</p>
-        <h2>Occupants</h2>
-        {occupants.map((guest, index) => <p key={index}>{index + 1}. {guest.name} — {guest.relationship}</p>)}
-        <p><strong>Payment:</strong> {paymentMethod} &nbsp; <strong>Total:</strong> {Number.isFinite(total) ? total : 0}</p>
-      </article>
+      {isBookingOperation && selectedRoom && !isRoomLocked && (
+        <BookingApplicationPrint
+          bookingType={operationLabels[operation]}
+          applicationDate={formatDateDisplay(currentDate)}
+          applicant={{ name: applicantName, rank, serviceNumber, applicantType, mobile, email, address: applicantAddress }}
+          room={selectedRoom.room_number}
+          checkIn={formatDateDisplay(selectedDate)}
+          checkOut={formatDateDisplay(checkOutDate)}
+          stayDays={stayDays}
+          childrenBelowTwelve={childrenBelowTwelve}
+          guestType={guestType}
+          occupants={occupants}
+          bedSelections={isBedBooking ? occupantCategories.map((category, index) => ({
+            category,
+            number: beds.find((bed) => bed.id === selectedBedIds[String(index)])?.bed_number,
+          })) : undefined}
+          paymentMethod={paymentMethod}
+          rate={rate}
+          total={total}
+        />
+      )}
       {isCheckOut && checkoutFeedbackOpen && selectedReservation && feedbackRequired && (
           <div
             className="receptionist-feedback-overlay"
