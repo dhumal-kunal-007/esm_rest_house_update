@@ -14,7 +14,7 @@ const rooms = [
 window.fetch = async (input) => {
   const url = String(input);
   let result: unknown = {};
-  if (url.includes("/rooms/capacities")) result = { capacities: rooms.map((room) => ({ room_id: room.id, room_capacity: room.total_beds, bed_capacity: room.total_beds, esm_room_rate: 100 })) };
+  if (url.includes("/rooms/capacities")) result = { capacities: rooms.map((room) => ({ room_id: room.id, room_capacity: room.total_beds, bed_capacity: room.total_beds, esm_room_rate: 100, serving_room_rate: 150, civilian_room_rate: 220 })) };
   else if (url.includes("/api/rooms?")) result = { rooms };
   else if (url.includes("/rooms/") && url.includes("/beds?")) {
     const room = url.includes("/dm/") ? rooms[1] : url.includes("/dmfull/") ? rooms[2] : rooms[3];
@@ -73,6 +73,7 @@ async function run() {
   checks.lockedClickIgnored = guestCount() === 1;
   await selectRoom(0, "AC 1");
   checks.unlocked = !add().disabled;
+  checks.roomBookingUsesApplicantCategory = !field("Occupant 1 occupancy category");
   const initialPanelRects = panelRects();
   await appendUntil(3);
   value(field("Occupant 1 name"), "Alpha"); value(field("Occupant 2 name"), "Beta"); value(field("Occupant 3 name"), "Gamma");
@@ -99,7 +100,23 @@ async function run() {
   checks.bookingPayload = submitted?.booking.guests.length === 2 && submitted.booking.guests[1].name === "Gamma" && submitted.booking.guests[1].document?.name === "gamma.pdf" && submitted.booking.guests[1].relationshipProofType === "AADHAAR CARD" && submitted.booking.guests[1].relationshipProofNumber === "123456789013";
 
   await selectRoom(4, "DM 1");
+  const applicantCategory = document.querySelector<HTMLSelectElement>(".applicant-grid > label:has(select option[value='ESM']) select")!;
+  const dailyRent = () => document.querySelector(".receptionist-payment-summary strong")?.textContent;
+  checks.dormGuestsDefaultToApplicant = field("Occupant 1 occupancy category").value === "ESM" &&
+    field("Occupant 2 occupancy category").value === "ESM" && dailyRent() === "₹200";
+  value(field("Occupant 2 occupancy category"), "CIVILIAN");
+  value(applicantCategory, "SERVING");
+  await pause(50);
+  checks.dormRentUsesEachCategory = field("Occupant 1 occupancy category").value === "SERVING" &&
+    field("Occupant 2 occupancy category").value === "CIVILIAN" && dailyRent() === "₹370";
+  value(field("Occupant 1 bed"), "dm-0");
+  value(field("Occupant 2 bed"), "dm-1");
+  await pause(50);
+  book.click();
+  await pause(80);
+  checks.submittedBedCategories = submitted?.details.guestTypesByIndex?.join(",") === "SERVING,CIVILIAN";
   await appendUntil(8);
+  checks.newGuestInheritsApplicantCategory = field("Occupant 8 occupancy category").value === "SERVING";
   checks.beyondDormRemainingCapacity = guestCount() === 8 && !add().disabled && noCapacityWarning();
   const bedSelect = field("Occupant 1 bed") as HTMLSelectElement;
   checks.occupiedBedsDisabled = Array.from(bedSelect.options).some((option) => option.value === "dm-7" && option.disabled);
@@ -115,6 +132,10 @@ async function run() {
   const fullDormCount = guestCount();
   checks.beyondFullDormCapacity = fullDormCount === 13 && !add().disabled && noCapacityWarning();
   await selectRoom(4, "HALL");
+  value(field("Occupant 1 occupancy category"), "ESM");
+  value(field("Occupant 2 occupancy category"), "CIVILIAN");
+  await pause(50);
+  checks.hallRentUsesEachCategory = dailyRent() === `₹${100 + 220 + (guestCount() - 2) * 150}`;
   await appendUntil(35);
   const hallCount = guestCount();
   checks.beyondThirtyGuests = hallCount === 35 && !add().disabled && noCapacityWarning();
@@ -129,10 +150,8 @@ async function run() {
   await selectRoom(0, "AC 1");
   await appendUntil(2);
   document.querySelectorAll<HTMLButtonElement>(".receptionist-static-tabs button")[2].click(); await pause(80);
-  checks.readOnlyLocked = add().disabled && field("Occupant 1 name").disabled;
-  const readOnlyCount = guestCount();
-  add().click(); await pause(25);
-  checks.readOnlyClickIgnored = guestCount() === readOnlyCount;
+  checks.readOnlyLocked = !add() && !field("Occupant 1 name") &&
+    Boolean(document.querySelector(".receptionist-check-in"));
   if (location.search.includes("showhall")) {
     document.querySelectorAll<HTMLButtonElement>(".receptionist-static-tabs button")[0].click(); await pause(80);
     await selectRoom(4, "HALL");

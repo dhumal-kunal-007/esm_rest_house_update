@@ -11,17 +11,18 @@
 }
 
 .receptionist-static-dashboard {
+  --receptionist-controls-height: 72px;
   width: 100vw;
   height: 100vh;
   min-height: 0;
   overflow: hidden;
   display: grid;
-  grid-template-rows: 64px 48px 72px 32px minmax(0, 1fr) 58px;
+  grid-template-rows: 64px 48px var(--receptionist-controls-height) 32px minmax(0, 1fr) 58px;
   gap: 8px;
   padding: 10px 14px;
   background: #eef2ec;
   color: #1f2d22;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .receptionist-static-header,
@@ -52,7 +53,7 @@
 
 .receptionist-static-eyebrow {
   color: #9a762e;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 1.4px;
   text-transform: uppercase;
@@ -184,7 +185,7 @@
 .receptionist-date-mode button {
   height: 34px;
   padding: 0 12px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .receptionist-static-controls label,
@@ -195,7 +196,7 @@
   flex-direction: column;
   gap: 3px;
   color: #59675a;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -215,7 +216,7 @@
   background: #ffffff;
   color: #263327;
   padding: 5px 7px;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .receptionist-static-controls input:disabled,
@@ -249,13 +250,13 @@
 
 .receptionist-scheduled-range span {
   color: #59675a;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 700;
 }
 
 .receptionist-scheduled-range strong {
   color: #263327;
-  font-size: 11px;
+  font-size: 13px;
   white-space: nowrap;
 }
 
@@ -274,7 +275,7 @@
   height: 100%;
   padding: 5px 7px;
   color: #263327;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
 }
 
@@ -365,7 +366,7 @@
   flex-direction: column;
   gap: 3px;
   color: #59675a;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -379,7 +380,7 @@
   background: #ffffff;
   color: #263327;
   padding: 5px 7px;
-  font-size: 12px;
+  font-size: 13px;
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -467,19 +468,19 @@
   background: #fbe4c4;
 }
 
-.receptionist-room-options button:disabled {
+.receptionist-room-options button:disabled,
+.receptionist-room-options button[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
 .receptionist-room-options button strong {
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .receptionist-room-options button span {
-  overflow: hidden;
-  font-size: 10px;
-  text-overflow: ellipsis;
+  font-size: 12px;
+  white-space: normal;
 }
 
 .receptionist-bed-picker {
@@ -488,8 +489,8 @@
 }
 
 .receptionist-occupancy-details {
-  position: absolute;
-  z-index: 25;
+  position: fixed;
+  z-index: 100;
   width: 440px;
   min-height: 150px;
   pointer-events: none;
@@ -535,11 +536,9 @@
 
 .receptionist-occupancy-details dd {
   margin: 1px 0 0;
-  overflow: hidden;
   color: #263327;
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .receptionist-room-legend {
@@ -574,7 +573,7 @@
 
 .receptionist-room-state {
   min-width: 180px;
-  height: 50px;
+  min-height: 55px;
   display: grid;
   align-content: center;
   gap: 2px;
@@ -591,18 +590,19 @@
 }
 
 .receptionist-room-state span {
-  color: #7a8679;
-  font-size: 9px;
+  color: #59675a;
+  font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.8px;
 }
 
 .receptionist-room-state strong {
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .receptionist-room-state small {
   color: #59675a;
+  font-size: 12px;
 }
 
 .receptionist-static-status {
@@ -634,7 +634,49 @@
 .receptionist-static-workspace h2 {
   margin: 0 0 8px;
   color: #263327;
-  font-size: 13px;
+  font-size: 15px;
+}
+
+.receptionist-check-in .receptionist-applicant-panel,
+.receptionist-check-in .receptionist-occupants-panel {
+  padding: 12px;
+  overflow: auto;
+}
+
+.receptionist-check-in-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0 0;
+}
+
+.receptionist-check-in-details dt {
+  color: #59675a;
+  font-size: 12px;
+}
+
+.receptionist-check-in-details dd {
+  margin: 3px 0 0;
+  color: #263327;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.receptionist-check-in-guests {
+  width: 100%;
+  border-collapse: collapse;
+  color: #263327;
+  text-align: left;
+}
+
+.receptionist-check-in-guests th,
+.receptionist-check-in-guests td {
+  padding: 8px;
+  border-bottom: 1px solid #dfe6dc;
+}
+
+.receptionist-check-in-guests th {
+  background: #edf1ea;
 }
 
 .receptionist-field-grid {
@@ -643,7 +685,7 @@
 }
 
 .applicant-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .applicant-grid .wide {
@@ -668,39 +710,26 @@
   }
 }
 
-.receptionist-applicant-address {
-  display: grid;
-  gap: 3px;
-  color: #59675a;
-  font-size: 10px;
-  font-weight: 700;
-}
-
+.receptionist-applicant-address,
 .receptionist-applicant-address-fields {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 3px 7px;
+  display: contents;
 }
-
-.receptionist-applicant-address-fields label {
-  grid-column: span 2;
-  min-width: 0;
-}
-
-.receptionist-applicant-address-fields label:nth-child(2) { grid-column: span 4; }
 
 .receptionist-address-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   min-width: 0;
-  height: 12px;
+  min-height: 16px;
+  color: #59675a;
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .receptionist-address-heading small {
   overflow: hidden;
   color: #59675a;
-  font-size: 9px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -709,33 +738,36 @@
   gap: 3px 7px;
 }
 
-.receptionist-applicant-panel { padding: 5px 7px; }
+.receptionist-applicant-panel {
+  padding: 5px 7px;
+  overflow-y: auto;
+}
 .receptionist-applicant-panel h2 { margin-bottom: 3px; }
 
 .receptionist-applicant-panel .applicant-grid label {
   gap: 2px;
   min-width: 0;
-  white-space: nowrap;
-  font-size: 9px;
+  font-size: 12px;
 }
 
-.receptionist-applicant-address-fields label { overflow: hidden; }
+.receptionist-applicant-panel .receptionist-applicant-address-fields label {
+  white-space: normal;
+}
 
 .receptionist-applicant-panel .applicant-grid input,
 .receptionist-applicant-panel .applicant-grid select {
-  height: 25px;
+  height: 30px;
   padding: 3px 5px;
 }
 
 .receptionist-document-field input {
   padding: 3px;
-  font-size: 10px;
 }
 
 .receptionist-document-field small {
   overflow: hidden;
   color: #657063;
-  font-size: 9px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -746,7 +778,7 @@
   border-radius: 5px;
   background: #ffffff;
   color: #355d3b;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -769,7 +801,7 @@
 
 .receptionist-guest-limit {
   color: #8a4b45;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   text-align: right;
 }
@@ -782,7 +814,7 @@
   border-radius: 5px;
   background: #355d3b;
   color: #fff;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -795,6 +827,10 @@
 
 .receptionist-service-number {
   position: relative;
+}
+
+.receptionist-service-number input {
+  width: 100%;
 }
 
 .receptionist-service-suggestions {
@@ -819,7 +855,7 @@
   background: #ffffff;
   padding: 6px;
   color: #263327;
-  font-size: 11px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
@@ -845,7 +881,7 @@
 
 .receptionist-saved-guests > span {
   color: #59675a;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
 }
@@ -857,7 +893,7 @@
   gap: 3px;
   margin: 0;
   color: #263327;
-  font-size: 10px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -867,50 +903,53 @@
 }
 
 .receptionist-occupant-table {
-  height: calc(100% - 27px);
+  max-height: calc(100% - 27px);
   display: grid;
-  grid-template-rows: 18px repeat(var(--guest-count), minmax(0, 1fr));
+  grid-template-rows: auto;
+  grid-auto-rows: 33px;
   gap: 1px;
-  overflow: hidden;
+  overflow: auto;
 }
 
-.receptionist-occupant-table.has-saved-guests { height: calc(100% - 66px); }
+.receptionist-occupant-table.has-saved-guests { max-height: calc(100% - 66px); }
 
 .receptionist-occupant-row {
   display: grid;
   min-height: 0;
   grid-template-columns:
-    minmax(0, 0.85fr)
-    minmax(0, 1.8fr)
-    minmax(0, 0.5fr)
-    minmax(0, 0.8fr)
-    minmax(0, 1.35fr)
-    minmax(0, 1.2fr)
-    minmax(0, 1.35fr)
+    minmax(76px, 0.85fr)
+    minmax(90px, 1.8fr)
+    minmax(32px, 0.5fr)
+    minmax(62px, 0.8fr)
+    minmax(65px, 1.35fr)
+    minmax(65px, 1.2fr)
+    minmax(95px, 1.35fr)
     24px;
   gap: 4px;
   min-width: 0;
 }
 
 .receptionist-occupant-row.has-bed {
+  min-width: 760px;
   grid-template-columns:
-    minmax(0, 0.85fr)
-    minmax(0, 1.8fr)
-    minmax(0, 0.5fr)
-    minmax(0, 0.8fr)
-    minmax(0, 1.35fr)
-    minmax(0, 1.2fr)
-    minmax(0, 1.35fr)
-    minmax(0, 0.9fr)
+    minmax(76px, 0.85fr)
+    minmax(90px, 1.8fr)
+    minmax(32px, 0.5fr)
+    minmax(62px, 0.8fr)
+    minmax(65px, 1.35fr)
+    minmax(65px, 1.2fr)
+    minmax(95px, 1.35fr)
+    minmax(125px, 1.2fr)
+    minmax(65px, 0.9fr)
     24px;
 }
 
 .receptionist-occupant-row.header {
+  min-height: 22px;
   align-items: center;
   color: #59675a;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
-  text-transform: uppercase;
 }
 
 .receptionist-occupant-table .receptionist-occupant-row input,
@@ -920,7 +959,7 @@
   min-height: 0;
   height: min(30px, 100%);
   padding: 1px 3px;
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .receptionist-remove-guest {
@@ -948,7 +987,6 @@
 .receptionist-occupant-document input {
   width: 100%;
   min-width: 0;
-  font-size: 8px;
 }
 
 .receptionist-occupant-document button {
@@ -959,7 +997,7 @@
   border-radius: 4px;
   background: #ffffff;
   color: #355d3b;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   line-height: 1;
   white-space: nowrap;
@@ -987,13 +1025,24 @@
 
 .receptionist-payment-summary span {
   color: #59675a;
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
 .receptionist-payment-summary strong {
   color: #355d3b;
   font-size: 14px;
+}
+
+.receptionist-checkout-summary {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.receptionist-checkout-summary span { white-space: normal; }
+
+.receptionist-checkout-estimate-note {
+  flex-basis: 100%;
+  color: #59675a;
 }
 
 .receptionist-payment-panel {
@@ -1516,7 +1565,8 @@
 
 @media (max-height: 760px) {
   .receptionist-static-dashboard {
-    grid-template-rows: 56px 42px 64px 28px minmax(0, 1fr) 52px;
+    --receptionist-controls-height: 64px;
+    grid-template-rows: 56px 42px var(--receptionist-controls-height) 28px minmax(0, 1fr) 52px;
     gap: 5px;
   }
 
@@ -1535,6 +1585,21 @@
     height: 28px;
   }
 
+}
+
+@media (max-width: 1200px) {
+  .receptionist-static-dashboard {
+    --receptionist-controls-height: auto;
+  }
+
+  .receptionist-static-controls {
+    flex-wrap: wrap;
+  }
+
+  .receptionist-room-groups {
+    flex: 1 0 100%;
+    order: 1;
+  }
 }
 
 .receptionist-booking-screen {

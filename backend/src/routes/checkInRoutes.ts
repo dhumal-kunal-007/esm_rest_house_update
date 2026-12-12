@@ -74,12 +74,14 @@ router.get(
           a.booking_id,
           b.booking_reference,
           sm.full_name AS booking_person_name,
+          sm.mobile_number AS booking_person_mobile,
           sm.address AS booking_person_address,
           sm.structured_address AS booking_person_structured_address,
 
           a.guest_id,
           g.guest_name,
           g.mobile_number,
+          g.relationship,
 
           a.room_id,
           r.room_number,
@@ -90,8 +92,8 @@ router.get(
           a.bed_id,
           bd.bed_number,
 
-          b.check_in_date,
-          b.expected_check_out_date,
+          b.check_in_date::text AS check_in_date,
+          b.expected_check_out_date::text AS expected_check_out_date,
 
           (
             CURRENT_TIMESTAMP AT TIME ZONE $2::text

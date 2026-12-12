@@ -1660,8 +1660,8 @@ router.get("/", async (req, res) => {
               g.id AS guest_id,
               g.guest_name,
               g.mobile_number,
-              b.check_in_date,
-              b.expected_check_out_date,
+              b.check_in_date::text,
+              b.expected_check_out_date::text,
               sm.full_name AS booking_person_name,
               sm.mobile_number AS booking_person_mobile,
               g.address AS guest_address,
@@ -1670,6 +1670,7 @@ router.get("/", async (req, res) => {
                 ''
               ) AS expected_check_out_time,
               ci.check_in_time,
+              to_char(ci.check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS actual_check_in_at,
               CASE
                 WHEN ci.id IS NULL
                   THEN 'NOT_CHECKED_IN'
@@ -1723,10 +1724,44 @@ router.get("/", async (req, res) => {
                   ) > $2::date
                 )
               )
-            ORDER BY
-              a.room_id,
+            UNION ALL
+            SELECT
+              ba.room_id,
+              NULL,
+              'ACCEPTED',
               b.booking_reference,
-              g.guest_name
+              g.id,
+              g.guest_name,
+              g.mobile_number,
+              b.check_in_date::text,
+              b.expected_check_out_date::text,
+              sm.full_name,
+              sm.mobile_number,
+              g.address,
+              NULLIF(wp.progress_data ->> 'expected_check_out_time', ''),
+              NULL,
+              NULL,
+              'NOT_CHECKED_IN'
+            FROM booking_acceptances ba
+            INNER JOIN bookings b ON b.id = ba.booking_id
+            INNER JOIN guests g ON g.id = ba.guest_id
+            LEFT JOIN booking_service_members sm ON sm.booking_id = b.id
+            LEFT JOIN booking_workflow_progress wp ON wp.booking_id = b.id
+            WHERE ba.room_id = ANY($1::uuid[])
+              AND ba.bed_id IS NULL
+              AND ba.acceptance_status = 'ACCEPTED'
+              AND b.approval_status <> 'REJECTED'
+              AND b.booking_status NOT IN ('CHECKED_OUT', 'CANCELLED', 'REJECTED')
+              AND ($2::date IS NULL OR (
+                b.check_in_date < GREATEST($3::date, $2::date + 1)
+                AND GREATEST(b.expected_check_out_date, b.check_in_date + 1) > $2::date
+              ))
+              AND NOT EXISTS (
+                SELECT 1 FROM allotments a
+                WHERE a.booking_id = ba.booking_id AND a.room_id = ba.room_id
+                  AND a.guest_id IS NOT DISTINCT FROM ba.guest_id
+              )
+            ORDER BY room_id, check_in_time DESC NULLS LAST, booking_reference, guest_name
             `,
             [roomIds, requestedDates.checkIn, requestedDates.checkOut]
           )
@@ -2749,59 +2784,59 @@ router.get(
                         bk.check_in_date + 1
                       ) > $2::date
                     )
-                    OR EXISTS (
-                      SELECT 1
-                      FROM booking_acceptances ba
-                      INNER JOIN bookings accepted_booking
-                        ON accepted_booking.id =
-                          ba.booking_id
-                      WHERE ba.room_id = b.room_id
-                        AND (
-                          ba.bed_id = b.id
-                          OR ba.bed_id IS NULL
-                        )
-                        AND ba.acceptance_status =
-                          'ACCEPTED'
-                        AND accepted_booking.approval_status
-                          <> 'REJECTED'
-                        AND accepted_booking.booking_status
-                          NOT IN (
-                            'CHECKED_OUT',
-                            'CANCELLED',
-                            'REJECTED'
-                          )
-                        AND accepted_booking.check_in_date <
-                          GREATEST($3::date, $2::date + 1)
-                        AND GREATEST(
-                          accepted_booking.expected_check_out_date,
-                          accepted_booking.check_in_date + 1
-                        ) > $2::date
-                        AND NOT EXISTS (
-                          SELECT 1
-                          FROM allotments accepted_allotment
-                          WHERE
-                            accepted_allotment.booking_id =
-                              accepted_booking.id
-                            AND accepted_allotment.room_id =
-                              ba.room_id
-                            AND accepted_allotment.allotment_status =
-                              'ALLOTTED'
-                            AND (
-                              accepted_allotment.bed_id =
-                                ba.bed_id
-                              OR accepted_allotment.bed_id
-                                IS NULL
-                            )
-                            AND NOT EXISTS (
-                              SELECT 1
-                              FROM check_outs accepted_checkout
-                              WHERE accepted_checkout.allotment_id =
-                                accepted_allotment.id
-                            )
-                        )
-                    )
                   )
               )
+                OR EXISTS (
+                  SELECT 1
+                  FROM booking_acceptances ba
+                  INNER JOIN bookings accepted_booking
+                    ON accepted_booking.id =
+                      ba.booking_id
+                  WHERE ba.room_id = b.room_id
+                    AND (
+                      ba.bed_id = b.id
+                      OR ba.bed_id IS NULL
+                    )
+                    AND ba.acceptance_status =
+                      'ACCEPTED'
+                    AND accepted_booking.approval_status
+                      <> 'REJECTED'
+                    AND accepted_booking.booking_status
+                      NOT IN (
+                        'CHECKED_OUT',
+                        'CANCELLED',
+                        'REJECTED'
+                      )
+                    AND accepted_booking.check_in_date <
+                      GREATEST($3::date, $2::date + 1)
+                    AND GREATEST(
+                      accepted_booking.expected_check_out_date,
+                      accepted_booking.check_in_date + 1
+                    ) > $2::date
+                    AND NOT EXISTS (
+                      SELECT 1
+                      FROM allotments accepted_allotment
+                      WHERE
+                        accepted_allotment.booking_id =
+                          accepted_booking.id
+                        AND accepted_allotment.room_id =
+                          ba.room_id
+                        AND accepted_allotment.allotment_status =
+                          'ALLOTTED'
+                        AND (
+                          accepted_allotment.bed_id =
+                            ba.bed_id
+                          OR accepted_allotment.bed_id
+                            IS NULL
+                        )
+                        AND NOT EXISTS (
+                          SELECT 1
+                          FROM check_outs accepted_checkout
+                          WHERE accepted_checkout.allotment_id =
+                            accepted_allotment.id
+                        )
+                    )
+                )
                 THEN CASE
                   WHEN EXISTS (
                     SELECT 1
@@ -2846,6 +2881,7 @@ router.get(
             assignment.check_in_date,
             assignment.expected_check_out_date,
             assignment.check_in_time,
+            assignment.actual_check_in_at,
             assignment.expected_check_out_time,
             b.is_active
 
@@ -2853,43 +2889,57 @@ router.get(
 
           LEFT JOIN LATERAL (
             SELECT
-              a.id AS allotment_id,
-              a.booking_id,
+              selection.allotment_id,
+              selection.booking_id,
               bk.booking_reference,
               g.guest_name,
               g.mobile_number,
               g.address AS guest_address,
               sm.full_name AS booking_person_name,
               sm.mobile_number AS booking_person_mobile,
-              bk.check_in_date,
-              bk.expected_check_out_date,
+              bk.check_in_date::text,
+              bk.expected_check_out_date::text,
               ci.check_in_time,
+              to_char(ci.check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS actual_check_in_at,
               NULLIF(
                 wp.progress_data ->> 'expected_check_out_time',
                 ''
               ) AS expected_check_out_time
-            FROM allotments a
+            FROM (
+              SELECT a.id AS allotment_id, a.booking_id, a.guest_id, a.allotted_at AS selected_at
+              FROM allotments a
+              WHERE a.room_id = b.room_id
+                AND (a.bed_id = b.id OR a.bed_id IS NULL)
+                AND a.allotment_status = 'ALLOTTED'
+                AND NOT EXISTS (SELECT 1 FROM check_outs co WHERE co.allotment_id = a.id)
+              UNION ALL
+              SELECT NULL, ba.booking_id, ba.guest_id, NULL
+              FROM booking_acceptances ba
+              WHERE ba.room_id = b.room_id
+                AND (ba.bed_id = b.id OR ba.bed_id IS NULL)
+                AND ba.acceptance_status = 'ACCEPTED'
+                AND NOT EXISTS (
+                  SELECT 1 FROM allotments a
+                  WHERE a.booking_id = ba.booking_id AND a.room_id = ba.room_id
+                    AND a.bed_id IS NOT DISTINCT FROM ba.bed_id
+                )
+            ) selection
             INNER JOIN bookings bk
-              ON bk.id = a.booking_id
+              ON bk.id = selection.booking_id
             INNER JOIN guests g
-              ON g.id = a.guest_id
+              ON g.id = selection.guest_id
             LEFT JOIN booking_service_members sm
               ON sm.booking_id = bk.id
             LEFT JOIN booking_workflow_progress wp
               ON wp.booking_id = bk.id
             LEFT JOIN check_ins ci
-              ON ci.allotment_id = a.id
+              ON ci.allotment_id = selection.allotment_id
             WHERE
-              a.room_id = b.room_id
-              AND (
-                a.bed_id = b.id
-                OR a.bed_id IS NULL
-              )
-              AND a.allotment_status = 'ALLOTTED'
-              AND NOT EXISTS (
-                SELECT 1
-                FROM check_outs co
-                WHERE co.allotment_id = a.id
+              (
+                selection.allotment_id IS NOT NULL OR (
+                  bk.approval_status <> 'REJECTED'
+                  AND bk.booking_status NOT IN ('CHECKED_OUT', 'CANCELLED', 'REJECTED')
+                )
               )
               AND bk.check_in_date <
                 GREATEST($3::date, $2::date + 1)
@@ -2897,7 +2947,7 @@ router.get(
                 bk.expected_check_out_date,
                 bk.check_in_date + 1
               ) > $2::date
-            ORDER BY ci.check_in_time DESC NULLS LAST, a.allotted_at DESC
+            ORDER BY ci.check_in_time DESC NULLS LAST, selection.selected_at DESC NULLS LAST, bk.booking_reference
             LIMIT 1
           ) assignment ON TRUE
 

@@ -1542,6 +1542,7 @@ router.post(
           [
             bedSelection.roomId,
             availableCount,
+            booking.booking_type,
           ]
         );
 

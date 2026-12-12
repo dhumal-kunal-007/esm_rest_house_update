@@ -3016,6 +3016,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
             SELECT
                 rc.category_name,
                 COUNT(DISTINCT ba.guest_id)::INTEGER AS guest_count,
+                COUNT(DISTINCT ba.guest_id) FILTER (WHERE ba.bed_id IS NOT NULL)::INTEGER AS bed_guest_count,
                 COUNT(DISTINCT ba.room_id)::INTEGER AS room_count
             FROM booking_acceptances ba
             INNER JOIN rooms r
@@ -3127,8 +3128,10 @@ router.post("/:bookingId/pricing", async (req, res) => {
             });
         }
 
-        const dormitoryGuestTypes: Record<string, GuestType> = {};
-        if (accommodationCategory === "DORMITORY") {
+        const pricedByBed = accommodationCategory === "DORMITORY" ||
+            (accommodationCategory === "HALL" && Number(accepted.bed_guest_count) > 0);
+        const bedGuestTypes: Record<string, GuestType> = {};
+        if (pricedByBed) {
             const acceptedBeds = await client.query(
                 `
                 SELECT guest_id, bed_id, guest_type
@@ -3148,7 +3151,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
                 return res.status(400).json({
                     success: false,
                     message:
-                        "Every Dormitory guest must be assigned to a bed before selecting guest types.",
+                        "Every guest in a bed booking must have an assigned bed before selecting guest types.",
                 });
             }
 
@@ -3180,7 +3183,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
                     return res.status(400).json({
                         success: false,
                         message:
-                            "Select a Guest Type for every guest assigned to a Dormitory bed.",
+                            "Select an Occupancy Category for every guest assigned to a bed.",
                     });
                 }
             }
@@ -3189,17 +3192,17 @@ router.post("/:bookingId/pricing", async (req, res) => {
                 const guestId = String(row.guest_id);
                 const guestTypeForOccupant = suppliedGuestTypes
                     ? suppliedGuestTypes[guestId]
-                    : row.guest_type;
+                    : row.guest_type ?? (accommodationCategory === "HALL" ? guestType : null);
                 if (!isGuestType(guestTypeForOccupant)) {
                     await client.query("ROLLBACK");
                     return res.status(400).json({
                         success: false,
                         message:
-                            "Select ESM, Serving, or Civilian for every guest assigned to a Dormitory bed.",
+                            "Select Ex-Serviceman, Serving, or Civilian for every guest assigned to a bed.",
                     });
                 }
 
-                dormitoryGuestTypes[guestId] = guestTypeForOccupant;
+                bedGuestTypes[guestId] = guestTypeForOccupant;
                 if (row.guest_type !== guestTypeForOccupant) {
                     await client.query(
                         `
@@ -3228,7 +3231,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
             stayAmount: number;
         }> = [];
 
-        if (accommodationCategory === "DORMITORY") {
+        if (pricedByBed) {
             const bedRateResult = await client.query(
                 `
                 SELECT
@@ -3264,7 +3267,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
                 await client.query("ROLLBACK");
                 return res.status(400).json({
                     success: false,
-                    message: "Every Dormitory guest must have an accepted bed before pricing.",
+                    message: "Every guest in a bed booking must have an accepted bed before pricing.",
                 });
             }
 
@@ -3448,7 +3451,8 @@ router.post("/:bookingId/pricing", async (req, res) => {
                 'BOOKING_CONFIRMATION',
                 jsonb_build_object(
                     'guest_type', $2::TEXT,
-                    'dm_bed_rate_details', $4::JSONB
+                    'dm_bed_rate_details', $4::JSONB,
+                    'dm_guest_types', $5::JSONB
                 ),
                 $3,
                 CURRENT_TIMESTAMP
@@ -3471,7 +3475,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
                 pricing.guestType,
                 userId,
                 JSON.stringify(dmBedRateDetails),
-                JSON.stringify(dormitoryGuestTypes),
+                JSON.stringify(bedGuestTypes),
             ]
         );
 

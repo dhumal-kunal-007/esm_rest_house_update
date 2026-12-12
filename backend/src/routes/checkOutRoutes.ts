@@ -1,6 +1,7 @@
 import express, { Request, Response } from "express";
 import { randomUUID } from "node:crypto";
 import { pool } from "../config/db.js";
+import { calculateDelayedCheckoutFine } from "../services/delayedCheckoutFine.js";
 
 const router = express.Router();
 
@@ -108,13 +109,17 @@ router.get(
                     a.booking_id,
                     b.booking_reference,
                     sm.full_name AS booking_person_name,
+                    sm.mobile_number AS booking_person_mobile,
                     sm.address AS booking_person_address,
                     sm.structured_address AS booking_person_structured_address,
                     bp.guest_type,
+                    bp.total_amount AS booking_total,
+                    payments.amount_paid,
 
                     ci.guest_id AS guest_id,
                     g.guest_name,
                     g.mobile_number,
+                    g.relationship,
 
                     a.room_id,
                     r.room_number,
@@ -129,23 +134,11 @@ router.get(
                     delayed_rate.hourly_rate
                         AS delayed_checkout_hourly_rate,
 
-                    b.check_in_date,
-                    b.expected_check_out_date,
-                    (
-                        CURRENT_TIMESTAMP >
-                        (
-                            (
-                                b.expected_check_out_date
-                                + COALESCE(
-                                    NULLIF(
-                                        wp.progress_data ->> 'expected_check_out_time',
-                                        ''
-                                    )::time,
-                                    TIME '13:00'
-                                )
-                            ) AT TIME ZONE 'Asia/Kolkata'
-                        ) + INTERVAL '20 minutes'
-                    ) AS is_late_checkout,
+                    b.check_in_date::text,
+                    b.expected_check_out_date::text,
+                    schedule.expected_checkout_at,
+                    CURRENT_TIMESTAMP AS quoted_at,
+                    CURRENT_TIMESTAMP > schedule.expected_checkout_at + INTERVAL '20 minutes' AS is_late_checkout,
                     NULLIF(
                         wp.progress_data ->> 'expected_check_out_time',
                         ''
@@ -157,6 +150,7 @@ router.get(
 
                     ci.id AS check_in_id,
                     ci.check_in_time,
+                    to_char(ci.check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS actual_check_in_at,
 
                     'CHECKED_IN' AS check_in_status,
 
@@ -199,6 +193,20 @@ router.get(
 
                 LEFT JOIN booking_workflow_progress wp
                     ON wp.booking_id = b.id
+                CROSS JOIN LATERAL (
+                    SELECT (
+                        b.expected_check_out_date + COALESCE(
+                            NULLIF(wp.progress_data ->> 'expected_check_out_time', '')::time,
+                            TIME '13:00'
+                        )
+                    ) AT TIME ZONE 'Asia/Kolkata' AS expected_checkout_at
+                ) schedule
+                LEFT JOIN LATERAL (
+                    SELECT COALESCE(SUM(p.amount), 0) AS amount_paid
+                    FROM payments p
+                    WHERE p.booking_id = b.id
+                      AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
+                ) payments ON TRUE
                 INNER JOIN check_ins ci
                     ON ci.allotment_id = a.id
 
@@ -244,7 +252,17 @@ router.get(
                     g.guest_name ASC
             `);
 
-            res.json(result.rows);
+            res.json(result.rows.map(({ expected_checkout_at, quoted_at, ...guest }) => {
+                const hourlyRate = Number(guest.delayed_checkout_hourly_rate);
+                const delayedEstimate = guest.is_late_checkout && hourlyRate > 0
+                    ? calculateDelayedCheckoutFine(expected_checkout_at, quoted_at, hourlyRate)
+                    : null;
+
+                return {
+                    ...guest,
+                    delayed_checkout_estimate: delayedEstimate,
+                };
+            }));
         } catch (error) {
             console.error(
                 "Error loading check-out eligible guests:",

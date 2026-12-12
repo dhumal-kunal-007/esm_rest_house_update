@@ -16,6 +16,11 @@ import { scheduleDailyReportPdfAutoSave } from "./reportPdf";
 
 import AppModal from "./components/AppModal";
 import BrandLogo from "./components/BrandLogo";
+import BookingCancellation from "./pages/BookingCancellation";
+import DailyReport from "./pages/DailyReport";
+import Housekeeping from "./pages/Housekeeping";
+import LostAndFound from "./pages/LostAndFound";
+import RecentBookings from "./pages/RecentBookings";
 
 import type {
   AppModalType,
@@ -32,7 +37,6 @@ import type {
 
 const Login = lazy(() => import("./pages/Login"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
-const DailyReport = lazy(() => import("./pages/DailyReport"));
 const CreateUser = lazy(() => import("./pages/CreateUser"));
 const Availability = lazy(() => import("./pages/Availability"));
 const CustomizeRates = lazy(() => import("./pages/CustomizeRates"));
@@ -42,13 +46,7 @@ const ReceptionistDashboard = lazy(
 );
 const CheckIn = lazy(() => import("./pages/CheckIn"));
 const CheckOut = lazy(() => import("./pages/CheckOut"));
-const Housekeeping = lazy(() => import("./pages/Housekeeping"));
 const Approval = lazy(() => import("./pages/Approval"));
-const LostAndFound = lazy(() => import("./pages/LostAndFound"));
-const BookingCancellation = lazy(
-  () => import("./pages/BookingCancellation")
-);
-const RecentBookings = lazy(() => import("./pages/RecentBookings"));
 const GuestType = lazy(() => import("./pages/GuestType"));
 const Rate = lazy(() => import("./pages/Rate"));
 const BookingConfirmation = lazy(() => import("./pages/BookingConfirmation"));
@@ -175,6 +173,23 @@ export interface User {
   role: UserRole;
   active: boolean;
 }
+
+const receptionistMenuPages = [
+  "housekeeping", "lost-and-found", "daily-report", "booking-cancellation", "recent-bookings",
+] as const;
+type ReceptionistMenuPage = (typeof receptionistMenuPages)[number];
+const receptionistMenuPageKey = "esm-receptionist-menu-page";
+
+const getReceptionistMenuSelection = (userId: string) => {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(receptionistMenuPageKey) ?? "null");
+    if (saved?.userId !== userId) return null;
+    const page = receptionistMenuPages.find((item) => item === saved.page);
+    return page ? { page, bookingId: typeof saved.bookingId === "string" ? saved.bookingId : "" } : null;
+  } catch {
+    return null;
+  }
+};
 
 /* =========================================
    BOOKING WORKFLOW STAGE
@@ -352,9 +367,15 @@ function AppContent() {
           role: data.user.role_name as UserRole,
           active: true,
         });
-        setCurrentPage(
-          data.user.role_name === "RECEPTIONIST" ? "booking" : "dashboard"
-        );
+        if (data.user.role_name === "RECEPTIONIST") {
+          const selection = getReceptionistMenuSelection(data.user.id);
+          if (selection?.page === "booking-cancellation") {
+            setInitialCancellationBookingId(selection.bookingId);
+          }
+          setCurrentPage(selection?.page ?? "booking");
+        } else {
+          setCurrentPage("dashboard");
+        }
       } catch (error) {
         clearAuthToken();
         console.error("Session restore failed:", error);
@@ -640,6 +661,7 @@ function AppContent() {
     user: User
   ) => {
 
+    sessionStorage.removeItem(receptionistMenuPageKey);
     setLoggedInUser(user);
 
     setCurrentPage(user.role === "RECEPTIONIST" ? "booking" : "dashboard");
@@ -660,6 +682,7 @@ function AppContent() {
 
   const handleLogout = () => {
 
+    sessionStorage.removeItem(receptionistMenuPageKey);
     clearAuthToken();
 
     setLoggedInUser(null);
@@ -1093,6 +1116,7 @@ function AppContent() {
       };
 
       let createdBookingId: string | null = null;
+      let createdBookingReference: string | null = null;
       let paymentRecorded = false;
 
       try {
@@ -1168,6 +1192,7 @@ function AppContent() {
         const bookingId = bookingData.booking?.id;
         createdBookingId =
           typeof bookingId === "string" ? bookingId : null;
+        createdBookingReference = bookingData.booking?.booking_reference ?? null;
         const guestIds = (bookingData.guests ?? []).map(
           (guest: { id?: string }) => guest.id
         );
@@ -1230,6 +1255,9 @@ function AppContent() {
           }
         }
 
+        const bedGuestTypes = details.roomType === "BED"
+          ? guestIds.map((_: string, index: number) => details.guestTypesByIndex?.[index] ?? details.guestType)
+          : [];
         for (let index = 0; index < guestIds.length; index += 1) {
           await requestJson("http://localhost:5000/api/acceptances", "POST", {
             booking_id: bookingId,
@@ -1238,7 +1266,7 @@ function AppContent() {
             ...(details.roomType === "BED"
               ? { bed_id: details.bedIds[String(index)] }
               : {}),
-            guest_type: details.guestType,
+            guest_type: bedGuestTypes[index] ?? details.guestType,
             remarks: "Receptionist direct booking accommodation.",
           });
         }
@@ -1248,13 +1276,8 @@ function AppContent() {
           .toUpperCase()
           .replace(/[\s-]+/g, "_");
         const accommodationCategory =
-          normalizedCategory === "DORMITORY" ||
-          normalizedCategory === "HALL"
-            ? "DORMITORY"
-            : normalizedCategory === "VIP"
-            ? "VIP"
-            : normalizedCategory === "AC"
-            ? "AC"
+          ["DORMITORY", "HALL", "VIP", "AC"].includes(normalizedCategory)
+            ? normalizedCategory
             : "NON_AC";
         const pricingData = await requestJson(
           `http://localhost:5000/api/bookings/${bookingId}/pricing`,
@@ -1262,6 +1285,11 @@ function AppContent() {
           {
             guest_type: details.guestType,
             accommodation_category: accommodationCategory,
+            ...(details.roomType === "BED"
+              ? { guest_types_by_guest: Object.fromEntries(
+                  guestIds.map((guestId: string, index: number) => [guestId, bedGuestTypes[index]])
+                ) }
+              : {}),
           }
         );
         const amount = Number(pricingData.pricing?.totalAmount);
@@ -1295,10 +1323,10 @@ function AppContent() {
         );
         const paymentId =
           paymentData.payment?.id || paymentData.payment_id || paymentData.id;
+        paymentRecorded = true;
         if (!paymentId) {
           throw new Error("Payment was recorded but its ID was not returned.");
         }
-        paymentRecorded = true;
 
         await requestJson("http://localhost:5000/api/invoices", "POST", {
           booking_id: bookingId,
@@ -1345,6 +1373,20 @@ function AppContent() {
         });
       } catch (error) {
         console.error("Direct receptionist booking failed:", error);
+        const failureMessage =
+          error instanceof Error
+            ? error.message
+            : "The direct booking could not be completed.";
+        const paidBookingId = paymentRecorded ? createdBookingId : null;
+        if (paidBookingId) {
+          setModal({
+            type: "error",
+            title: "Payment Recorded, Booking Incomplete",
+            message: `Payment was saved for booking ${createdBookingReference ?? paidBookingId}. Select OK to resume this booking. ${failureMessage}`,
+            onCloseAction: () => void handleResumeBooking(paidBookingId),
+          });
+          return false;
+        }
         if (
           createdBookingId &&
           !paymentRecorded
@@ -1365,10 +1407,7 @@ function AppContent() {
         setModal({
           type: "error",
           title: "Direct Booking Failed",
-          message:
-            error instanceof Error
-              ? error.message
-              : "The direct booking could not be completed.",
+          message: failureMessage,
         });
         return false;
       }
@@ -2133,6 +2172,7 @@ function AppContent() {
             ? "APPROVED"
             : null,
       }));
+      sessionStorage.removeItem(receptionistMenuPageKey);
       setCurrentPage("workflow");
     } catch (error) {
       console.error("Booking resume error:", error);
@@ -3504,9 +3544,21 @@ const handleRoomLockedContinue = async (
   };
 
   const handleBackToDashboard = () => {
+    sessionStorage.removeItem(receptionistMenuPageKey);
     setCurrentPage(
       "dashboard"
     );
+  };
+
+  const openReceptionistMenuPage = (page: ReceptionistMenuPage, bookingId = "") => {
+    if (!loggedInUser || loggedInUser.role !== "RECEPTIONIST") return;
+    sessionStorage.setItem(receptionistMenuPageKey, JSON.stringify({
+      userId: loggedInUser.id,
+      page,
+      bookingId,
+    }));
+    if (page === "booking-cancellation") setInitialCancellationBookingId(bookingId);
+    setCurrentPage(page);
   };
 
   /* =========================================
@@ -3743,14 +3795,11 @@ const handleRoomLockedContinue = async (
           <ReceptionistDashboard
             user={loggedInUser}
             onLogout={handleLogout}
-            onHousekeeping={handleHousekeeping}
-            onLostAndFound={handleLostAndFound}
-            onDailyReport={() => setCurrentPage("daily-report")}
-            onBookingCancellation={() => {
-              setInitialCancellationBookingId("");
-              setCurrentPage("booking-cancellation");
-            }}
-            onRecentBookings={() => setCurrentPage("recent-bookings")}
+            onHousekeeping={() => openReceptionistMenuPage("housekeeping")}
+            onLostAndFound={() => openReceptionistMenuPage("lost-and-found")}
+            onDailyReport={() => openReceptionistMenuPage("daily-report")}
+            onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
+            onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
             onDirectContinue={handleBookingContinue}
           />
           {renderModal()}
@@ -5377,10 +5426,7 @@ const handleRoomLockedContinue = async (
           user={loggedInUser}
           onBack={handleBackToDashboard}
           onContinue={handleResumeBooking}
-          onCancel={(bookingId) => {
-            setInitialCancellationBookingId(bookingId);
-            setCurrentPage("booking-cancellation");
-          }}
+          onCancel={(bookingId) => openReceptionistMenuPage("booking-cancellation", bookingId)}
         />
         {renderModal()}
       </>
@@ -5539,14 +5585,11 @@ const handleRoomLockedContinue = async (
         <ReceptionistDashboard
           user={loggedInUser}
           onLogout={handleLogout}
-          onHousekeeping={handleHousekeeping}
-          onLostAndFound={handleLostAndFound}
-          onDailyReport={() => setCurrentPage("daily-report")}
-          onBookingCancellation={() => {
-            setInitialCancellationBookingId("");
-            setCurrentPage("booking-cancellation")
-          }}
-          onRecentBookings={() => setCurrentPage("recent-bookings")}
+          onHousekeeping={() => openReceptionistMenuPage("housekeeping")}
+          onLostAndFound={() => openReceptionistMenuPage("lost-and-found")}
+          onDailyReport={() => openReceptionistMenuPage("daily-report")}
+          onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
+          onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
           onDirectContinue={handleBookingContinue}
         />
         {renderModal()}
