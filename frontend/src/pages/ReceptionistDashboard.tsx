@@ -66,6 +66,9 @@ interface Reservation {
   mobile_number?: string | null;
   room_id: string;
   room_number: string;
+  category_name?: string;
+  gender_restriction?: string;
+  allowed_gender?: string;
   bed_id?: string | null;
   bed_number?: number | null;
   check_in_date: string;
@@ -181,6 +184,17 @@ const roomCategoryKey = (category: string, roomNumber = "") => {
   return "NON_AC";
 };
 
+const roomGroupKey = (room: RoomOption) => {
+  const categoryKey = roomCategoryKey(
+    room.category_name,
+    room.room_number
+  );
+  if (categoryKey !== "DM_HALL") return categoryKey;
+  return roomGender(room) === "FEMALE"
+    ? "FEMALE_DM"
+    : "MALE_DM_HALL";
+};
+
 const isBedRoom = (room: RoomOption | null) =>
   Boolean(room && ["DM", "DORMITORY", "HALL"].includes(
     room.category_name.trim().toUpperCase().replace(/[\s-]+/g, "_")
@@ -238,7 +252,9 @@ function ReceptionistDashboard({
   const [applicantName, setApplicantName] = useState("");
   const [mobile, setMobile] = useState("");
   const [aadhaar, setAadhaar] = useState("");
-  const [address, setAddress] = useState("");
+  const [applicantPincode, setApplicantPincode] = useState("");
+  const [applicantDistrictCityVillage, setApplicantDistrictCityVillage] =
+    useState("");
   const [email, setEmail] = useState("");
   const [applicantDocument, setApplicantDocument] = useState<File | null>(null);
   const [serviceNumberSuggestions, setServiceNumberSuggestions] = useState<string[]>([]);
@@ -255,11 +271,19 @@ function ReceptionistDashboard({
   const [occupants, setOccupants] = useState<Guest[]>([emptyGuest()]);
 
   const selectedRoom = rooms.find((room) => room.id === selectedRoomId) ?? null;
+  const applicantAddress = [
+    applicantDistrictCityVillage.trim(),
+    applicantPincode.trim(),
+  ]
+    .filter(Boolean)
+    .join(", ");
   const selectedReservation =
     reservations.find((item) => item.allotment_id === selectedReservationId) ?? null;
   const isBookingOperation = operation === "CURRENT" || operation === "ADVANCE";
   const isRoomLocked =
     !selectedRoomId ||
+    ((operation === "CHECK_IN" || operation === "CHECK_OUT") &&
+      !selectedReservationId) ||
     (isBookingOperation &&
       (selectedRoom?.available_beds ?? 0) <= 0);
   const selectedDetailsBed =
@@ -368,7 +392,8 @@ function ReceptionistDashboard({
           setRank(member.rank);
           setApplicantName(member.full_name);
           setMobile(member.mobile_number ?? "");
-          setAddress(member.address ?? "");
+          setApplicantPincode("");
+          setApplicantDistrictCityVillage(member.address ?? "");
           setAadhaar(member.aadhaar_number ?? "");
           if (member.has_document) {
             try {
@@ -406,6 +431,7 @@ function ReceptionistDashboard({
         (item) => item.check_in_date.slice(0, 10) === selectedDate
       );
     }
+    if (operation === "CHECK_OUT") return reservations;
     return reservations.filter(
       (item) => item.expected_check_out_date.slice(0, 10) === selectedDate
     );
@@ -429,7 +455,8 @@ function ReceptionistDashboard({
     setApplicantName("");
     setMobile("");
     setAadhaar("");
-    setAddress("");
+    setApplicantPincode("");
+    setApplicantDistrictCityVillage("");
     setEmail("");
     setApplicantDocument(null);
     setSavedGuestProfiles([]);
@@ -468,14 +495,24 @@ function ReceptionistDashboard({
           if (!cancelled) {
             setReservations(list);
             setRooms(
-              list.map((item: Reservation) => ({
-                id: item.room_id,
-                room_number: item.room_number,
-                category_name: item.bed_id ? "DORMITORY" : "ROOM",
-                room_status: operation === "CHECK_IN" ? "RESERVED" : "OCCUPIED",
-                total_beds: item.bed_id ? 1 : 1,
-                available_beds: operation === "CHECK_IN" ? 1 : 0,
-              }))
+              Array.from(
+                new Map<string, RoomOption>(
+                  list.map((item: Reservation) => [
+                    item.room_id,
+                    {
+                      id: item.room_id,
+                      room_number: item.room_number,
+                      category_name: item.category_name || (item.bed_id ? "DORMITORY" : "ROOM"),
+                      gender_restriction: item.gender_restriction,
+                      allowed_gender: item.allowed_gender,
+                      room_status:
+                        operation === "CHECK_IN" ? "RESERVED" : "OCCUPIED",
+                      total_beds: item.bed_id ? 1 : 1,
+                      available_beds: operation === "CHECK_IN" ? 1 : 0,
+                    },
+                  ])
+                ).values()
+              )
             );
           }
         } else {
@@ -613,9 +650,22 @@ function ReceptionistDashboard({
 
   const updateOccupant = (index: number, field: keyof Guest, value: string) => {
     setOccupants((current) =>
-      current.map((guest, guestIndex) =>
-        guestIndex === index ? { ...guest, [field]: value } : guest
-      )
+      current.map((guest, guestIndex) => {
+        if (guestIndex !== index) return guest;
+        if (field === "relationship" && value === "SELF") {
+          return {
+            ...guest,
+            relationship: value,
+            name: applicantName,
+            mobile,
+            aadhaar,
+            address: applicantAddress,
+            document: applicantDocument,
+            hasSavedDocument: Boolean(applicantDocument),
+          };
+        }
+        return { ...guest, [field]: value };
+      })
     );
     setVerified(false);
   };
@@ -698,6 +748,7 @@ function ReceptionistDashboard({
   };
 
   const selectRoom = (roomId: string) => {
+    setOpenRoomGroup(null);
     setSelectedRoomId(roomId);
     setSelectedReservationId("");
     setSelectedBedIds({});
@@ -709,12 +760,25 @@ function ReceptionistDashboard({
       setMessage("Please select a room to continue.");
     } else {
       setMessage("");
+      if (operation === "CHECK_OUT") {
+        const reservation = reservations.find(
+          (item) => item.room_id === roomId && !item.bed_id
+        );
+        if (reservation) selectReservation(reservation.allotment_id);
+      }
     }
   };
 
   const selectBed = (bedId: string) => {
+    setOpenRoomGroup(null);
     const bed = beds.find((item) => item.id === bedId);
     setSelectedDetailsBedId(bedId);
+    if (operation === "CHECK_OUT" && bed) {
+      const reservation = reservations.find(
+        (item) => item.bed_id === bed.id
+      );
+      if (reservation) selectReservation(reservation.allotment_id);
+    }
     if (bed && bed.bed_status === "AVAILABLE") {
       const nextIndex = occupants.findIndex(
         (_, index) => !selectedBedIds[String(index)]
@@ -739,7 +803,10 @@ function ReceptionistDashboard({
     if (reservation) {
       setApplicantName(reservation.booking_person_name ?? "");
       setMobile(reservation.mobile_number ?? "");
-      setAddress(reservation.booking_person_address ?? "");
+      setApplicantPincode("");
+      setApplicantDistrictCityVillage(
+        reservation.booking_person_address ?? ""
+      );
       setGuestType(reservation.guest_type ?? "ESM");
       setOccupants([
         {
@@ -765,7 +832,8 @@ function ReceptionistDashboard({
         !applicantName.trim() ||
         !/^\d{10}$/.test(mobile) ||
         !/^\d{12}$/.test(aadhaar) ||
-        !address.trim()
+        !applicantPincode.trim() ||
+        !applicantDistrictCityVillage.trim()
       ) return false;
       if (!applicantDocument) return false;
       if (occupants.length > roomCapacity) return false;
@@ -817,7 +885,7 @@ function ReceptionistDashboard({
         rank,
         name: applicantName,
         mobile,
-        address,
+        address: applicantAddress,
         aadhaar,
         applicantType,
         email,
@@ -948,16 +1016,17 @@ function ReceptionistDashboard({
     { key: "AC", label: "AC Rooms" },
     { key: "VIP", label: "VIP Rooms" },
     { key: "NON_AC", label: "Non-AC Rooms" },
-    { key: "DM_HALL", label: "DM / Hall" },
+    { key: "FEMALE_DM", label: "Female DM" },
+    { key: "MALE_DM_HALL", label: "Male DM / Hall" },
   ].map((group) => ({
     ...group,
     rooms: rooms
-      .filter(
-        (room) =>
-          roomCategoryKey(room.category_name, room.room_number) === group.key
-      )
+      .filter((room) => roomGroupKey(room) === group.key)
       .sort((first, second) => {
-        if (group.key === "DM_HALL") {
+        if (
+          group.key === "FEMALE_DM" ||
+          group.key === "MALE_DM_HALL"
+        ) {
           const genderDifference = dmSortOrder(first) - dmSortOrder(second);
           if (genderDifference !== 0) return genderDifference;
         }
@@ -1058,16 +1127,13 @@ function ReceptionistDashboard({
             />
           </label>
         )}
-        {isBookingOperation ? (
+        {operation !== "CHECK_IN" ? (
           <>
             <div className="receptionist-room-groups">
               {roomGroups.map((group) => {
                 const selectedInGroup =
                   selectedRoom &&
-                  roomCategoryKey(
-                    selectedRoom.category_name,
-                    selectedRoom.room_number
-                  ) === group.key;
+                  roomGroupKey(selectedRoom) === group.key;
                 return (
                   <div className="receptionist-room-picker" key={group.key}>
                     <span>{group.label}</span>
@@ -1129,7 +1195,8 @@ function ReceptionistDashboard({
                                 {room.room_capacity ??
                                   room.bed_capacity ??
                                   room.total_beds}
-                                {group.key === "DM_HALL" &&
+                                {(group.key === "FEMALE_DM" ||
+                                  group.key === "MALE_DM_HALL") &&
                                   ` · ${roomGender(room)}`}
                               </span>
                             </button>
@@ -1372,10 +1439,37 @@ function ReceptionistDashboard({
               Aadhaar
               <input inputMode="numeric" maxLength={12} value={aadhaar} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setAadhaar(event.target.value.replace(/\D/g, ""))} />
             </label>
-            <label className="wide">
-              Address
-              <input value={address} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setAddress(event.target.value)} />
-            </label>
+            <div className="wide receptionist-applicant-address">
+              <span>Address</span>
+              <div className="receptionist-applicant-address-fields">
+                <label>
+                  Pincode
+                  <input
+                    aria-label="Applicant pincode"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={applicantPincode}
+                    disabled={isRoomLocked || !isBookingOperation}
+                    onChange={(event) =>
+                      setApplicantPincode(
+                        event.target.value.replace(/\D/g, "")
+                      )
+                    }
+                  />
+                </label>
+                <label>
+                  District / City / Village
+                  <input
+                    aria-label="Applicant district, city or village"
+                    value={applicantDistrictCityVillage}
+                    disabled={isRoomLocked || !isBookingOperation}
+                    onChange={(event) =>
+                      setApplicantDistrictCityVillage(event.target.value)
+                    }
+                  />
+                </label>
+              </div>
+            </div>
             <label>
               Email
               <input type="email" value={email} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => setEmail(event.target.value)} />
@@ -1474,23 +1568,27 @@ function ReceptionistDashboard({
             </div>
           )}
           <div className="receptionist-occupant-table">
-            <div className="receptionist-occupant-row header">
-              <span>Name</span><span>Gender</span><span>Relationship</span><span>Mobile</span><span>Aadhaar</span><span>Age</span><span>Address</span><span>Document</span>
+            <div
+              className={`receptionist-occupant-row header${isBedRoom(selectedRoom!) ? " has-bed" : ""}`}
+            >
+              <span>Relationship</span><span>Name</span><span>Age</span><span>Gender</span><span>Aadhaar</span><span>Mobile</span><span>Document</span>
               {isBedRoom(selectedRoom!) && <span>Bed</span>}
             </div>
             {occupants.map((guest, index) => (
-              <div className="receptionist-occupant-row" key={index}>
-                <input aria-label={`Occupant ${index + 1} name`} value={guest.name} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "name", event.target.value)} />
-                <select aria-label={`Occupant ${index + 1} gender`} value={guest.gender} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "gender", event.target.value)}>
-                  <option value="">Select</option><option value="MALE">Male</option><option value="FEMALE">Female</option>
-                </select>
+              <div
+                className={`receptionist-occupant-row${isBedRoom(selectedRoom!) ? " has-bed" : ""}`}
+                key={index}
+              >
                 <select aria-label={`Occupant ${index + 1} relationship`} value={guest.relationship} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "relationship", event.target.value)}>
                   <option value="">Select</option><option value="SELF">Self</option><option value="WIFE">Wife</option><option value="CHILD">Child</option><option value="GUEST">Guest</option>
                 </select>
-                <input aria-label={`Occupant ${index + 1} mobile`} inputMode="numeric" maxLength={10} value={guest.mobile} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "mobile", event.target.value.replace(/\D/g, ""))} />
-                <input aria-label={`Occupant ${index + 1} aadhaar`} inputMode="numeric" maxLength={12} value={guest.aadhaar} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "aadhaar", event.target.value.replace(/\D/g, ""))} />
+                <input aria-label={`Occupant ${index + 1} name`} value={guest.name} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "name", event.target.value)} />
                 <input aria-label={`Occupant ${index + 1} age`} type="number" min="0" max="130" value={guest.age ?? ""} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "age", event.target.value)} />
-                <input aria-label={`Occupant ${index + 1} address`} value={guest.address} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "address", event.target.value)} />
+                <select aria-label={`Occupant ${index + 1} gender`} value={guest.gender} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "gender", event.target.value)}>
+                  <option value="">Select</option><option value="MALE">Male</option><option value="FEMALE">Female</option>
+                </select>
+                <input aria-label={`Occupant ${index + 1} aadhaar`} inputMode="numeric" maxLength={12} value={guest.aadhaar} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "aadhaar", event.target.value.replace(/\D/g, ""))} />
+                <input aria-label={`Occupant ${index + 1} mobile`} inputMode="numeric" maxLength={10} value={guest.mobile} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "mobile", event.target.value.replace(/\D/g, ""))} />
                 <div className="receptionist-occupant-document">
                   <input
                     aria-label={`Occupant ${index + 1} ID document`}
@@ -1554,9 +1652,9 @@ function ReceptionistDashboard({
         <aside className="receptionist-payment-panel">
           <h2>Payment & Amount</h2>
           <div className="receptionist-payment-summary">
-            <span>Room Rent / Day</span><strong>₹{Number.isFinite(rate) ? rate : 0}</strong>
-            <span>Stay Days</span><strong>{stayDays}</strong>
-            <span>Total Rent</span><strong>₹{Number.isFinite(total) ? total : 0}</strong>
+            <div><span>Room Rent / Day</span><strong>₹{Number.isFinite(rate) ? rate : 0}</strong></div>
+            <div><span>Stay Days</span><strong>{stayDays}</strong></div>
+            <div><span>Total Rent</span><strong>₹{Number.isFinite(total) ? total : 0}</strong></div>
           </div>
           <label>
             Payment Method

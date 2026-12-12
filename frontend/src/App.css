@@ -73,6 +73,7 @@
 }
 
 .receptionist-static-tabs {
+  gap: 10px;
   padding: 4px;
   background: #dfe6dc;
   border-radius: 8px;
@@ -98,7 +99,9 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  padding: 0 8px;
+  padding: 0 12px;
+  border-color: rgba(53, 93, 59, 0.18);
+  background: rgba(255, 255, 255, 0.42);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -179,7 +182,7 @@
 
 .receptionist-room-groups {
   display: grid;
-  grid-template-columns: repeat(4, minmax(105px, 1fr));
+  grid-template-columns: repeat(5, minmax(92px, 1fr));
   gap: 6px;
   flex: 1;
   min-width: 0;
@@ -427,7 +430,8 @@
 .receptionist-static-workspace {
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(300px, 0.9fr) minmax(570px, 2fr) 210px;
+  grid-template-columns: minmax(300px, 0.9fr) minmax(570px, 2fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   gap: 8px;
 }
 
@@ -454,8 +458,22 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.applicant-grid label.wide {
+.applicant-grid .wide {
   grid-column: 1 / -1;
+}
+
+.receptionist-applicant-address {
+  display: grid;
+  gap: 3px;
+  color: #59675a;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.receptionist-applicant-address-fields {
+  display: grid;
+  grid-template-columns: minmax(100px, 0.7fr) minmax(0, 1.3fr);
+  gap: 7px;
 }
 
 .receptionist-document-field input {
@@ -579,29 +597,27 @@
 .receptionist-occupant-row {
   display: grid;
   grid-template-columns:
-    minmax(94px, 1.25fr)
-    minmax(72px, 0.75fr)
-    minmax(84px, 0.85fr)
-    minmax(82px, 0.85fr)
-    minmax(90px, 1fr)
-    54px
-    minmax(120px, 1.4fr)
-    minmax(92px, 1fr);
+    minmax(72px, 0.85fr)
+    minmax(120px, 1.8fr)
+    minmax(48px, 0.5fr)
+    minmax(68px, 0.8fr)
+    minmax(108px, 1.35fr)
+    minmax(90px, 1.2fr)
+    minmax(112px, 1.35fr);
   gap: 4px;
   min-width: 0;
 }
 
-.receptionist-occupant-row:has(> select:last-child) {
+.receptionist-occupant-row.has-bed {
   grid-template-columns:
-    minmax(88px, 1.15fr)
-    minmax(68px, 0.72fr)
-    minmax(80px, 0.82fr)
-    minmax(78px, 0.82fr)
-    minmax(86px, 0.95fr)
-    50px
-    minmax(100px, 1.2fr)
-    84px
-    92px;
+    minmax(72px, 0.85fr)
+    minmax(120px, 1.8fr)
+    minmax(48px, 0.5fr)
+    minmax(68px, 0.8fr)
+    minmax(108px, 1.35fr)
+    minmax(90px, 1.2fr)
+    minmax(112px, 1.35fr)
+    minmax(80px, 0.9fr);
 }
 
 .receptionist-occupant-row.header {
@@ -634,42 +650,82 @@
 }
 
 .receptionist-occupant-document button {
+  min-width: 40px;
+  height: 26px;
+  padding: 2px 5px;
   border: 1px solid #355d3b;
   border-radius: 4px;
   background: #ffffff;
   color: #355d3b;
   font-size: 9px;
   font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .receptionist-payment-summary {
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 7px;
-  margin-bottom: 10px;
-  padding: 8px;
+  grid-template-columns: repeat(3, minmax(110px, 1fr));
+  gap: 10px;
+  flex: 1 1 360px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
   border-radius: 6px;
   background: #edf4eb;
 }
 
+.receptionist-payment-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
 .receptionist-payment-summary span {
   color: #59675a;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .receptionist-payment-summary strong {
   color: #355d3b;
+  font-size: 14px;
+}
+
+.receptionist-payment-panel {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 13px 14px;
+}
+
+.receptionist-payment-panel h2 {
+  flex: 0 0 auto;
+  margin: 0;
+  font-size: 15px;
 }
 
 .receptionist-payment-panel label {
-  margin-bottom: 8px;
+  flex: 1 1 150px;
+  min-width: 130px;
+  margin-bottom: 0;
+}
+
+.receptionist-payment-panel input,
+.receptionist-payment-panel select {
+  height: 36px;
 }
 
 .receptionist-payment-panel .receptionist-verification {
+  flex: 0 0 auto;
   flex-direction: row;
   align-items: center;
   gap: 6px;
-  margin-top: 12px;
+  margin-top: 0;
   color: #263327;
 }
 
@@ -727,7 +783,30 @@
   }
 
   .receptionist-static-workspace {
-    grid-template-columns: 270px minmax(500px, 1fr) 190px;
+    grid-template-columns: 270px minmax(500px, 1fr);
+  }
+
+  .receptionist-occupant-row {
+    grid-template-columns:
+      minmax(68px, 0.85fr)
+      minmax(90px, 1.8fr)
+      minmax(45px, 0.5fr)
+      minmax(68px, 0.8fr)
+      minmax(95px, 1.35fr)
+      minmax(82px, 1.2fr)
+      minmax(108px, 1.35fr);
+  }
+
+  .receptionist-occupant-row.has-bed {
+    grid-template-columns:
+      minmax(68px, 0.85fr)
+      minmax(90px, 1.8fr)
+      minmax(45px, 0.5fr)
+      minmax(68px, 0.8fr)
+      minmax(95px, 1.35fr)
+      minmax(82px, 1.2fr)
+      minmax(108px, 1.35fr)
+      minmax(80px, 0.9fr);
   }
 
   .receptionist-static-controls .receptionist-room-select {
@@ -735,7 +814,7 @@
   }
 
   .receptionist-room-groups {
-    grid-template-columns: repeat(4, minmax(92px, 1fr));
+    grid-template-columns: repeat(5, minmax(82px, 1fr));
   }
 
   .receptionist-static-actions button {

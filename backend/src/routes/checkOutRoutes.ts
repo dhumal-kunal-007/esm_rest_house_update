@@ -118,6 +118,9 @@ router.get(
                     a.room_id,
                     r.room_number,
                     r.room_status,
+                    rc.category_name,
+                    r.gender_restriction,
+                    r.allowed_gender,
 
                     a.bed_id,
                     bd.bed_number,
