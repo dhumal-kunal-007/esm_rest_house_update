@@ -3,6 +3,7 @@ import "../App.css";
 import { apiFetch } from "../api";
 import type { User } from "../App";
 import type { BookingDraft, DirectBookingDetails, Guest } from "./Booking";
+import { MAX_BOOKING_GUESTS, removeGuestAt, roomGuestCapacity } from "./receptionistGuests";
 
 type Operation = "CURRENT" | "ADVANCE" | "CHECK_IN" | "CHECK_OUT";
 
@@ -166,7 +167,11 @@ const formatDateTime = (
   return time ? `${date} · ${time}` : date;
 };
 
-const emptyGuest = (): Guest => ({
+type OccupantRow = Guest & { rowKey: number };
+let nextOccupantKey = 0;
+
+const emptyGuest = (): OccupantRow => ({
+  rowKey: ++nextOccupantKey,
   name: "",
   gender: "",
   actualGender: "",
@@ -298,7 +303,19 @@ function ReceptionistDashboard({
     "SCHEDULED" | "PRE_CHECKOUT" | "DELAYED_CHECKOUT"
   >("SCHEDULED");
   const [childrenBelowTwelve, setChildrenBelowTwelve] = useState("0");
-  const [occupants, setOccupants] = useState<Guest[]>([emptyGuest()]);
+  const [occupants, setOccupants] = useState<OccupantRow[]>(() => [emptyGuest()]);
+  const occupantsPanelRef = useRef<HTMLDivElement>(null);
+  const [occupantsPanelHeight, setOccupantsPanelHeight] = useState(0);
+
+  useEffect(() => {
+    const panel = occupantsPanelRef.current;
+    if (!panel) return;
+    const observer = new ResizeObserver((entries) => {
+      setOccupantsPanelHeight(entries[0]?.contentRect.height ?? 0);
+    });
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, []);
 
   const selectedRoom = rooms.find((room) => room.id === selectedRoomId) ?? null;
   const applicantAddress = [
@@ -390,9 +407,11 @@ function ReceptionistDashboard({
       bed,
     });
   };
-  const roomCapacity = selectedRoom
-    ? Number(selectedRoom.room_capacity ?? selectedRoom.bed_capacity ?? selectedRoom.total_beds)
-    : 0;
+  const roomCapacity = roomGuestCapacity(selectedRoom, isBedRoom(selectedRoom));
+  // Report the fixed panel's readability limit without restricting row entry.
+  const visibleGuestLimit = Math.max(1, Math.floor((occupantsPanelHeight - 46 - (savedGuestProfiles.length ? 39 : 0)) / 19));
+  const guestRowsCompressed = occupants.length > visibleGuestLimit;
+  const guestEditingDisabled = isRoomLocked || !isBookingOperation || busy;
   const stayDays = Math.max(1, Math.ceil(
     (new Date(`${checkOutDate}T12:00:00`).getTime() -
       new Date(`${selectedDate}T12:00:00`).getTime()) /
@@ -746,13 +765,22 @@ function ReceptionistDashboard({
     setVerified(false);
   };
 
-  const setOccupantCount = (count: number) => {
-    const nextCount = Math.max(1, Math.min(10, count));
-    setOccupants((current) => {
-      const next = [...current];
-      while (next.length < nextCount) next.push(emptyGuest());
-      return next.slice(0, nextCount);
-    });
+  const addOccupant = () => {
+    if (guestEditingDisabled) return;
+    setOccupants((current) => [...current, emptyGuest()]);
+    setVerified(false);
+  };
+
+  const removeOccupant = (index: number) => {
+    if (guestEditingDisabled) return;
+    if (occupants.length === 1) {
+      setOccupants([emptyGuest()]);
+      setSelectedBedIds({});
+    } else {
+      const remaining = removeGuestAt(occupants, selectedBedIds, index);
+      setOccupants(remaining.guests);
+      setSelectedBedIds(remaining.bedIds);
+    }
     setVerified(false);
   };
 
@@ -761,12 +789,11 @@ function ReceptionistDashboard({
     selected: boolean
   ) => {
     if (!selected) {
-      setOccupants((current) =>
-        current.filter((guest) => guest.familyProfileId !== profile.id)
-      );
-      setVerified(false);
+      const index = occupants.findIndex((guest) => guest.familyProfileId === profile.id);
+      if (index >= 0) removeOccupant(index);
       return;
     }
+    if (guestEditingDisabled) return;
     if (occupants.some((guest) => guest.familyProfileId === profile.id)) return;
     let document: File | null = null;
     if (profile.has_document) {
@@ -780,7 +807,8 @@ function ReceptionistDashboard({
         );
       }
     }
-    const savedGuest: Guest = {
+    const savedGuest: OccupantRow = {
+      rowKey: ++nextOccupantKey,
       familyProfileId: profile.id,
       hasSavedDocument: profile.has_document && Boolean(document),
       name: profile.guest_name,
@@ -799,14 +827,15 @@ function ReceptionistDashboard({
         (guest) =>
           !guest.name &&
           !guest.aadhaar &&
-          !guest.familyProfileId
+          !guest.familyProfileId &&
+          !guest.relationship && !guest.gender && !guest.mobile && !guest.age && !guest.document
       );
       if (emptyIndex >= 0) {
         return current.map((guest, index) =>
-          index === emptyIndex ? savedGuest : guest
+          index === emptyIndex ? { ...savedGuest, rowKey: guest.rowKey } : guest
         );
       }
-      return [...current, savedGuest].slice(0, 10);
+      return [...current, savedGuest];
     });
     setVerified(false);
   };
@@ -826,6 +855,7 @@ function ReceptionistDashboard({
   const selectRoom = (roomId: string) => {
     setOpenRoomGroup(null);
     setSelectedRoomId(roomId);
+    setBeds([]);
     setSelectedReservationId("");
     setSelectedBedIds({});
     setSelectedDetailsBedId("");
@@ -919,7 +949,7 @@ function ReceptionistDashboard({
         !applicantState.trim()
       ) return false;
       if (!applicantDocument) return false;
-      if (occupants.length > roomCapacity) return false;
+      if (occupants.length > Math.min(roomCapacity, MAX_BOOKING_GUESTS)) return false;
       if (
         occupants.some(
           (guest) =>
@@ -982,7 +1012,9 @@ function ReceptionistDashboard({
         email,
         document: applicantDocument,
       },
-      guests: occupants,
+      guests: occupants.map((guest) => guest.relationship !== "SELF" && !guest.relationshipProofType
+        ? { ...guest, relationshipProofType: "AADHAAR CARD", relationshipProofNumber: guest.aadhaar }
+        : guest),
       checkIn: `${selectedDate}T13:00`,
       checkOut: `${checkOutDate}T13:00`,
     };
@@ -1673,20 +1705,16 @@ function ReceptionistDashboard({
           </div>
         </div>
 
-        <div className="receptionist-occupants-panel">
+        <div className="receptionist-occupants-panel" ref={occupantsPanelRef}>
           <div className="receptionist-panel-heading">
             <h2>Guest / Occupant Details</h2>
-            <label>
-              Count
-              <input
-                type="number"
-                min="1"
-                max="10"
-                value={occupants.length}
-                disabled={isRoomLocked || !isBookingOperation}
-                onChange={(event) => setOccupantCount(Number(event.target.value))}
-              />
-            </label>
+            <div className="receptionist-guest-actions">
+              <span className="receptionist-guest-limit" role="status" aria-live="polite">
+                {!guestEditingDisabled && guestRowsCompressed ? "Guest rows are compressed. Enlarge the window for readability." :
+                  !guestEditingDisabled && occupants.some((guest) => guest.relationship && guest.relationship !== "SELF" && !guest.relationshipProofType) ? "Use Aadhaar as proof for other guests." : ""}
+              </span>
+              <button type="button" className="receptionist-add-guest" disabled={guestEditingDisabled} onClick={addOccupant}>+ Add Guest</button>
+            </div>
           </div>
           {savedGuestProfiles.length > 0 && (
             <div className="receptionist-saved-guests">
@@ -1700,7 +1728,7 @@ function ReceptionistDashboard({
                     <input
                       type="checkbox"
                       checked={selected}
-                      disabled={isRoomLocked || !isBookingOperation}
+                      disabled={guestEditingDisabled}
                       onChange={(event) =>
                         void toggleSavedGuest(profile, event.target.checked)
                       }
@@ -1711,17 +1739,18 @@ function ReceptionistDashboard({
               })}
             </div>
           )}
-          <div className="receptionist-occupant-table">
+          <div className={`receptionist-occupant-table${savedGuestProfiles.length > 0 ? " has-saved-guests" : ""}`} style={{ "--guest-count": occupants.length, maxHeight: `${18 + occupants.length * 33}px` } as React.CSSProperties}>
             <div
               className={`receptionist-occupant-row header${isBedRoom(selectedRoom!) ? " has-bed" : ""}`}
             >
               <span>Relationship</span><span>Name</span><span>Age</span><span>Gender</span><span>Aadhaar</span><span>Mobile</span><span>Document</span>
               {isBedRoom(selectedRoom!) && <span>Bed</span>}
+              <span aria-hidden="true" />
             </div>
             {occupants.map((guest, index) => (
               <div
                 className={`receptionist-occupant-row${isBedRoom(selectedRoom!) ? " has-bed" : ""}`}
-                key={index}
+                key={guest.rowKey}
               >
                 <select aria-label={`Occupant ${index + 1} relationship`} value={guest.relationship} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "relationship", event.target.value)}>
                   <option value="">Select</option><option value="SELF">Self</option><option value="WIFE">Wife</option><option value="CHILD">Child</option><option value="GUEST">Guest</option>
@@ -1731,7 +1760,7 @@ function ReceptionistDashboard({
                 <select aria-label={`Occupant ${index + 1} gender`} value={guest.gender} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "gender", event.target.value)}>
                   <option value="">Select</option><option value="MALE">Male</option><option value="FEMALE">Female</option>
                 </select>
-                <input aria-label={`Occupant ${index + 1} aadhaar`} inputMode="numeric" maxLength={12} value={guest.aadhaar} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "aadhaar", event.target.value.replace(/\D/g, ""))} />
+                <input aria-label={`Occupant ${index + 1} aadhaar`} title="For other occupants, this Aadhaar number is submitted as Aadhaar-card proof." inputMode="numeric" maxLength={12} value={guest.aadhaar} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "aadhaar", event.target.value.replace(/\D/g, ""))} />
                 <input aria-label={`Occupant ${index + 1} mobile`} inputMode="numeric" maxLength={10} value={guest.mobile} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "mobile", event.target.value.replace(/\D/g, ""))} />
                 <div className="receptionist-occupant-document">
                   <input
@@ -1782,12 +1811,15 @@ function ReceptionistDashboard({
                   >
                     <option value="">Select bed</option>
                     {beds.map((bed) => (
-                      <option key={bed.id} value={bed.id} disabled={Object.entries(selectedBedIds).some(([key, value]) => key !== String(index) && value === bed.id)}>
+                      <option key={bed.id} value={bed.id} disabled={bed.bed_status !== "AVAILABLE" || Object.entries(selectedBedIds).some(([key, value]) => key !== String(index) && value === bed.id)}>
                         Bed {bed.bed_number}
                       </option>
                     ))}
                   </select>
                 )}
+                {index > 0 ? (
+                  <button type="button" className="receptionist-remove-guest" aria-label={`Remove occupant ${index + 1}`} title="Remove guest" disabled={guestEditingDisabled} onClick={() => removeOccupant(index)}>−</button>
+                ) : <span aria-hidden="true" />}
               </div>
             ))}
           </div>

@@ -23,9 +23,9 @@ const bookingDocumentUpload = multer({
     storage: multer.memoryStorage(),
     limits: {
         fileSize: 5 * 1024 * 1024,
-        files: 11,
+        files: 31,
         fields: 1,
-        parts: 12,
+        parts: 32,
     },
 });
 const familyProfileDocumentUpload = multer({
@@ -200,12 +200,12 @@ router.post("/", parseBookingFiles, async (req, res) => {
 
         if (
             !Number.isInteger(guestCount) ||
-            guestCount <= 0
+            guestCount <= 0 || guestCount > 30
         ) {
             return res.status(400).json({
                 success: false,
                 message:
-                    "Number of guests must be a positive integer",
+                    "Number of guests must be between 1 and 30.",
             });
         }
 
@@ -1488,7 +1488,7 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
         checkOutDate < checkInDate ||
         !Number.isInteger(guestCount) ||
         guestCount < 1 ||
-        guestCount > 10 ||
+        guestCount > 30 ||
         !Array.isArray(guests) ||
         guests.length !== guestCount ||
         !serviceMember ||
