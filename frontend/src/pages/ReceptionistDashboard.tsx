@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { createPortal } from "react-dom";
 import "../App.css";
 import { apiFetch } from "../api";
+import { checkoutTypeFor, checkoutTypeLabels, needsCheckoutRefundDecision } from "../checkoutTiming";
 import BookingApplicationPrint from "../components/BookingApplicationPrint";
 import CheckoutEmailStatus from "../components/CheckoutEmailStatus";
 import type { User } from "../App";
@@ -92,6 +93,7 @@ interface Reservation {
   amount_paid?: number | string | null;
   is_early_checkout?: boolean;
   is_late_checkout?: boolean;
+  is_checkout_grace_period?: boolean;
   has_prior_early_checkout?: boolean;
   delayed_checkout_estimate?: { billableHours: number; amount: number } | null;
   is_final_checkout_group?: boolean;
@@ -418,9 +420,6 @@ function ReceptionistDashboard({
   const [guestType, setGuestType] = useState<OccupancyCategory>("ESM");
   const [paymentMethod, setPaymentMethod] = useState<"CASH" | "UPI" | "CHEQUE">("CASH");
   const [transactionNumber, setTransactionNumber] = useState("");
-  const [checkoutType, setCheckoutType] = useState<
-    "SCHEDULED" | "PRE_CHECKOUT" | "DELAYED_CHECKOUT"
-  >("SCHEDULED");
   const [refundChoice, setRefundChoice] = useState<"" | "YES" | "NO">("");
   const [processingRefund, setProcessingRefund] = useState(false);
   const [checkoutFeedbackContext, setCheckoutFeedbackContext] =
@@ -540,14 +539,15 @@ function ReceptionistDashboard({
     return () => { current = false; controller.abort(); };
   }, [applicantPincode, isRoomLocked, isBookingOperation]);
 
-  const needsRefundChoice = isCheckOut && checkoutType === "PRE_CHECKOUT" &&
-    selectedReservation?.is_final_checkout_group === true && !selectedReservation.has_approved_refund_memo;
+  const needsRefundChoice = isCheckOut && Boolean(selectedReservation &&
+    needsCheckoutRefundDecision(selectedReservation) && !selectedReservation.has_approved_refund_memo);
   const feedbackRequired =
     isCheckOut &&
     Boolean(selectedReservation?.is_final_checkout_group) &&
     !selectedReservation?.feedback_recorded &&
     !(checkoutFeedbackContext?.booking_reference === selectedReservation?.booking_reference &&
       checkoutFeedbackContext?.feedback);
+  const checkoutType = selectedReservation ? checkoutTypeFor(selectedReservation) : "SCHEDULED";
   const checkoutEstimate = selectedReservation?.delayed_checkout_estimate;
   const checkoutBookingTotal = selectedReservation?.booking_total;
   const checkoutAmountPaid = selectedReservation?.amount_paid;
@@ -791,7 +791,6 @@ function ReceptionistDashboard({
     setGuestType("ESM");
     setPaymentMethod("CASH");
     setTransactionNumber("");
-    setCheckoutType("SCHEDULED");
     setRefundChoice("");
     setChildrenBelowTwelve("0");
     setOccupants([emptyGuest()]);
@@ -1189,11 +1188,6 @@ function ReceptionistDashboard({
     setCheckoutFeedbackContext(null);
     setCheckoutFeedbackDraft(null);
     setCheckoutFeedbackOpen(false);
-    setCheckoutType(reservation?.is_late_checkout
-      ? "DELAYED_CHECKOUT"
-      : reservation?.is_early_checkout || (reservation?.is_final_checkout_group && reservation.has_prior_early_checkout)
-      ? "PRE_CHECKOUT"
-      : "SCHEDULED");
   };
 
   const loadCheckoutFeedback = async (bookingId: string) => {
@@ -1481,7 +1475,10 @@ function ReceptionistDashboard({
         }
       );
       const data = await response.json();
-      if (!response.ok) throw new Error(data.message || "Check-out failed.");
+      if (!response.ok) {
+        if (data.checkout_type) setInventoryRevision((revision) => revision + 1);
+        throw new Error(data.message || "Check-out failed.");
+      }
       setReservations((current) => {
         const remaining = current.filter((item) => isRoomGroup
           ? item.booking_id !== selectedReservation.booking_id ||
@@ -2007,18 +2004,9 @@ function ReceptionistDashboard({
                 </div>
                 <div><span>Estimated Amount Due</span><strong>{formatCheckoutMoney(estimatedCheckoutDue)}</strong></div>
               </div>
-              <label>
-                Check-out Type
-                <select value={checkoutType} disabled={busy} onChange={(event) => {
-                  setCheckoutType(event.target.value as typeof checkoutType);
-                  setRefundChoice("");
-                  setMessage("");
-                }}>
-                  <option value="SCHEDULED">Scheduled</option>
-                  <option value="PRE_CHECKOUT">Pre Check-out</option>
-                  <option value="DELAYED_CHECKOUT">Delayed Check-out</option>
-                </select>
-              </label>
+              <div>Check-out Type <strong>
+                {selectedReservation.is_checkout_grace_period ? "Grace Period" : checkoutTypeLabels[checkoutType]}
+              </strong></div>
               {needsRefundChoice && (
                 <label>
                   Refund
@@ -2035,7 +2023,7 @@ function ReceptionistDashboard({
               <small className="receptionist-checkout-estimate-note">
                 {missingLateRate
                   ? "Set the hourly rate for this category in Customize Room and Rates."
-                  : "The final bill includes adjustments and charges from all checked-out rooms and beds."}
+                  : "Scheduled hours are 12:00 AM to 1:00 PM IST on the check-out date, with a 20-minute grace period."}
               </small>
             </aside>
           )}

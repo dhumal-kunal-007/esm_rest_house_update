@@ -59,16 +59,17 @@ const checkedInGuests = guests.map((item) => ({
   booking_total: "800.00",
   amount_paid: "750.00",
   is_early_checkout: item.room_id === "ac",
-  has_prior_early_checkout: false,
-  is_final_checkout_group: item.room_id === "ac",
   feedback_recorded: item.room_id === "ac",
   is_late_checkout: item.room_id === "dm",
+  is_final_checkout_group: item.room_id === "ac" || item.allotment_id === "dm2",
+  has_prior_early_checkout: item.allotment_id === "dm2",
   delayed_checkout_estimate: item.room_id === "dm" ? { amount: 120, billableHours: 2 } : null,
 }));
 checkedInGuests.push({
   ...checkedInGuests[2], room_id: "hall", room_number: "HALL", category_name: "HALL",
-  is_final_checkout_group: true, has_prior_early_checkout: true, is_late_checkout: false, feedback_recorded: true,
+  is_final_checkout_group: true, has_prior_early_checkout: true, feedback_recorded: true,
   allotment_id: "hall1", bed_id: "hall-bed1", booking_id: "hall-booking", booking_reference: "HALL-001",
+  is_early_checkout: true, is_late_checkout: false, delayed_checkout_estimate: null,
 });
 const checkoutRequests: Array<{ route: string; body: Record<string, unknown> }> = [];
 let bedFetches = 0;
@@ -293,7 +294,7 @@ async function run() {
   await click("button[role='option']", "AC 1");
   expectDetails(["ROOM-001", "First Room Guest", "Second Room Guest", "18:10:46", "14:15", "₹50.00"]);
   const chooseRefund = async (value: string) => {
-    const select = document.querySelectorAll<HTMLSelectElement>(".receptionist-payment-panel select")[1];
+    const select = document.querySelectorAll<HTMLSelectElement>(".receptionist-payment-panel select")[0];
     if (!select) throw new Error("Missing final early checkout refund choice");
     select.value = value;
     select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -340,6 +341,10 @@ async function run() {
   await click(".receptionist-bed-picker > button", "Select bed");
   await click("button[role='option']", "Bed 2");
   expectDetails(["BED-002", "Second Bed Guest"], ["First Bed Guest"]);
+  await click(".receptionist-static-actions button", "Check-out");
+  if (!status().includes("Choose No refund") || checkoutRequests.length !== 2) {
+    throw new Error("The final DM bed should require a refund choice after a prior early departure");
+  }
   await click(".receptionist-room-picker:last-child button", "DM 1");
   await click("button[role='option']", "HALL");
   await click(".receptionist-bed-picker > button", "Select bed");
@@ -355,8 +360,8 @@ async function run() {
   }
   await click(".receptionist-static-actions button", "Check-out");
   if (checkoutRequests[2]?.route !== "check-outs" || checkoutRequests[2]?.body.allotment_id !== "hall1" ||
-      checkoutRequests[2]?.body.skip_refund !== false) {
-    throw new Error("Hall checkout did not use the selected bed");
+    checkoutRequests[2]?.body.checkout_type !== "PRE_CHECKOUT" || checkoutRequests[2]?.body.skip_refund !== false) {
+    throw new Error("Hall checkout did not use the selected bed and pre checkout type");
   }
   if (!status().includes("Email · Skipped")) throw new Error("Missing skipped checkout status");
 }

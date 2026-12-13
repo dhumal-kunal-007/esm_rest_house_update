@@ -2,6 +2,7 @@ import express, { Request, Response } from "express";
 import type { PoolClient } from "pg";
 import { pool } from "../config/db.js";
 import { calculateDelayedCheckoutFine } from "../services/delayedCheckoutFine.js";
+import { BOOKING_CHECK_OUT_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 import { validateLegacyBillRateOverride } from "../services/legacyBillRateValidation.js";
 import {
   isCheckoutBillPdf, needsCheckoutBillPdf, storeCheckoutBillPdf,
@@ -718,23 +719,11 @@ router.post(
             MAX(bed.bed_number) AS bed_number,
             MAX(co.check_out_time) AS actual_checkout_at,
             MAX(co.delayed_checkout_hourly_rate) AS hourly_rate,
-            (
-              (
-                b.expected_check_out_date
-                + COALESCE(
-                    NULLIF(
-                      wp.progress_data ->> 'expected_check_out_time',
-                      ''
-                    )::time,
-                    TIME '13:00'
-                  )
-              ) AT TIME ZONE 'Asia/Kolkata'
-            ) AS expected_checkout_at
+            (b.expected_check_out_date + TIME '${BOOKING_CHECK_OUT_TIME}')
+              AT TIME ZONE '${BOOKING_TIME_ZONE}' AS expected_checkout_at
           FROM check_outs co
           INNER JOIN allotments a ON a.id = co.allotment_id
           INNER JOIN bookings b ON b.id = co.booking_id
-          LEFT JOIN booking_workflow_progress wp
-            ON wp.booking_id = b.id
           LEFT JOIN rooms room ON room.id = a.room_id
           LEFT JOIN beds bed ON bed.id = a.bed_id
           WHERE co.booking_id = $1
@@ -743,8 +732,7 @@ router.post(
             1,
             a.room_id,
             a.bed_id,
-            b.expected_check_out_date,
-            wp.progress_data ->> 'expected_check_out_time'
+            b.expected_check_out_date
         )
         SELECT
           unit_key,

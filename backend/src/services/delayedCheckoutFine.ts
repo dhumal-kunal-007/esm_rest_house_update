@@ -3,6 +3,8 @@ export interface DelayedCheckoutFine {
   amount: number;
 }
 
+export const CHECKOUT_GRACE_MINUTES = 20;
+
 const toValidDate = (value: Date | string, field: string): Date => {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) {
@@ -15,7 +17,7 @@ export const calculateDelayedCheckoutFine = (
   expectedCheckoutAt: Date | string,
   actualCheckoutAt: Date | string,
   hourlyRate: number,
-  graceMinutes = 20
+  graceMinutes = CHECKOUT_GRACE_MINUTES
 ): DelayedCheckoutFine => {
   if (!Number.isFinite(hourlyRate) || hourlyRate < 0) {
     throw new Error("Invalid delayed check-out hourly rate.");

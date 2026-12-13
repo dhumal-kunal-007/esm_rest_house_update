@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../api";
+import { checkoutTypeFor, needsCheckoutRefundDecision, type CheckoutType } from "../checkoutTiming";
 import { getWhatsAppChatUrl } from "../whatsapp";
 import BrandLogo from "../components/BrandLogo";
 import CheckoutEmailStatus, { type EmailStatus } from "../components/CheckoutEmailStatus";
@@ -48,6 +49,8 @@ interface EligibleGuest {
     | "NOT_CHECKED_IN"
     | "CHECKED_IN";
   is_early_checkout?: boolean;
+  is_late_checkout?: boolean;
+  is_checkout_grace_period?: boolean;
   is_final_checkout_group?: boolean;
   has_approved_refund_memo?: boolean;
   has_prior_early_checkout?: boolean;
@@ -238,11 +241,6 @@ interface FeedbackNotification {
   created_at: string;
 }
 
-type CheckoutType =
-  | "SCHEDULED"
-  | "PRE_CHECKOUT"
-  | "DELAYED_CHECKOUT";
-
 type PreCheckoutStep =
   | "REFUND_CHOICE"
   | "REFUND_CALCULATION"
@@ -269,6 +267,8 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
   const [selectedGuest, setSelectedGuest] =
     useState<EligibleGuest | null>(null);
+  const availableCheckoutType = selectedGuest ? checkoutTypeFor(selectedGuest) : null;
+  const needsRefundDecision = selectedGuest ? needsCheckoutRefundDecision(selectedGuest) : false;
 
   const [checkoutType, setCheckoutType] =
     useState<CheckoutType | null>(null);
@@ -475,6 +475,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
       Object.assign(requestError, {
         code: data?.code,
         rateCardRates: data?.rate_card_rates,
+        checkoutType: data?.checkout_type,
       });
       throw requestError;
     }
@@ -530,7 +531,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
           return;
         }
         setSelectedGuest(guest);
-        setCheckoutType("PRE_CHECKOUT");
+        setCheckoutType(checkoutTypeFor(guest));
         setPreCheckoutRefundChoice("YES");
         setPreCheckoutStep("REFUND_CALCULATION");
         setLoading(true);
@@ -540,6 +541,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
           setLoading(false);
         }
       }
+      return guestList;
     } catch (err: unknown) {
       console.error(
         "Load checkout guests error:",
@@ -836,25 +838,18 @@ const CheckOut: React.FC<CheckOutProps> = ({
       return;
     }
 
+    if (type !== availableCheckoutType) return;
     setCheckoutType(type);
 
     setError("");
     setSuccess("");
 
-    if (type === "PRE_CHECKOUT") {
-      if (!selectedGuest.is_final_checkout_group) {
-        setPreCheckoutStep("CHECKOUT");
-      } else {
-        setPreCheckoutRefundChoice(null);
-        setPreCheckoutStep("REFUND_CHOICE");
-      }
+    if (needsRefundDecision) {
+      setPreCheckoutRefundChoice(null);
+      setPreCheckoutStep("REFUND_CHOICE");
+    } else if (type === "PRE_CHECKOUT") {
+      setPreCheckoutStep("CHECKOUT");
     } else {
-      if (selectedGuest.is_early_checkout || selectedGuest.has_prior_early_checkout) {
-        setError(
-          "This is an early check-out or the booking has an earlier early departure. Use Pre Check-Out."
-        );
-        return;
-      }
       await openFinalCheckoutFeedback();
     }
   };
@@ -1168,13 +1163,10 @@ const CheckOut: React.FC<CheckOutProps> = ({
       return;
     }
 
-    // Final-group early check-out needs a refund decision; YES requires a memo.
-    const isNonFinalBookingGroup =
-      selectedGuest.is_final_checkout_group === false;
-    if (checkoutType === "PRE_CHECKOUT" && !isNonFinalBookingGroup && !refundMemo) {
+    if (needsRefundDecision && !refundMemo) {
       if (preCheckoutRefundChoice === "YES") {
         setError(
-          "Refund memo must be generated before Pre Check-Out."
+          "Generate the refund memo before completing check-out."
         );
         return;
       }
@@ -1206,7 +1198,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
             checked_out_by: userId,
             checkout_type: checkoutType,
             skip_refund:
-              checkoutType === "PRE_CHECKOUT" &&
+              needsRefundDecision &&
               preCheckoutRefundChoice === "NO",
             remarks:
               remarks.trim() ||
@@ -1232,7 +1224,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
               checkoutType,
 
             skip_refund:
-              checkoutType === "PRE_CHECKOUT" &&
+              needsRefundDecision &&
               preCheckoutRefundChoice === "NO",
 
             remarks:
@@ -1321,6 +1313,13 @@ const CheckOut: React.FC<CheckOutProps> = ({
         return;
       }
 
+      if (err instanceof Error && "checkoutType" in err && err.checkoutType) {
+        const updatedGuests = await loadEligibleGuests();
+        const guest = updatedGuests?.find((item) => item.allotment_id === selectedGuest.allotment_id);
+        setSelectedGuest(guest ?? null);
+        setCheckoutType(null);
+        setPreCheckoutStep(null);
+      }
       setError(getErrorMessage(err, "Unable to complete Check-Out."));
     } finally {
       setLoading(false);
@@ -2477,11 +2476,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                   }}
                 >
                   <button
-                    disabled={Boolean(
-                      selectedGuest.is_early_checkout ||
-                      (selectedGuest.is_final_checkout_group &&
-                        selectedGuest.has_prior_early_checkout)
-                    )}
+                    disabled={availableCheckoutType !== "SCHEDULED"}
                     onClick={() =>
                       handleCheckoutType(
                         "SCHEDULED"
@@ -2502,15 +2497,11 @@ const CheckOut: React.FC<CheckOutProps> = ({
                       background:
                         "#fff",
                       cursor:
-                        selectedGuest.is_early_checkout ||
-                        (selectedGuest.is_final_checkout_group &&
-                          selectedGuest.has_prior_early_checkout)
+                        availableCheckoutType !== "SCHEDULED"
                           ? "not-allowed"
                           : "pointer",
                       opacity:
-                        selectedGuest.is_early_checkout ||
-                        (selectedGuest.is_final_checkout_group &&
-                          selectedGuest.has_prior_early_checkout)
+                        availableCheckoutType !== "SCHEDULED"
                           ? 0.5
                           : 1,
                     }}
@@ -2525,8 +2516,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                           "#1f4d36",
                       }}
                     >
-                      SCHEDULED
-                      CHECK-OUT
+                      {selectedGuest.is_checkout_grace_period ? "GRACE PERIOD" : "SCHEDULED CHECK-OUT"}
                     </div>
 
                     <h3>
@@ -2542,22 +2532,14 @@ const CheckOut: React.FC<CheckOutProps> = ({
                           1.6,
                       }}
                     >
-                      No refund
-                      calculation.
-                      Final bill
-                      is generated
-                      after
-                      check-out.
+                      From 12:00 AM to 1:00 PM IST on the check-out date,
+                      with a 20-minute grace period.
                     </p>
                   </button>
 
                   <button
                     disabled={
-                      Boolean(
-                        selectedGuest.is_early_checkout ||
-                        (selectedGuest.is_final_checkout_group &&
-                          selectedGuest.has_prior_early_checkout)
-                      ) ||
+                      availableCheckoutType !== "DELAYED_CHECKOUT" ||
                       Number(selectedGuest.delayed_checkout_hourly_rate ?? 0) <= 0
                     }
                     onClick={() =>
@@ -2573,10 +2555,12 @@ const CheckOut: React.FC<CheckOutProps> = ({
                           : "1px solid #fed7aa",
                       background: "#fff7ed",
                       cursor:
+                        availableCheckoutType === "DELAYED_CHECKOUT" &&
                         Number(selectedGuest.delayed_checkout_hourly_rate ?? 0) > 0
                           ? "pointer"
                           : "not-allowed",
                       opacity:
+                        availableCheckoutType === "DELAYED_CHECKOUT" &&
                         Number(selectedGuest.delayed_checkout_hourly_rate ?? 0) > 0
                           ? 1
                           : 0.55,
@@ -2607,6 +2591,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                   </button>
 
                   <button
+                    disabled={availableCheckoutType !== "PRE_CHECKOUT"}
                     onClick={() =>
                       handleCheckoutType(
                         "PRE_CHECKOUT"
@@ -2623,8 +2608,8 @@ const CheckOut: React.FC<CheckOutProps> = ({
                         "1px solid #fde68a",
                       background:
                         "#fffbeb",
-                      cursor:
-                        "pointer",
+                      cursor: availableCheckoutType === "PRE_CHECKOUT" ? "pointer" : "not-allowed",
+                      opacity: availableCheckoutType === "PRE_CHECKOUT" ? 1 : 0.5,
                     }}
                   >
                     <div
@@ -2654,9 +2639,8 @@ const CheckOut: React.FC<CheckOutProps> = ({
                           1.6,
                       }}
                     >
-                      {selectedGuest.is_final_checkout_group
-                        ? "Choose whether to process a refund for this early departure."
-                        : "This room/bed group can be released now. Refund and final bill are handled once, after the final group checks out."}
+                      Before 12:00 AM IST on the scheduled check-out date.
+                      Refunds are handled when the final room or bed checks out.
                     </p>
                   </button>
                 </div>
@@ -2667,7 +2651,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
           {/* PRE CHECKOUT - REFUND CHOICE */}
           {/* ------------------------------------------------ */}
 
-          {checkoutType === "PRE_CHECKOUT" &&
+          {needsRefundDecision &&
             preCheckoutStep === "REFUND_CHOICE" && (
               <div
                 style={{
@@ -2681,7 +2665,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                 <h2 style={{ marginTop: 0 }}>Ask for refund?</h2>
                 <p style={{ color: "#64748b", lineHeight: 1.6 }}>
                   Choose whether to calculate a refund and create a refund memo
-                  before continuing with early check-out.
+                  for the early departure before completing check-out.
                 </p>
                 <div
                   style={{
@@ -2739,8 +2723,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
           {/* PRE CHECKOUT - REFUND CALCULATION */}
           {/* ------------------------------------------------ */}
 
-          {checkoutType ===
-            "PRE_CHECKOUT" &&
+          {needsRefundDecision &&
             preCheckoutStep ===
               "REFUND_CALCULATION" && (
               <div
@@ -2959,8 +2942,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
           {/* REFUND MEMO */}
           {/* ------------------------------------------------ */}
 
-          {checkoutType ===
-            "PRE_CHECKOUT" &&
+          {needsRefundDecision &&
             preCheckoutStep ===
               "REFUND_MEMO" &&
             refund && (
@@ -3058,10 +3040,9 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
           {checkoutType &&
             preCheckoutStep === "CHECKOUT" &&
-            (checkoutType !== "PRE_CHECKOUT" ||
+            (!needsRefundDecision ||
               refundMemo ||
-              preCheckoutRefundChoice === "NO" ||
-              selectedGuest.is_final_checkout_group === false) &&
+              preCheckoutRefundChoice === "NO") &&
             !completedCheckout && (
               <div
                 style={{
@@ -3246,9 +3227,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                 />
               </p>
 
-              {checkoutType ===
-                "PRE_CHECKOUT" &&
-                refundMemo && (
+              {refundMemo && (
                   <div
                     style={{
                       marginTop:
