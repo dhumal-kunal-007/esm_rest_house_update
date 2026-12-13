@@ -314,6 +314,7 @@ function AppContent() {
 
   const [initialCancellationBookingId, setInitialCancellationBookingId] =
     useState("");
+  const [checkoutAllotmentId, setCheckoutAllotmentId] = useState("");
 
   const [
     currentPage,
@@ -686,6 +687,7 @@ function AppContent() {
     clearAuthToken();
 
     setLoggedInUser(null);
+    setCheckoutAllotmentId("");
 
     setCurrentPage(
       "dashboard"
@@ -3532,9 +3534,15 @@ const handleRoomLockedContinue = async (
   };
 
   const handleCheckOut = () => {
+    setCheckoutAllotmentId("");
     setCurrentPage(
       "check-out"
     );
+  };
+
+  const openCheckoutRefund = (allotmentId: string) => {
+    setCheckoutAllotmentId(allotmentId);
+    setCurrentPage("check-out");
   };
 
   const handleHousekeeping = () => {
@@ -3812,6 +3820,7 @@ const handleRoomLockedContinue = async (
             onDailyReport={() => openReceptionistMenuPage("daily-report")}
             onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
             onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
+            onCheckoutRefund={openCheckoutRefund}
             onDirectContinue={handleBookingContinue}
           />
           {renderModal()}
@@ -5294,6 +5303,7 @@ const handleRoomLockedContinue = async (
     return (
       <>
         <CheckOut
+          initialAllotmentId={checkoutAllotmentId}
           userId={
             loggedInUser.id
           }
@@ -5602,6 +5612,8 @@ const handleRoomLockedContinue = async (
           onDailyReport={() => openReceptionistMenuPage("daily-report")}
           onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
           onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
+          onCheckoutRefund={openCheckoutRefund}
+          startInCheckout={Boolean(checkoutAllotmentId)}
           onDirectContinue={handleBookingContinue}
         />
         {renderModal()}

@@ -57,14 +57,19 @@ const checkedInGuests = guests.map((item) => ({
   expected_check_out_time: "14:15",
   booking_total: "800.00",
   amount_paid: "750.00",
+  is_early_checkout: false,
   is_late_checkout: item.room_id === "dm",
+  is_final_checkout_group: item.allotment_id === "dm2",
+  has_prior_early_checkout: item.allotment_id === "dm2",
   delayed_checkout_estimate: item.room_id === "dm" ? { amount: 120, billableHours: 2 } : null,
 }));
 checkedInGuests.push({
   ...checkedInGuests[2], room_id: "hall", room_number: "HALL", category_name: "HALL",
   allotment_id: "hall1", bed_id: "hall-bed1", booking_id: "hall-booking", booking_reference: "HALL-001",
+  is_early_checkout: true, is_late_checkout: false, delayed_checkout_estimate: null,
 });
 const checkoutRequests: Array<{ route: string; body: Record<string, string> }> = [];
+let checkoutRefundAllotmentId = "";
 let bedFetches = 0;
 
 window.fetch = async (input, init) => {
@@ -103,6 +108,7 @@ createRoot(document.getElementById("root")!).render(
     onDailyReport={noop}
     onBookingCancellation={noop}
     onRecentBookings={noop}
+    onCheckoutRefund={(allotmentId) => { checkoutRefundAllotmentId = allotmentId; }}
     onDirectContinue={() => true}
   />
 );
@@ -246,8 +252,9 @@ async function run() {
   await click("button[role='option']", "AC 1");
   expectDetails(["ROOM-001", "First Room Guest", "Second Room Guest", "18:10:46", "14:15", "₹50.00"]);
   await click(".receptionist-static-actions button", "Check-out");
-  if (checkoutRequests[0]?.route !== "check-outs/room" || checkoutRequests[0]?.body.room_id !== "ac") {
-    throw new Error("AC checkout did not use the room endpoint");
+  if (checkoutRequests[0]?.route !== "check-outs/room" || checkoutRequests[0]?.body.room_id !== "ac" ||
+    checkoutRequests[0]?.body.checkout_type !== "SCHEDULED") {
+    throw new Error("AC checkout did not use the room endpoint and scheduled checkout type");
   }
   await click(".receptionist-room-picker:first-child button", "Select room");
   if (document.querySelector(".receptionist-room-options")?.textContent?.includes("AC 1")) {
@@ -268,14 +275,19 @@ async function run() {
   await click(".receptionist-bed-picker > button", "Select bed");
   await click("button[role='option']", "Bed 2");
   expectDetails(["BED-002", "Second Bed Guest"], ["First Bed Guest"]);
+  await click(".receptionist-static-actions button", "Check-out");
+  if (checkoutRefundAllotmentId !== "dm2" || checkoutRequests.length !== 2) {
+    throw new Error("The final DM bed should open the refund workflow after a prior early departure");
+  }
   await click(".receptionist-room-picker:last-child button", "DM 1");
   await click("button[role='option']", "HALL");
   await click(".receptionist-bed-picker > button", "Select bed");
   await click("button[role='option']", "Bed 1");
   expectDetails(["HALL-001"]);
   await click(".receptionist-static-actions button", "Check-out");
-  if (checkoutRequests[2]?.route !== "check-outs" || checkoutRequests[2]?.body.allotment_id !== "hall1") {
-    throw new Error("Hall checkout did not use the selected bed");
+  if (checkoutRequests[2]?.route !== "check-outs" || checkoutRequests[2]?.body.allotment_id !== "hall1" ||
+    checkoutRequests[2]?.body.checkout_type !== "PRE_CHECKOUT") {
+    throw new Error("Hall checkout did not use the selected bed and pre checkout type");
   }
 }
 

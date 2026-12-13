@@ -2,8 +2,20 @@ import express, { Request, Response } from "express";
 import { randomUUID } from "node:crypto";
 import { pool } from "../config/db.js";
 import { calculateDelayedCheckoutFine } from "../services/delayedCheckoutFine.js";
+import { BOOKING_CHECK_OUT_TIME } from "../services/bookingSchedule.js";
+import { getCheckoutWindow } from "../services/checkoutWindow.js";
 
 const router = express.Router();
+
+const checkoutTypeError = (type: ReturnType<typeof getCheckoutWindow>["type"]) => {
+    if (type === "PRE_CHECKOUT") {
+        return "Before 12:00 AM IST on the scheduled check-out date, use Pre Check-Out.";
+    }
+    if (type === "DELAYED_CHECKOUT") {
+        return "The 20-minute grace period after 1:00 PM IST has ended. Use Delayed Check-Out.";
+    }
+    return "Use Scheduled Check-Out during the scheduled window and its grace period.";
+};
 
 router.get(
     "/pending-bills",
@@ -136,15 +148,7 @@ router.get(
 
                     b.check_in_date::text,
                     b.expected_check_out_date::text,
-                    schedule.expected_checkout_at,
                     CURRENT_TIMESTAMP AS quoted_at,
-                    CURRENT_TIMESTAMP > schedule.expected_checkout_at + INTERVAL '20 minutes' AS is_late_checkout,
-                    NULLIF(
-                        wp.progress_data ->> 'expected_check_out_time',
-                        ''
-                    ) AS expected_check_out_time,
-                    (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
-                        < b.expected_check_out_date AS is_early_checkout,
 
                     a.allotment_status,
 
@@ -191,16 +195,6 @@ router.get(
                 LEFT JOIN booking_pricing bp
                     ON bp.booking_id = b.id
 
-                LEFT JOIN booking_workflow_progress wp
-                    ON wp.booking_id = b.id
-                CROSS JOIN LATERAL (
-                    SELECT (
-                        b.expected_check_out_date + COALESCE(
-                            NULLIF(wp.progress_data ->> 'expected_check_out_time', '')::time,
-                            TIME '13:00'
-                        )
-                    ) AT TIME ZONE 'Asia/Kolkata' AS expected_checkout_at
-                ) schedule
                 LEFT JOIN LATERAL (
                     SELECT COALESCE(SUM(p.amount), 0) AS amount_paid
                     FROM payments p
@@ -252,14 +246,20 @@ router.get(
                     g.guest_name ASC
             `);
 
-            res.json(result.rows.map(({ expected_checkout_at, quoted_at, ...guest }) => {
+            res.json(result.rows.map(({ quoted_at, ...guest }) => {
+                const window = getCheckoutWindow(guest.expected_check_out_date, quoted_at);
+                const isLate = window.type === "DELAYED_CHECKOUT";
                 const hourlyRate = Number(guest.delayed_checkout_hourly_rate);
-                const delayedEstimate = guest.is_late_checkout && hourlyRate > 0
-                    ? calculateDelayedCheckoutFine(expected_checkout_at, quoted_at, hourlyRate)
+                const delayedEstimate = isLate && hourlyRate > 0
+                    ? calculateDelayedCheckoutFine(window.dueAt, quoted_at, hourlyRate)
                     : null;
 
                 return {
                     ...guest,
+                    expected_check_out_time: BOOKING_CHECK_OUT_TIME,
+                    is_early_checkout: window.type === "PRE_CHECKOUT",
+                    is_late_checkout: isLate,
+                    is_checkout_grace_period: window.inGracePeriod,
                     delayed_checkout_estimate: delayedEstimate,
                 };
             }));
@@ -367,43 +367,13 @@ router.post(
                 const roomHourlyRate = Number(
                     rateResult.rows[0]?.hourly_rate
                 );
-                if (
-                    !Number.isFinite(roomHourlyRate) ||
-                    roomHourlyRate <= 0
-                ) {
-                    await client.query("ROLLBACK");
-                    res.status(409).json({
-                        message: "Set the shared delayed check-out rate for this room category in Admin Customize Room and Rates before using Delayed Check-Out.",
-                    });
-                    return;
-                }
-                delayedCheckoutHourlyRate = roomHourlyRate;
+                delayedCheckoutHourlyRate = Number.isFinite(roomHourlyRate) && roomHourlyRate > 0
+                    ? roomHourlyRate : null;
             }
             const bookingResult = await client.query(
                 `
-                SELECT b.id, b.expected_check_out_date,
-                    (
-                        (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
-                            < b.expected_check_out_date
-                    ) AS is_early_checkout,
-                    (
-                        CURRENT_TIMESTAMP >
-                        (
-                            (
-                                b.expected_check_out_date
-                                + COALESCE(
-                                    NULLIF(
-                                        wp.progress_data ->> 'expected_check_out_time',
-                                        ''
-                                    )::time,
-                                    TIME '13:00'
-                                )
-                            ) AT TIME ZONE 'Asia/Kolkata'
-                        ) + INTERVAL '20 minutes'
-                    ) AS is_late_checkout
+                SELECT b.expected_check_out_date::text, CURRENT_TIMESTAMP AS checkout_at
                 FROM bookings b
-                LEFT JOIN booking_workflow_progress wp
-                    ON wp.booking_id = b.id
                 WHERE b.id = $1
                 FOR UPDATE OF b
                 `,
@@ -432,13 +402,20 @@ router.post(
             );
             const isFinalBookingCheckout =
                 Number(otherGroupsResult.rows[0].remaining_group_count) === 0;
-            if (
-                bookingResult.rows[0].is_late_checkout &&
-                checkout_type !== "DELAYED_CHECKOUT"
-            ) {
+            const booking = bookingResult.rows[0];
+            const window = getCheckoutWindow(booking.expected_check_out_date, booking.checkout_at);
+            if (checkout_type !== window.type) {
                 await client.query("ROLLBACK");
                 res.status(400).json({
-                    message: "The guest is more than 20 minutes past the scheduled check-out time. Select Delayed Check-Out to include the hourly fine in the final bill.",
+                    message: checkoutTypeError(window.type),
+                    checkout_type: window.type,
+                });
+                return;
+            }
+            if (checkout_type === "DELAYED_CHECKOUT" && delayedCheckoutHourlyRate === null) {
+                await client.query("ROLLBACK");
+                res.status(409).json({
+                    message: "Set the shared delayed check-out rate for this room category in Admin Customize Room and Rates before using Delayed Check-Out.",
                 });
                 return;
             }
@@ -456,20 +433,8 @@ router.post(
                 `,
                 [booking_id]
             );
-            const isEarlyByDate = bookingResult.rows[0].is_early_checkout;
             const hasPriorEarlyCheckout =
                 priorEarlyCheckoutResult.rows[0].has_prior_early_checkout;
-
-            if (
-                (isEarlyByDate || (isFinalBookingCheckout && hasPriorEarlyCheckout)) &&
-                checkout_type !== "PRE_CHECKOUT"
-            ) {
-                await client.query("ROLLBACK");
-                res.status(400).json({
-                    message: "A booking with an early departure must complete the Pre Check-Out workflow on its final room/guest group.",
-                });
-                return;
-            }
 
             if (
                 isFinalBookingCheckout &&
@@ -738,17 +703,6 @@ router.post(
             const delayedRate = Number(
                 allotment.delayed_checkout_hourly_rate
             );
-            if (
-                checkout_type === "DELAYED_CHECKOUT" &&
-                (!Number.isFinite(delayedRate) || delayedRate <= 0)
-            ) {
-                await client.query("ROLLBACK");
-                res.status(409).json({
-                    message: "Set the shared delayed check-out rate for this room category in Admin Customize Room and Rates before using Delayed Check-Out.",
-                });
-                return;
-            }
-
             /*
              * VERIFY ACTIVE ALLOTMENT
              */
@@ -873,48 +827,32 @@ router.post(
                 return;
             }
 
-            const earlyCheckoutResult =
+            const bookingResult =
                 await client.query(
                     `
                     SELECT
-                        expected_check_out_date,
-                        (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
-                            < expected_check_out_date
-                            AS is_early_checkout,
-                        (
-                            CURRENT_TIMESTAMP >
-                            (
-                                (
-                                    b.expected_check_out_date
-                                    + COALESCE(
-                                        NULLIF(
-                                            wp.progress_data ->> 'expected_check_out_time',
-                                            ''
-                                        )::time,
-                                        TIME '13:00'
-                                    )
-                                ) AT TIME ZONE 'Asia/Kolkata'
-                            ) + INTERVAL '20 minutes'
-                        ) AS is_late_checkout
+                        b.expected_check_out_date::text, CURRENT_TIMESTAMP AS checkout_at
                     FROM bookings b
-                    LEFT JOIN booking_workflow_progress wp
-                        ON wp.booking_id = b.id
                     WHERE b.id = $1
                     FOR UPDATE OF b
                     `,
                     [booking_id]
                 );
 
-            const isEarlyByDate =
-                earlyCheckoutResult.rows[0]
-                    ?.is_early_checkout;
-            if (
-                earlyCheckoutResult.rows[0]?.is_late_checkout &&
-                checkout_type !== "DELAYED_CHECKOUT"
-            ) {
+            const booking = bookingResult.rows[0];
+            const window = getCheckoutWindow(booking.expected_check_out_date, booking.checkout_at);
+            if (checkout_type !== window.type) {
                 await client.query("ROLLBACK");
                 res.status(400).json({
-                    message: "The guest is more than 20 minutes past the scheduled check-out time. Select Delayed Check-Out to include the hourly fine in the final bill.",
+                    message: checkoutTypeError(window.type),
+                    checkout_type: window.type,
+                });
+                return;
+            }
+            if (checkout_type === "DELAYED_CHECKOUT" && (!Number.isFinite(delayedRate) || delayedRate <= 0)) {
+                await client.query("ROLLBACK");
+                res.status(409).json({
+                    message: "Set the shared delayed check-out rate for this room category in Admin Customize Room and Rates before using Delayed Check-Out.",
                 });
                 return;
             }
@@ -949,18 +887,6 @@ router.post(
             );
             const hasPriorEarlyCheckout =
                 priorEarlyCheckoutResult.rows[0].has_prior_early_checkout;
-
-            if (
-                (isEarlyByDate || (isFinalBookingCheckout && hasPriorEarlyCheckout)) &&
-                checkout_type !== "PRE_CHECKOUT"
-            ) {
-                await client.query("ROLLBACK");
-                res.status(400).json({
-                    message:
-                        "A checkout before the scheduled date must use the Pre Check-Out workflow.",
-                });
-                return;
-            }
 
             if (
                 isFinalBookingCheckout &&
