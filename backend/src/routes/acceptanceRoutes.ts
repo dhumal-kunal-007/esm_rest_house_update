@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import { pool } from "../config/db.js";
 import { isGuestType } from "../services/bookingPricing.js";
 import { hasCompleteAcceptedAccommodations } from "../services/bookingWorkflowProgress.js";
-import { isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
+import { effectiveRoomGenderRestriction, isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
 
 const router = Router();
 
@@ -327,6 +327,22 @@ router.post("/", async (req: Request, res: Response) => {
     const approvalAuthorityRole =
       approvalAuthorityResult.rows[0]?.role_name ?? null;
 
+    if (req.authUser?.role === "RECEPTIONIST") {
+      const permission = await client.query(
+        `SELECT 1 FROM room_permissions
+         WHERE room_id = $1 AND role_name = 'RECEPTIONIST'
+           AND (can_book OR (can_allot AND $2::text <> 'RECEPTIONIST'))`,
+        [roomId, approvalAuthorityRole]
+      );
+      if (permission.rowCount === 0) {
+        await client.query("ROLLBACK");
+        return res.status(403).json({
+          success: false,
+          message: "Receptionists cannot request or book this room.",
+        });
+      }
+    }
+
     if (
       normalizedRoomCategory === "DORMITORY" &&
       !bedId
@@ -356,11 +372,12 @@ router.post("/", async (req: Request, res: Response) => {
       });
     }
 
-    if (!isRoomGenderAllowed(room.gender_restriction, guest.gender)) {
+    const genderRestriction = effectiveRoomGenderRestriction(room.category_name, room.gender_restriction);
+    if (!isRoomGenderAllowed(genderRestriction, guest.gender)) {
       await client.query("ROLLBACK");
       return res.status(409).json({
         success: false,
-        message: `${room.room_number} is restricted to ${String(room.gender_restriction).toLowerCase()} guests.`,
+        message: `${room.room_number} is restricted to ${genderRestriction.toLowerCase()} guests.`,
       });
     }
 
@@ -639,6 +656,8 @@ router.post("/", async (req: Request, res: Response) => {
         WHERE ba.acceptance_status = 'ACCEPTED'
           AND ba.booking_id <> $1
           AND ba.room_id = $2
+          AND existing_booking.approval_status <> 'REJECTED'
+          AND existing_booking.booking_status NOT IN ('CHECKED_OUT', 'CANCELLED', 'REJECTED')
           AND existing_booking.check_in_date <
             GREATEST($4::DATE, $3::DATE + 1)
           AND GREATEST(

@@ -153,7 +153,7 @@
   .application-gender { width: 17mm; }
   .application-mobile { width: 26mm; }
   .application-category { width: 29mm; }
-  .application-bed { width: 11mm; }
+  .application-bed { width: 24mm; }
 
   .application-summary dl {
     grid-template-columns: 1fr 1fr 1fr;

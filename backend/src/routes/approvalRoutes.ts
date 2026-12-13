@@ -1519,7 +1519,7 @@ router.post(
                                 ELSE ' | '
                             END,
                             'Booking rejected: ',
-                            $2
+                            $2::text
                         )
 
                 WHERE

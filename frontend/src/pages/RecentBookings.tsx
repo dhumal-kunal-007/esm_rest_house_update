@@ -16,6 +16,7 @@ interface RecentBooking {
   room_number: string;
   resume_step?: string | null;
   can_delete?: boolean;
+  requires_authority_approval?: boolean;
 }
 
 interface RecentBookingsProps {
@@ -48,6 +49,7 @@ function RecentBookings({
   const [bookings, setBookings] = useState<RecentBooking[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,18 +86,21 @@ function RecentBookings({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refresh]);
 
   return (
     <main className="recent-bookings-screen">
       <header className="recent-bookings-header">
         <div>
-          <span>Receptionist · Last 24 Hours</span>
+          <span>Receptionist</span>
           <h1>Recent Bookings</h1>
-          <p>Continue incomplete bookings or cancel eligible bookings.</p>
+          <p>Review bookings from the last 24 hours and authority requests awaiting approval or completion.</p>
         </div>
         <div>
           <strong>{user.name}</strong>
+          <button type="button" className="secondary-action" disabled={loading} onClick={() => setRefresh((current) => current + 1)}>
+            Refresh
+          </button>
           <button type="button" className="secondary-action" onClick={onBack}>
             Back to Dashboard
           </button>
@@ -165,7 +170,10 @@ function RecentBookings({
                   }
                   onClick={() => onContinue(booking.id)}
                 >
-                  Continue
+                  {booking.resume_step === "PAYMENT" ? "Continue to Payment"
+                    : booking.resume_step === "INVOICE" ? "Continue to Invoice"
+                    : booking.resume_step === "ROOM_LOCKED" ? "Continue to Room Lock"
+                    : "Continue"}
                 </button>
                 <button
                   type="button"
@@ -178,7 +186,9 @@ function RecentBookings({
               </div>
               {!booking.resume_step && (
                 <p className="recent-booking-note">
-                  This booking has no saved workflow step to continue.
+                  {booking.requires_authority_approval && booking.approval_status === "PENDING"
+                    ? "Waiting for authority approval. Refresh this list after approval."
+                    : "This booking has no saved workflow step to continue."}
                 </p>
               )}
             </article>

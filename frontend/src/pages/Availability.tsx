@@ -869,6 +869,15 @@ function Availability({
     const isDirectAvailabilityView =
       !booking && !authoritySelection;
 
+    if (currentRoomStatus === "PENDING_APPROVAL") {
+      return {
+        label: tr("Pending Approval", "मंजुरी प्रलंबित"),
+        status: "reserved" as BedStatus,
+        available: 0,
+        total,
+      };
+    }
+
     if (
       isWholeRoom(room) &&
       !(booking?.checkIn && booking.checkOut) &&

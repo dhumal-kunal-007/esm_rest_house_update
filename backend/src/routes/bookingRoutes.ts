@@ -12,6 +12,7 @@ import {
     type GuestType,
 } from "../services/bookingPricing.js";
 import { resolveResumableBookingStep } from "../services/bookingWorkflowProgress.js";
+import { effectiveRoomGenderRestriction, isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
 import {
     decryptBookingDocument,
     encryptBookingDocument,
@@ -2564,6 +2565,7 @@ router.get("/:bookingId/resume", async (req, res) => {
                         ba.room_id,
                         r.room_number,
                         rc.category_name,
+                        ba.approval_authority_role,
                         ba.bed_id,
                         ba.guest_type,
                         bd.bed_number
@@ -2652,6 +2654,16 @@ router.get("/:bookingId/resume", async (req, res) => {
             )
             : { rows: [] };
         const invoice = invoiceResult.rows[0] ?? null;
+
+        if (isAwaitingApproval && acceptanceResult.rows.length === Number(booking.number_of_guests) &&
+            pricingResult.rows.length > 0 && acceptanceResult.rows.some(
+                (row) => row.approval_authority_role && row.approval_authority_role !== "RECEPTIONIST"
+            )) {
+            return res.status(409).json({
+                success: false,
+                message: "Authority approval is required before continuing to payment.",
+            });
+        }
 
         const progressData =
             booking.progress_data &&
@@ -3031,17 +3043,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
             [booking.id]
         );
 
-        if (acceptanceResult.rowCount !== 1) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({
-                success: false,
-                message:
-                    "Pricing requires accepted accommodations of one supported category.",
-            });
-        }
-
-        const accepted = acceptanceResult.rows[0];
-        const acceptedGuestCount = Number(accepted.guest_count);
+        const acceptedGuestCount = acceptanceResult.rows.reduce((sum, row) => sum + Number(row.guest_count), 0);
         if (acceptedGuestCount !== Number(booking.number_of_guests)) {
             await client.query("ROLLBACK");
             return res.status(400).json({
@@ -3086,10 +3088,10 @@ router.post("/:bookingId/pricing", async (req, res) => {
             });
         }
 
-        const normalizedCategory = String(accepted.category_name)
-            .trim()
-            .toUpperCase()
-            .replace(/[\s-]+/g, "_");
+        const normalizeCategory = (value: string) => value.trim().toUpperCase().replace(/[\s-]+/g, "_");
+        const acceptedCategories = acceptanceResult.rows.map((row) => normalizeCategory(row.category_name));
+        const requestedNormalized = normalizeCategory(requestedCategory);
+        const bedGuestCount = acceptanceResult.rows.reduce((sum, row) => sum + Number(row.bed_guest_count), 0);
 
         const supportedCategories: AccommodationCategory[] = [
             "AC",
@@ -3101,7 +3103,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
 
         const accommodationCategory =
             supportedCategories.find(
-                (category) => category === normalizedCategory
+                (category) => category === requestedNormalized
             );
 
         if (!accommodationCategory) {
@@ -3109,16 +3111,16 @@ router.post("/:bookingId/pricing", async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message:
-                    `Pricing is not configured for accommodation category "${accepted.category_name}".`,
+                    `Pricing is not configured for accommodation category "${requestedCategory}".`,
             });
         }
 
         if (
-            normalizedCategory !==
-            String(requestedCategory)
-                .trim()
-                .toUpperCase()
-                .replace(/[\s-]+/g, "_")
+            !acceptedCategories.includes(accommodationCategory) ||
+            (acceptedCategories.length > 1 && (
+                bedGuestCount !== acceptedGuestCount ||
+                acceptedCategories.some((category) => category !== "DORMITORY" && category !== "HALL")
+            ))
         ) {
             await client.query("ROLLBACK");
             return res.status(400).json({
@@ -3129,7 +3131,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
         }
 
         const pricedByBed = accommodationCategory === "DORMITORY" ||
-            (accommodationCategory === "HALL" && Number(accepted.bed_guest_count) > 0);
+            (accommodationCategory === "HALL" && bedGuestCount > 0);
         const bedGuestTypes: Record<string, GuestType> = {};
         if (pricedByBed) {
             const acceptedBeds = await client.query(
@@ -3220,7 +3222,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
 
         const rateField = roomRateColumnForGuestType(guestType);
         let unitRates: number[];
-        let accommodationUnits = Number(accepted.room_count);
+        let accommodationUnits = acceptanceResult.rows.reduce((sum, row) => sum + Number(row.room_count), 0);
         let dmBedRateDetails: Array<{
             roomName: string;
             bedNumber: number;
@@ -3239,6 +3241,10 @@ router.post("/:bookingId/pricing", async (req, res) => {
                     bd.bed_number,
                     g.guest_name,
                     g.relationship,
+                    g.gender,
+                    rc.category_name,
+                    r.gender_restriction,
+                    r.allowed_gender,
                     ba.guest_type,
                     card.esm_room_rate,
                     card.serving_room_rate,
@@ -3251,6 +3257,8 @@ router.post("/:bookingId/pricing", async (req, res) => {
                     ON g.id = ba.guest_id
                 INNER JOIN rooms r
                     ON r.id = ba.room_id
+                INNER JOIN room_categories rc
+                    ON rc.id = r.category_id
                 INNER JOIN beds bd
                     ON bd.id = ba.bed_id
                 LEFT JOIN room_rate_cards card
@@ -3277,11 +3285,19 @@ router.post("/:bookingId/pricing", async (req, res) => {
                     bed_number: number;
                     guest_name: string;
                     relationship: string | null;
+                    gender: string | null;
+                    category_name: string;
+                    gender_restriction: string | null;
+                    allowed_gender: string | null;
                     guest_type: string | null;
                     esm_room_rate: string | number | null;
                     serving_room_rate: string | number | null;
                     civilian_room_rate: string | number | null;
                 }) => {
+                    if (!isRoomGenderAllowed(effectiveRoomGenderRestriction(row.category_name, row.gender_restriction), row.gender) ||
+                        !isRoomGenderAllowed(row.allowed_gender, row.gender)) {
+                        throw new BookingPricingInputError(`The selected guest cannot occupy a bed in ${row.room_number}.`);
+                    }
                     const relationship = String(row.relationship || "OTHER").toUpperCase();
                     const occupantGuestType = resolveDormitoryGuestType(
                         isGuestType(row.guest_type) ? row.guest_type : null,

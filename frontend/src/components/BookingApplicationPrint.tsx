@@ -24,7 +24,7 @@ interface ApplicationProps {
   childrenBelowTwelve: string;
   guestType: Category;
   occupants: (PrintedGuest & { rowKey: number })[];
-  bedSelections?: { category: Category; number?: number }[];
+  bedSelections?: { category: Category; room?: string; number?: number }[];
   paymentMethod: DirectBookingDetails["paymentMethod"];
   rate: number;
   total: number;
@@ -99,7 +99,7 @@ export default function BookingApplicationPrint({
               <th className="application-age">Age</th>
               <th className="application-gender">Gender</th>
               <th className="application-mobile">Mobile</th>
-              {bedSelections && <><th className="application-category">Category</th><th className="application-bed">Bed</th></>}
+              {bedSelections && <><th className="application-category">Category</th><th className="application-bed">Room / Bed</th></>}
             </tr>
           </thead>
           <tbody>
@@ -114,7 +114,9 @@ export default function BookingApplicationPrint({
                   <td>{guest.age === "" || guest.age == null ? "—" : guest.age}</td>
                   <td>{readable(gender)}</td>
                   <td>{guest.mobile || "—"}</td>
-                  {bedSelections && <><td>{bed ? categories[bed.category] : "—"}</td><td>{bed?.number ?? "—"}</td></>}
+                  {bedSelections && <><td>{bed ? categories[bed.category] : "—"}</td><td>{[
+                    bed?.room, bed?.number != null ? `Bed ${bed.number}` : undefined,
+                  ].filter(Boolean).join(" · ") || "—"}</td></>}
                 </tr>
               );
             })}

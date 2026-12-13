@@ -7,9 +7,11 @@ import type { BookingDraft, DirectBookingDetails } from "../src/pages/Booking";
 
 const rooms = [
   { id: "ac", room_number: "AC 1", category_name: "AC", room_status: "AVAILABLE", total_beds: 3, available_beds: 3 },
-  { id: "dm", room_number: "DM 1", category_name: "DORMITORY", room_status: "AVAILABLE", total_beds: 12, available_beds: 7 },
-  { id: "dmfull", room_number: "DM 2", category_name: "DORMITORY", room_status: "AVAILABLE", total_beds: 12, available_beds: 12 },
+  { id: "vip", room_number: "AC 22", category_name: "VIP", room_status: "AVAILABLE", total_beds: 3, available_beds: 3, can_book: false, is_other_authority_room: true },
+  { id: "dm", room_number: "DM 1", category_name: "DORMITORY", gender_restriction: "MALE", room_status: "AVAILABLE", total_beds: 12, available_beds: 7 },
+  { id: "dmfull", room_number: "DM 2", category_name: "DORMITORY", gender_restriction: "MALE", room_status: "AVAILABLE", total_beds: 12, available_beds: 12 },
   { id: "hall", room_number: "HALL", category_name: "HALL", room_status: "AVAILABLE", total_beds: 30, available_beds: 30 },
+  { id: "female", room_number: "DM 4", category_name: "DORMITORY", gender_restriction: "FEMALE", room_status: "AVAILABLE", total_beds: 12, available_beds: 12 },
 ];
 window.fetch = async (input) => {
   const url = String(input);
@@ -17,7 +19,7 @@ window.fetch = async (input) => {
   if (url.includes("/rooms/capacities")) result = { capacities: rooms.map((room) => ({ room_id: room.id, room_capacity: room.total_beds, bed_capacity: room.total_beds, esm_room_rate: 100, serving_room_rate: 150, civilian_room_rate: 220 })) };
   else if (url.includes("/api/rooms?")) result = { rooms };
   else if (url.includes("/rooms/") && url.includes("/beds?")) {
-    const room = url.includes("/dm/") ? rooms[1] : url.includes("/dmfull/") ? rooms[2] : rooms[3];
+    const room = rooms.find((item) => url.includes(`/${item.id}/`))!;
     result = { beds: Array.from({ length: room.total_beds }, (_, i) => ({ id: `${room.id}-${i}`, bed_number: i + 1, bed_status: i < room.available_beds ? "AVAILABLE" : "OCCUPIED" })) };
   } else if (url.includes("/address/pincode/")) result = { records: [] };
   else if (url.includes("/suggestions")) result = { serviceNumbers: [] };
@@ -99,6 +101,16 @@ async function run() {
   book.click(); await pause(100);
   checks.bookingPayload = submitted?.booking.guests.length === 2 && submitted.booking.guests[1].name === "Gamma" && submitted.booking.guests[1].document?.name === "gamma.pdf" && submitted.booking.guests[1].relationshipProofType === "AADHAAR CARD" && submitted.booking.guests[1].relationshipProofNumber === "123456789013";
 
+  await selectRoom(1, "AC 22");
+  const requestApproval = [...document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button")]
+    .find((button) => button.textContent === "Request Approval");
+  checks.authorityRoomSelectable = Boolean(requestApproval && !requestApproval.disabled);
+  checks.authorityPaymentHidden = !document.querySelector(".receptionist-payment-panel select");
+  requestApproval?.click();
+  await pause(80);
+  checks.authorityRequestWithoutPayment = submitted?.details.roomId === "vip" &&
+    submitted.details.requiresAuthorityApproval === true && submitted.details.paymentReceived === false;
+
   await selectRoom(4, "DM 1");
   const applicantCategory = document.querySelector<HTMLSelectElement>(".applicant-grid > label:has(select option[value='ESM']) select")!;
   const dailyRent = () => document.querySelector(".receptionist-payment-summary strong")?.textContent;
@@ -115,8 +127,31 @@ async function run() {
   book.click();
   await pause(80);
   checks.submittedBedCategories = submitted?.details.guestTypesByIndex?.join(",") === "SERVING,CIVILIAN";
+  const assignedRooms = (guest: number) => [...(field(`Occupant ${guest} room`) as HTMLSelectElement).options]
+    .map((option) => option.value).filter(Boolean);
+  checks.maleRoomChoices = assignedRooms(1).join(",") === "dm,dmfull,hall";
+  const bedTwo = field("Occupant 2 bed") as HTMLSelectElement;
+  checks.duplicateBedDisabled = [...bedTwo.options].some((option) => option.value === "dm-0" && option.disabled);
+  value(field("Occupant 2 gender"), "FEMALE");
+  await pause(50);
+  checks.genderChangeResetsBed = !field("Occupant 2 bed").value && assignedRooms(2).join(",") === "female";
+  value(field("Occupant 2 room"), "female");
+  await pause(100);
+  value(field("Occupant 2 bed"), "female-0");
+  await pause(50);
+  book.click();
+  await pause(80);
+  checks.mixedBooking = submitted?.details.roomIdsByIndex?.join(",") === "dm,female" &&
+    submitted?.details.bedIds["1"] === "female-0";
+  const printedBeds = [...document.querySelectorAll(".receptionist-application-print tbody tr td:last-child")];
+  checks.printShowsEachGuestsRoomAndBed = printedBeds[0]?.textContent === "DM 1 · Bed 1" &&
+    printedBeds[1]?.textContent === "DM 4 · Bed 1";
+  value(field("Occupant 2 gender"), "MALE");
+  await pause(50);
   await appendUntil(8);
   checks.newGuestInheritsApplicantCategory = field("Occupant 8 occupancy category").value === "SERVING";
+  value(field("Occupant 3 gender"), "MALE");
+  await pause(25);
   checks.beyondDormRemainingCapacity = guestCount() === 8 && !add().disabled && noCapacityWarning();
   const bedSelect = field("Occupant 1 bed") as HTMLSelectElement;
   checks.occupiedBedsDisabled = Array.from(bedSelect.options).some((option) => option.value === "dm-7" && option.disabled);
@@ -132,6 +167,12 @@ async function run() {
   const fullDormCount = guestCount();
   checks.beyondFullDormCapacity = fullDormCount === 13 && !add().disabled && noCapacityWarning();
   await selectRoom(4, "HALL");
+  for (let index = 1; index <= guestCount(); index++) {
+    value(field(`Occupant ${index} gender`), "MALE");
+    await pause(10);
+    value(field(`Occupant ${index} room`), "hall");
+    await pause(10);
+  }
   value(field("Occupant 1 occupancy category"), "ESM");
   value(field("Occupant 2 occupancy category"), "CIVILIAN");
   await pause(50);

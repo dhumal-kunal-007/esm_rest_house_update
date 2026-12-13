@@ -105,6 +105,8 @@ export interface DirectBookingDetails {
   bedIds: Record<string, string>;
   guestType: "ESM" | "SERVING" | "CIVILIAN";
   guestTypesByIndex?: Array<DirectBookingDetails["guestType"]>;
+  roomIdsByIndex?: string[];
+  requiresAuthorityApproval?: boolean;
   paymentMethod: "CASH" | "UPI" | "CHEQUE";
   paymentReceived: boolean;
   transactionNumber: string;
