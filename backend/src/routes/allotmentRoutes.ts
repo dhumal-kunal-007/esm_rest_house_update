@@ -5,7 +5,7 @@ import {
 } from "express";
 
 import { pool } from "../config/db.js";
-import { isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
+import { effectiveRoomGenderRestriction, isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
 import { datesOverlap } from "../services/dateOverlap.js";
 import { checkBedDateConflict } from "../services/bedDateConflict.js";
 
@@ -465,7 +465,8 @@ async function verifyRoomPermission(
   client: any,
   roomId: string,
   roleName: string,
-  isEmergency: boolean
+  isEmergency: boolean,
+  booking: { id: string; approval_status: string }
 ): Promise<void> {
 
   const permissionResult =
@@ -529,6 +530,37 @@ async function verifyRoomPermission(
 
     }
 
+  }
+
+  const approvalRequirement = await client.query(
+    `SELECT
+       EXISTS (
+         SELECT 1 FROM room_permissions receptionist
+         WHERE receptionist.room_id = $1 AND receptionist.role_name = 'RECEPTIONIST'
+           AND NOT receptionist.can_book AND receptionist.can_allot
+           AND EXISTS (
+             SELECT 1 FROM room_permissions authority
+             WHERE authority.room_id = $1 AND authority.role_name <> 'RECEPTIONIST' AND authority.can_approve
+           )
+       ) OR EXISTS (
+         SELECT 1 FROM booking_acceptances
+         WHERE booking_id = $2 AND room_id = $1 AND acceptance_status = 'ACCEPTED'
+           AND approval_authority_role <> 'RECEPTIONIST'
+       ) AS required,
+       EXISTS (
+         SELECT 1 FROM booking_acceptances
+         WHERE booking_id = $2 AND room_id = $1 AND acceptance_status = 'ACCEPTED'
+       ) AS accepted,
+       EXISTS (
+         SELECT 1 FROM payments p
+         INNER JOIN booking_invoices i ON i.payment_id = p.id AND i.booking_id = p.booking_id
+         WHERE p.booking_id = $2 AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
+       ) AS invoiced`,
+    [roomId, booking.id]
+  );
+  const { required, accepted, invoiced } = approvalRequirement.rows[0];
+  if (required && (booking.approval_status !== "APPROVED" || !accepted || !invoiced)) {
+    throw new Error("Authority approval, payment and invoice are required before allotting this room.");
   }
 
 }
@@ -980,9 +1012,10 @@ router.post(
           );
         }
 
-        if (!isRoomGenderAllowed(room.gender_restriction, guestGender)) {
+        const genderRestriction = effectiveRoomGenderRestriction(room.category_name, room.gender_restriction);
+        if (!isRoomGenderAllowed(genderRestriction, guestGender)) {
           throw new Error(
-            `Room ${room.room_number} is restricted to ${String(room.gender_restriction).toLowerCase()} guests.`
+            `Room ${room.room_number} is restricted to ${genderRestriction.toLowerCase()} guests.`
           );
         }
 
@@ -1090,9 +1123,8 @@ router.post(
             client,
             roomId,
             roleName,
-            Boolean(
-              is_emergency_allotment
-            )
+            Boolean(is_emergency_allotment),
+            booking
           );
 
 
@@ -1247,9 +1279,8 @@ router.post(
           client,
           roomId,
           roleName,
-          Boolean(
-            is_emergency_allotment
-          )
+          Boolean(is_emergency_allotment),
+          booking
         );
 
 
@@ -1870,7 +1901,8 @@ router.post(
         await client.query(
           `
           SELECT
-            g.id
+            g.id,
+            g.gender
 
           FROM booking_guests bg
 
@@ -1912,6 +1944,8 @@ router.post(
             r.room_status,
             r.is_active,
             r.total_beds,
+            r.allowed_gender,
+            r.gender_restriction,
             rc.category_name
 
           FROM rooms r
@@ -1956,6 +1990,11 @@ router.post(
       }
 
 
+      if (!isRoomGenderAllowed(room.allowed_gender, guestResult.rows[0].gender) ||
+        !isRoomGenderAllowed(effectiveRoomGenderRestriction(room.category_name, room.gender_restriction), guestResult.rows[0].gender)) {
+        throw new Error(`The selected guest cannot occupy ${room.room_number}.`);
+      }
+
       const wholeRoom =
         isWholeRoomCategory(
           room.category_name
@@ -1970,9 +2009,8 @@ router.post(
         client,
         room_id,
         user.role_name,
-        Boolean(
-          is_emergency_allotment
-        )
+        Boolean(is_emergency_allotment),
+        booking
       );
 
 
@@ -2956,6 +2994,7 @@ router.post(
             ba.acceptance_status,
 
             g.guest_name,
+            g.gender AS guest_gender,
 
             r.room_number,
             r.room_status,
@@ -3092,6 +3131,8 @@ router.post(
               r.room_status,
               r.is_active,
               r.total_beds,
+              r.allowed_gender,
+              r.gender_restriction,
               rc.category_name
 
             FROM rooms r
@@ -3121,6 +3162,11 @@ router.post(
           throw new Error(
             `Room ${room.room_number} is inactive.`
           );
+        }
+
+        if (!isRoomGenderAllowed(room.allowed_gender, acceptance.guest_gender) ||
+          !isRoomGenderAllowed(effectiveRoomGenderRestriction(room.category_name, room.gender_restriction), acceptance.guest_gender)) {
+          throw new Error(`The selected guest cannot occupy ${room.room_number}.`);
         }
 
         const wholeRoom =

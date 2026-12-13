@@ -1258,17 +1258,20 @@ function AppContent() {
         const bedGuestTypes = details.roomType === "BED"
           ? guestIds.map((_: string, index: number) => details.guestTypesByIndex?.[index] ?? details.guestType)
           : [];
+        let requiresAuthorityApproval = details.requiresAuthorityApproval ?? false;
         for (let index = 0; index < guestIds.length; index += 1) {
-          await requestJson("http://localhost:5000/api/acceptances", "POST", {
+          const saved = await requestJson("http://localhost:5000/api/acceptances", "POST", {
             booking_id: bookingId,
             guest_id: guestIds[index],
-            room_id: details.roomId,
+            room_id: details.roomIdsByIndex?.[index] ?? details.roomId,
             ...(details.roomType === "BED"
               ? { bed_id: details.bedIds[String(index)] }
               : {}),
             guest_type: bedGuestTypes[index] ?? details.guestType,
             remarks: "Receptionist direct booking accommodation.",
           });
+          const authorityRole = saved.acceptance?.approval_authority_role;
+          requiresAuthorityApproval ||= Boolean(authorityRole && authorityRole !== "RECEPTIONIST");
         }
 
         const normalizedCategory = details.roomCategory
@@ -1295,6 +1298,15 @@ function AppContent() {
         const amount = Number(pricingData.pricing?.totalAmount);
         if (!Number.isFinite(amount) || amount <= 0) {
           throw new Error("The server did not return a valid booking amount.");
+        }
+
+        if (requiresAuthorityApproval) {
+          setModal({
+            type: "info",
+            title: "Approval Required",
+            message: `Booking ${createdBookingReference ?? bookingId} was sent for approval. The room is held for these dates. After approval, open Recent Bookings and select Continue to Payment.${localDocumentSaveError ? ` Local document copy: ${localDocumentSaveError}` : ""}`,
+          });
+          return true;
         }
 
         await requestJson(
@@ -1343,7 +1355,7 @@ function AppContent() {
           remarks: "Receptionist direct booking allotment.",
           selections: guestIds.map((guestId: string, index: number) => ({
             guest_id: guestId,
-            room_id: details.roomId,
+            room_id: details.roomIdsByIndex?.[index] ?? details.roomId,
             ...(details.roomType === "BED"
               ? { bed_id: details.bedIds[String(index)] }
               : {}),

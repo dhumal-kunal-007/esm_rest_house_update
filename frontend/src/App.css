@@ -408,6 +408,22 @@
   box-shadow: 0 12px 28px rgba(34, 48, 35, 0.18);
 }
 
+.receptionist-hall-bed-options {
+  left: auto;
+  right: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 6px;
+  width: min(440px, calc(100vw - 24px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.receptionist-bed-option-column {
+  min-width: 0;
+}
+
 .receptionist-room-options button {
   width: 100%;
   display: grid;
@@ -912,7 +928,7 @@
 }
 
 .receptionist-occupant-row.has-bed {
-  min-width: 760px;
+  min-width: 850px;
   grid-template-columns:
     minmax(76px, 0.85fr)
     minmax(90px, 1.8fr)
@@ -922,6 +938,7 @@
     minmax(65px, 1.2fr)
     minmax(95px, 1.35fr)
     minmax(125px, 1.2fr)
+    minmax(82px, 0.9fr)
     minmax(65px, 0.9fr)
     24px;
 }

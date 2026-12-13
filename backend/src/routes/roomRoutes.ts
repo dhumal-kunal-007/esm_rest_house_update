@@ -1888,9 +1888,10 @@ router.get("/", async (req, res) => {
       const overlappingRoomBookingResult =
         await pool.query(
           `
-          SELECT COUNT(*)::INTEGER AS count
+          SELECT COUNT(*)::INTEGER AS count,
+                 COUNT(*) FILTER (WHERE pending_authority)::INTEGER AS pending_count
           FROM (
-            SELECT a.id
+            SELECT a.id, FALSE AS pending_authority
             FROM allotments a
             INNER JOIN bookings b
               ON b.id = a.booking_id
@@ -1910,7 +1911,8 @@ router.get("/", async (req, res) => {
 
             UNION ALL
 
-            SELECT ba.id
+            SELECT ba.id,
+                   (b.approval_status = 'PENDING' AND ba.approval_authority_role <> 'RECEPTIONIST')
             FROM booking_acceptances ba
             INNER JOIN bookings b
               ON b.id = ba.booking_id
@@ -1950,6 +1952,8 @@ router.get("/", async (req, res) => {
       const overlappingRoomBookingCount = Number(
         overlappingRoomBookingResult.rows[0]?.count || 0
       );
+      const hasPendingAuthorityHold =
+        Number(overlappingRoomBookingResult.rows[0]?.pending_count ?? 0) > 0;
 
       /*
       -----------------------------------------------------
@@ -2013,7 +2017,7 @@ router.get("/", async (req, res) => {
         requestedDates.checkIn &&
         overlappingRoomBookingCount > 0
       ) {
-        calculatedRoomStatus = "BOOKED";
+        calculatedRoomStatus = hasPendingAuthorityHold ? "PENDING_APPROVAL" : "BOOKED";
       } else if (checkedInCount > 0) {
         calculatedRoomStatus =
           "OCCUPIED";

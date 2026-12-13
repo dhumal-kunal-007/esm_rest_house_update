@@ -360,9 +360,10 @@ router.get("/summary", async (req, res) => {
         b.booking_status,
         b.approval_status,
         b.booking_type,
-        b.check_in_date,
-        b.expected_check_out_date,
+        b.check_in_date::text,
+        b.expected_check_out_date::text,
         b.created_at,
+        COALESCE(accepted.requires_authority, FALSE) AS requires_authority_approval,
         (
           (b.created_by = $1 OR $2 = 'ADMIN')
           AND b.booking_status = 'PENDING_APPROVAL'
@@ -375,6 +376,11 @@ router.get("/summary", async (req, res) => {
           )
         ) AS can_delete,
         CASE
+          WHEN COALESCE(accepted.requires_authority, FALSE)
+            AND b.approval_status = 'PENDING'
+            AND accepted.accepted_guest_count = b.number_of_guests
+            AND pricing.booking_id IS NOT NULL
+            THEN NULL
           WHEN
             (
               b.created_by = $1
@@ -439,6 +445,7 @@ router.get("/summary", async (req, res) => {
 
         COALESCE(
           allotted_room.room_number,
+          accepted.room_numbers,
           'Not allotted'
         ) AS room_number
 
@@ -446,8 +453,11 @@ router.get("/summary", async (req, res) => {
       LEFT JOIN booking_workflow_progress wp
         ON wp.booking_id = b.id
       LEFT JOIN LATERAL (
-        SELECT COUNT(DISTINCT ba.guest_id)::INTEGER AS accepted_guest_count
+        SELECT COUNT(DISTINCT ba.guest_id)::INTEGER AS accepted_guest_count,
+               BOOL_OR(ba.approval_authority_role <> 'RECEPTIONIST') AS requires_authority,
+               STRING_AGG(DISTINCT r.room_number, ', ' ORDER BY r.room_number) AS room_numbers
         FROM booking_acceptances ba
+        INNER JOIN rooms r ON r.id = ba.room_id
         WHERE
           ba.booking_id = b.id
           AND ba.acceptance_status = 'ACCEPTED'
@@ -508,8 +518,17 @@ router.get("/summary", async (req, res) => {
         ON TRUE
 
       WHERE
-        b.created_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
-        AND b.created_at <= CURRENT_TIMESTAMP
+        b.created_at <= CURRENT_TIMESTAMP
+        AND (
+          b.created_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
+          OR (
+            $2 = 'RECEPTIONIST'
+            AND b.booking_status = 'PENDING_APPROVAL'
+            AND COALESCE(accepted.requires_authority, FALSE)
+            AND accepted.accepted_guest_count = b.number_of_guests
+            AND pricing.booking_id IS NOT NULL
+          )
+        )
 
       ORDER BY
         b.created_at DESC

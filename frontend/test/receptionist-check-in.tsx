@@ -46,6 +46,12 @@ const occupiedBeds = [
   ...Array.from({ length: 14 }, (_, index) => ({ id: `bed${index + 4}`, bed_number: index + 4, bed_status: "AVAILABLE" })),
   { id: "bed18", bed_number: 18, bed_status: "BOOKED", guest_name: "Late Row Guest" },
 ];
+const hallBeds = Array.from({ length: 30 }, (_, index) => ({
+  id: `hall-bed${index + 1}`, bed_number: index + 1,
+  bed_status: index === 3 ? "RESERVED" : index === 18 ? "OCCUPIED" : "AVAILABLE",
+  guest_name: index === 3 ? "Hall Left Guest" : index === 18 ? "Hall Right Guest" : undefined,
+  actual_check_in_at: index === 18 ? "2026-01-01T18:10:46" : undefined,
+}));
 const checkedInGuests = guests.map((item) => ({
   ...item,
   actual_check_in_at: "2026-01-01T18:10:46",
@@ -104,10 +110,11 @@ window.fetch = async (input, init) => {
   }
   if (url.includes("/api/rooms/") && url.includes("/beds")) {
     bedFetches++;
-    return Response.json({ beds: occupiedBeds });
+    return Response.json({ beds: url.includes("/hall/") ? hallBeds : occupiedBeds });
   }
   if (url.includes("/api/rooms?")) return Response.json({ rooms: [
     occupiedRoom,
+    { id: "hall", room_number: "HALL", category_name: "HALL", room_status: "RESERVED", total_beds: 30, available_beds: 28 },
     { id: "ac", room_number: "AC 1", category_name: "AC", room_status: "BOOKED",
       assignments: [{ booking_reference: "ROOM-001", guest_name: "Booked Room Guest" }] },
   ] });
@@ -215,6 +222,35 @@ async function run() {
   if (!occupancyCard().includes("Late Row Guest")) throw new Error("Missing late row details");
   expectCardPlacement(lateRow, false);
   if (bedFetches !== 1) throw new Error("Expected one inventory request for the selected dormitory");
+  await click(".receptionist-room-picker:last-child button", "DM 1");
+  await click("button[role='option']", "HALL");
+  await click(".receptionist-bed-picker > button", "Select bed");
+  const hallMenu = document.querySelector<HTMLElement>('[aria-label="Hall beds"]')!;
+  const columns = [...hallMenu.querySelectorAll(".receptionist-bed-option-column")];
+  for (const [index, column] of columns.entries()) {
+    const bedNumbers = [...column.querySelectorAll("strong")].map((name) => Number(name.textContent?.replace("Bed ", "")));
+    if (bedNumbers.length !== 15 || bedNumbers.some((number, row) => number !== index * 15 + row + 1)) {
+      throw new Error("Hall beds did not split into columns 1–15 and 16–30");
+    }
+  }
+  if (columns.length !== 2 || columns[1].getBoundingClientRect().left <= columns[0].getBoundingClientRect().right ||
+    hallMenu.getBoundingClientRect().bottom > innerHeight) {
+    throw new Error("Hall columns are clipped or not side by side");
+  }
+  for (const [bedNumber, name] of [[4, "Hall Left Guest"], [19, "Hall Right Guest"]]) {
+    const hallBed = findButton('[aria-label="Hall beds"] [role="option"]', `Bed ${bedNumber}`);
+    hallBed.focus();
+    await pause();
+    if (!occupancyCard().includes(String(name))) throw new Error(`Incorrect card for Hall bed ${bedNumber}`);
+    expectCardPlacement(hallBed, true);
+  }
+  const lastHallBed = findButton('[aria-label="Hall beds"] [role="option"]', "Bed 30");
+  lastHallBed.focus();
+  await pause();
+  if (lastHallBed.getBoundingClientRect().bottom > hallMenu.getBoundingClientRect().bottom + 1) {
+    throw new Error("Hall bed 30 could not be reached");
+  }
+  if (bedFetches !== 2) throw new Error("Expected a Hall inventory request");
   await click(".receptionist-static-tabs button", "Check-in");
   await click(".receptionist-date-mode button", "SELECT DATE");
   const date = document.querySelector<HTMLInputElement>(".receptionist-date-field input")!;
@@ -251,7 +287,7 @@ async function run() {
   if (document.querySelector(".receptionist-room-options")?.textContent?.includes("AC 1")) {
     throw new Error("Checked-in room still appears in the eligible list");
   }
-  if (bedFetches !== 1) throw new Error("Check-in should use eligible allotments to list beds");
+  if (bedFetches !== 2) throw new Error("Check-in should use eligible allotments to list beds");
   await click(".receptionist-static-tabs button", "Check-out");
   await click(".receptionist-room-picker:first-child button", "Select room");
   await click("button[role='option']", "AC 1");
