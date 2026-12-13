@@ -9,6 +9,8 @@ import { pool } from "./config/db.js";
 import authRoutes from "./routes/authRoutes.js";
 import checkInRoutes from "./routes/checkInRoutes.js";
 import checkOutRoutes from "./routes/checkOutRoutes.js";
+import checkoutEmailRoutes from "./routes/checkoutEmailRoutes.js";
+import { startCheckoutMailer } from "./services/checkoutEmailQueue.js";
 import housekeepingRoutes from "./routes/housekeepingRoutes.js";
 import dashboardRoutes from "./routes/dashboardRoutes.js";
 import approvalRoutes from "./routes/approvalRoutes.js";
@@ -74,6 +76,7 @@ app.use("/api/bookings", bookingRoutes);
 app.use("/api/check-ins", checkInRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/check-outs", checkOutRoutes);
+app.use("/api/checkout-email", checkoutEmailRoutes);
 app.use("/api/housekeeping", housekeepingRoutes);
 app.use("/api/bills", billRoutes);
 app.use("/api/approvals", approvalRoutes);
@@ -103,4 +106,5 @@ app.listen(PORT, () => {
         `ESM Rest House Backend running on port ${PORT}`
     );
     startDailyReportScheduler();
+    startCheckoutMailer();
 });

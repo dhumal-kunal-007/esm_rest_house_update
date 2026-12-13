@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import "../src/index.css";
 import ReceptionistDashboard from "../src/pages/ReceptionistDashboard";
+import { LanguageProvider } from "../src/i18n/LanguageContext";
 import type { User } from "../src/App";
 
 const scheduled = {
@@ -51,23 +52,50 @@ const checkedInGuests = guests.map((item) => ({
   expected_check_out_time: "14:15",
   booking_total: "800.00",
   amount_paid: "750.00",
+  is_early_checkout: item.room_id === "ac",
+  has_prior_early_checkout: false,
+  is_final_checkout_group: item.room_id === "ac",
+  feedback_recorded: item.room_id === "ac",
   is_late_checkout: item.room_id === "dm",
   delayed_checkout_estimate: item.room_id === "dm" ? { amount: 120, billableHours: 2 } : null,
 }));
 checkedInGuests.push({
   ...checkedInGuests[2], room_id: "hall", room_number: "HALL", category_name: "HALL",
+  is_final_checkout_group: true, has_prior_early_checkout: true, is_late_checkout: false, feedback_recorded: true,
   allotment_id: "hall1", bed_id: "hall-bed1", booking_id: "hall-booking", booking_reference: "HALL-001",
 });
-const checkoutRequests: Array<{ route: string; body: Record<string, string> }> = [];
+const checkoutRequests: Array<{ route: string; body: Record<string, unknown> }> = [];
 let bedFetches = 0;
+const today = new Date().toLocaleDateString("sv-SE");
+const tomorrow = new Date();
+tomorrow.setDate(tomorrow.getDate() + 1);
+const futureDate = tomorrow.toLocaleDateString("sv-SE");
+const checkInGuests = [
+  ...guests.map((guest) => ({ ...guest, check_in_date: today, expected_check_out_date: futureDate })),
+  { ...guests[0], booking_id: "future", allotment_id: "future-ac", check_in_date: futureDate, check_in_available: false },
+];
 
 window.fetch = async (input, init) => {
   const url = String(input);
-  if (url.endsWith("/check-ins/eligible")) return Response.json({ guests });
+  if (url.endsWith("/check-ins/eligible")) return Response.json({ guests: checkInGuests });
   if (url.endsWith("/check-outs/eligible")) return Response.json(checkedInGuests);
+  if (url.endsWith("/payments/booking/room-booking")) return Response.json({
+    payments: [{ id: "room-payment", amount: 750, payment_method: "CASH", payment_status: "PAID" }],
+  });
+  if (url.endsWith("/payments/booking/hall-booking")) return Response.json({
+    payments: [{ id: "hall-payment", amount: 750, payment_method: "CASH", payment_status: "PAID" }],
+  });
+  if (url.endsWith("/refunds/calculate")) {
+    const body = JSON.parse(String(init?.body));
+    if (body.booking_id !== "hall-booking" || body.payment_id !== "hall-payment") throw new Error("Wrong refund");
+    return Response.json({ refund: { id: "hall-refund", original_amount: 750, deduction_amount: 0, refund_amount: 750, used_amount: 0 } });
+  }
+  if (url.endsWith("/refunds/hall-refund/memo")) return Response.json({ refund_memo: { id: "memo" } });
+  if (url.endsWith("/checkout-email/status/room-booking")) return Response.json({ status: "SENT" });
   if (url.includes("/api/check-outs") && init?.method === "POST") {
     checkoutRequests.push({ route: url.split("/api/")[1], body: JSON.parse(String(init.body)) });
-    return Response.json({}, { status: 201 });
+    const email_status = ["PENDING", null, "SKIPPED"][checkoutRequests.length - 1];
+    return Response.json({ booking_complete: email_status !== null, email_status }, { status: 201 });
   }
   if (url.endsWith("/check-ins/room") && init?.method === "POST") {
     const body = JSON.parse(String(init.body));
@@ -88,6 +116,7 @@ window.fetch = async (input, init) => {
 
 const noop = () => {};
 createRoot(document.getElementById("root")!).render(
+  <LanguageProvider>
   <ReceptionistDashboard
     user={{ id: "test", name: "Test", role: "RECEPTIONIST" } as User}
     onLogout={noop}
@@ -98,6 +127,7 @@ createRoot(document.getElementById("root")!).render(
     onRecentBookings={noop}
     onDirectContinue={() => true}
   />
+  </LanguageProvider>
 );
 
 const pause = () => new Promise((resolve) => setTimeout(resolve, 80));
@@ -113,6 +143,7 @@ const click = async (selector: string, label: string) => {
   await pause();
 };
 const details = () => document.querySelector(".receptionist-check-in")?.textContent ?? "";
+const status = () => document.querySelector(".receptionist-static-status")?.textContent ?? "";
 const occupancyCard = () => document.querySelector(".receptionist-occupancy-details")?.textContent ?? "";
 const expectCardPlacement = (anchor: HTMLButtonElement, alignWithRow: boolean) => {
   const card = document.querySelector(".receptionist-occupancy-details")!.getBoundingClientRect();
@@ -185,6 +216,19 @@ async function run() {
   expectCardPlacement(lateRow, false);
   if (bedFetches !== 1) throw new Error("Expected one inventory request for the selected dormitory");
   await click(".receptionist-static-tabs button", "Check-in");
+  await click(".receptionist-date-mode button", "SELECT DATE");
+  const date = document.querySelector<HTMLInputElement>(".receptionist-date-field input")!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(date, futureDate);
+  date.dispatchEvent(new Event("input", { bubbles: true }));
+  await pause();
+  await click(".receptionist-room-picker:first-child button", "Select room");
+  await click("button[role='option']", "AC 1");
+  const actions = document.querySelector(".receptionist-static-actions")!;
+  const checkIn = [...actions.querySelectorAll("button")].find((button) => button.textContent === "Check-in");
+  if (!checkIn?.disabled || !actions.textContent?.includes("scheduled arrival date")) {
+    throw new Error("Future check-in must remain disabled with an arrival date reminder");
+  }
+  await click(".receptionist-date-mode button", "TODAY");
   await click(".receptionist-room-picker:last-child button", "Select room");
   await click("button[role='option']", "DM 1");
   await click(".receptionist-bed-picker > button", "Select bed");
@@ -196,6 +240,9 @@ async function run() {
   await click(".receptionist-room-picker:first-child button", "Select room");
   await click("button[role='option']", "AC 1");
   expectDetails(["ROOM-001", "Room Applicant", "First Room Guest", "Second Room Guest"], ["BED-002"]);
+  if (checkIn.disabled || actions.textContent?.includes("Check-in opens")) {
+    throw new Error("The current arrival date must allow check-in without a time restriction");
+  }
   await click(".receptionist-static-actions button", "Check-in");
   if (!document.querySelector(".receptionist-static-status")?.textContent?.includes("completed successfully")) {
     throw new Error("Whole-room check-in did not complete");
@@ -209,10 +256,34 @@ async function run() {
   await click(".receptionist-room-picker:first-child button", "Select room");
   await click("button[role='option']", "AC 1");
   expectDetails(["ROOM-001", "First Room Guest", "Second Room Guest", "18:10:46", "14:15", "₹50.00"]);
+  const chooseRefund = async (value: string) => {
+    const select = document.querySelectorAll<HTMLSelectElement>(".receptionist-payment-panel select")[1];
+    if (!select) throw new Error("Missing final early checkout refund choice");
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await pause();
+  };
   await click(".receptionist-static-actions button", "Check-out");
-  if (checkoutRequests[0]?.route !== "check-outs/room" || checkoutRequests[0]?.body.room_id !== "ac") {
+  if (checkoutRequests.length || !status().includes("Choose No refund")) {
+    throw new Error("Early checkout proceeded without a refund decision");
+  }
+  await chooseRefund("YES");
+  await click(".receptionist-static-actions button", "Process refund");
+  for (let n = 0; n < 40 && !document.body.textContent?.includes("Refund Calculation"); n++) await pause();
+  if (!document.body.textContent?.includes("Refund Calculation") ||
+      !document.body.textContent.includes("ROOM-001") || checkoutRequests.length) {
+    throw new Error("Refund calculation did not open for the selected stay");
+  }
+  await click("button", "BACK TO DASHBOARD");
+  await chooseRefund("NO");
+  await click(".receptionist-static-actions button", "Check-out");
+  if (checkoutRequests[0]?.route !== "check-outs/room" || checkoutRequests[0]?.body.room_id !== "ac" ||
+      checkoutRequests[0].body.checkout_type !== "PRE_CHECKOUT" || checkoutRequests[0].body.skip_refund !== true) {
     throw new Error("AC checkout did not use the room endpoint");
   }
+  if (!status().includes("Email · Pending")) throw new Error("Missing queued checkout status");
+  for (let i = 0; i < 45 && !status().includes("Email · Sent"); i++) await pause();
+  if (!status().includes("Email · Sent")) throw new Error("Checkout status did not refresh");
   await click(".receptionist-room-picker:first-child button", "Select room");
   if (document.querySelector(".receptionist-room-options")?.textContent?.includes("AC 1")) {
     throw new Error("Room checkout did not remove all occupants in the room");
@@ -224,9 +295,10 @@ async function run() {
   expectDetails(["BED-001", "First Bed Guest", "₹120.00", "₹170.00"], ["Second Bed Guest"]);
   await click(".receptionist-static-actions button", "Check-out");
   if (checkoutRequests[1]?.route !== "check-outs" || checkoutRequests[1]?.body.allotment_id !== "dm1" ||
-    checkoutRequests[1]?.body.checkout_type !== "DELAYED_CHECKOUT") {
+      checkoutRequests[1]?.body.checkout_type !== "DELAYED_CHECKOUT" || checkoutRequests[1]?.body.skip_refund === true) {
     throw new Error("DM checkout did not use the selected bed and delayed checkout type");
   }
+  if (status().includes("Email")) throw new Error("Partial checkout showed an email status");
   await click(".receptionist-room-picker:last-child button", "Select room");
   await click("button[role='option']", "DM 1");
   await click(".receptionist-bed-picker > button", "Select bed");
@@ -237,10 +309,20 @@ async function run() {
   await click(".receptionist-bed-picker > button", "Select bed");
   await click("button[role='option']", "Bed 1");
   expectDetails(["HALL-001"]);
+  await chooseRefund("YES");
+  await click(".receptionist-static-actions button", "Process refund");
+  await click("button", "CALCULATE REFUND");
+  await click("button", "I confirm that the refund memo");
+  await click("button", "SAVE REFUND MEMO & CONTINUE");
+  if (!status().includes("Refund memo approved") || checkoutRequests.length !== 2) {
+    throw new Error("Memo approval should return to the selected bed before checkout");
+  }
   await click(".receptionist-static-actions button", "Check-out");
-  if (checkoutRequests[2]?.route !== "check-outs" || checkoutRequests[2]?.body.allotment_id !== "hall1") {
+  if (checkoutRequests[2]?.route !== "check-outs" || checkoutRequests[2]?.body.allotment_id !== "hall1" ||
+      checkoutRequests[2]?.body.skip_refund !== false) {
     throw new Error("Hall checkout did not use the selected bed");
   }
+  if (!status().includes("Email · Skipped")) throw new Error("Missing skipped checkout status");
 }
 
 void run().then(

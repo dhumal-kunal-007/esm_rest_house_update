@@ -2,10 +2,7 @@ import { Router, Request, Response } from "express";
 import type { PoolClient } from "pg";
 import { pool } from "../config/db.js";
 import { resolveActualCheckInTimestamp } from "../services/checkInAccounting.js";
-import {
-  BOOKING_CHECK_IN_TIME,
-  BOOKING_TIME_ZONE,
-} from "../services/bookingSchedule.js";
+import { BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 
 const router = Router();
 
@@ -13,7 +10,7 @@ const router = Router();
 async function lockBookingForCheckIn(client: PoolClient, bookingId: string, res: Response) {
   const { rows } = await client.query(
     `SELECT id, booking_reference, booking_status, approval_status, acceptance_status,
-            check_in_date, expected_check_out_date
+            check_in_date::text AS check_in_date, expected_check_out_date
      FROM bookings WHERE id = $1 FOR UPDATE`,
     [bookingId]
   );
@@ -117,9 +114,7 @@ router.get(
           b.check_in_date::text AS check_in_date,
           b.expected_check_out_date::text AS expected_check_out_date,
 
-          (
-            CURRENT_TIMESTAMP AT TIME ZONE $2::text
-          ) >= (b.check_in_date + $3::time) AS check_in_available,
+          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date >= b.check_in_date AS check_in_available,
 
           b.approval_status,
           b.acceptance_status,
@@ -184,7 +179,6 @@ router.get(
       `, [
         successfulPaymentStatus,
         BOOKING_TIME_ZONE,
-        BOOKING_CHECK_IN_TIME,
       ]);
 
       res.json({
@@ -277,15 +271,14 @@ router.post(
       const turnoverResult = await client.query(
         `
         SELECT
-          (CURRENT_TIMESTAMP AT TIME ZONE $2::text) >=
-            ($1::date + $3::time) AS check_in_available,
+          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date >= $1::date AS check_in_available,
           EXISTS (
             SELECT 1
             FROM check_ins ci
             INNER JOIN allotments pa ON pa.id = ci.allotment_id
             LEFT JOIN check_outs co ON co.allotment_id = pa.id
-            WHERE pa.room_id = $4
-              AND pa.booking_id <> $5
+            WHERE pa.room_id = $3
+              AND pa.booking_id <> $4
               AND pa.bed_id IS NULL
               AND pa.allotment_status = 'ALLOTTED'
               AND co.id IS NULL
@@ -293,16 +286,16 @@ router.post(
           EXISTS (
             SELECT 1
             FROM housekeeping_tasks ht
-            WHERE ht.room_id = $4
+            WHERE ht.room_id = $3
               AND ht.task_status <> 'CLEARED'
           ) AS housekeeping_incomplete
         `,
-        [booking.check_in_date, BOOKING_TIME_ZONE, BOOKING_CHECK_IN_TIME, room_id, booking_id]
+        [booking.check_in_date, BOOKING_TIME_ZONE, room_id, booking_id]
       );
       const turnover = turnoverResult.rows[0];
       if (!turnover.check_in_available) {
         await client.query("ROLLBACK");
-        res.status(409).json({ message: `Check-in is available from ${BOOKING_CHECK_IN_TIME} on the scheduled arrival date.` });
+        res.status(409).json({ message: "Check-in is available from the scheduled arrival date." });
         return;
       }
       if (turnover.previous_guest_present || turnover.housekeeping_incomplete) {
@@ -1192,9 +1185,7 @@ router.post(
       const turnoverResult = await client.query(
         `
         SELECT
-          (
-            CURRENT_TIMESTAMP AT TIME ZONE $6::text
-          ) < ($1::date + $2::time) AS before_check_in_time,
+          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date >= $1::date AS check_in_available,
           EXISTS (
             SELECT 1
             FROM check_ins previous_check_in
@@ -1239,21 +1230,20 @@ router.post(
         `,
         [
           booking.check_in_date,
-          BOOKING_CHECK_IN_TIME,
+          BOOKING_TIME_ZONE,
           allotment.room_id,
           allotment.bed_id,
           booking_id,
-          BOOKING_TIME_ZONE,
         ]
       );
 
       const turnover = turnoverResult.rows[0];
 
-      if (turnover.before_check_in_time) {
+      if (!turnover.check_in_available) {
         await client.query("ROLLBACK");
         res.status(409).json({
           message:
-            `Check-in is available from ${BOOKING_CHECK_IN_TIME} on the scheduled arrival date.`,
+            "Check-in is available from the scheduled arrival date.",
         });
         return;
       }

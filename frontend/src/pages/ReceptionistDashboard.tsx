@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import "../App.css";
 import { apiFetch } from "../api";
 import BookingApplicationPrint from "../components/BookingApplicationPrint";
+import CheckoutEmailStatus from "../components/CheckoutEmailStatus";
 import type { User } from "../App";
 import type { BookingDraft, DirectBookingDetails, Guest } from "./Booking";
 import { MAX_BOOKING_GUESTS, removeGuestAt, roomGuestCapacity } from "./receptionistGuests";
@@ -11,6 +12,7 @@ import CheckoutFeedback, {
   type CheckoutFeedbackValues,
 } from "./CheckoutFeedback";
 
+const CheckOut = lazy(() => import("./CheckOut"));
 type Operation = "CURRENT" | "ADVANCE" | "CHECK_IN" | "CHECK_OUT";
 
 interface RoomOption {
@@ -93,6 +95,8 @@ interface Reservation {
   has_prior_early_checkout?: boolean;
   delayed_checkout_estimate?: { billableHours: number; amount: number } | null;
   is_final_checkout_group?: boolean;
+  feedback_recorded?: boolean;
+  has_approved_refund_memo?: boolean;
 }
 
 interface PostalRecord {
@@ -375,7 +379,7 @@ function ReceptionistDashboard({
   const occupancyCardRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState<ReactNode>("");
   const [verified, setVerified] = useState(false);
 
   const [applicantType, setApplicantType] = useState("EX_SERVICEMAN");
@@ -405,6 +409,8 @@ function ReceptionistDashboard({
   const [checkoutType, setCheckoutType] = useState<
     "SCHEDULED" | "PRE_CHECKOUT" | "DELAYED_CHECKOUT"
   >("SCHEDULED");
+  const [refundChoice, setRefundChoice] = useState<"" | "YES" | "NO">("");
+  const [processingRefund, setProcessingRefund] = useState(false);
   const [checkoutFeedbackContext, setCheckoutFeedbackContext] =
     useState<CheckoutFeedbackContext | null>(null);
   const [checkoutFeedbackOpen, setCheckoutFeedbackOpen] = useState(false);
@@ -501,9 +507,12 @@ function ReceptionistDashboard({
     return () => { current = false; controller.abort(); };
   }, [applicantPincode, isRoomLocked, isBookingOperation]);
 
+  const needsRefundChoice = isCheckOut && checkoutType === "PRE_CHECKOUT" &&
+    selectedReservation?.is_final_checkout_group === true && !selectedReservation.has_approved_refund_memo;
   const feedbackRequired =
     isCheckOut &&
     Boolean(selectedReservation?.is_final_checkout_group) &&
+    !selectedReservation?.feedback_recorded &&
     !(checkoutFeedbackContext?.booking_reference === selectedReservation?.booking_reference &&
       checkoutFeedbackContext?.feedback);
   const checkoutEstimate = selectedReservation?.delayed_checkout_estimate;
@@ -738,6 +747,7 @@ function ReceptionistDashboard({
     setPaymentMethod("CASH");
     setTransactionNumber("");
     setCheckoutType("SCHEDULED");
+    setRefundChoice("");
     setChildrenBelowTwelve("0");
     setOccupants([emptyGuest()]);
   };
@@ -1080,6 +1090,7 @@ function ReceptionistDashboard({
   };
 
   const selectStayReservation = (reservation?: Reservation) => {
+    setRefundChoice("");
     setSelectedReservationId(reservation?.allotment_id ?? "");
     setCheckoutFeedbackContext(null);
     setCheckoutFeedbackDraft(null);
@@ -1142,8 +1153,8 @@ function ReceptionistDashboard({
       setCheckoutFeedbackOpen(false);
       setMessage(
         values
-          ? "Checkout feedback saved successfully."
-          : "Checkout feedback skipped."
+          ? "Feedback saved. Click Check-out to finish."
+          : "Feedback skipped. Click Check-out to finish."
       );
     } catch (error) {
       setMessage(
@@ -1318,6 +1329,11 @@ function ReceptionistDashboard({
 
   const performCheckOut = async () => {
     if (!selectedReservation) return;
+    if (needsRefundChoice && refundChoice !== "NO") {
+      if (refundChoice === "YES") setProcessingRefund(true);
+      else setMessage("Choose No refund or Process refund in the Check-out Estimate.");
+      return;
+    }
     if (feedbackRequired) {
       setCheckoutFeedbackOpen(true);
       await loadCheckoutFeedback(selectedReservation.booking_id);
@@ -1326,6 +1342,7 @@ function ReceptionistDashboard({
     setBusy(true);
     try {
       const isRoomGroup = !selectedReservation.bed_id;
+      const skipRefund = needsRefundChoice && refundChoice === "NO";
       const response = await apiFetch(
         isRoomGroup
           ? "http://localhost:5000/api/check-outs/room"
@@ -1340,6 +1357,7 @@ function ReceptionistDashboard({
                   room_id: selectedReservation.room_id,
                   checked_out_by: user.id,
                   checkout_type: checkoutType,
+                  skip_refund: skipRefund,
                   remarks: "Receptionist dashboard check-out.",
                 }
               : {
@@ -1348,6 +1366,7 @@ function ReceptionistDashboard({
                   allotment_id: selectedReservation.allotment_id,
                   checked_out_by: user.id,
                   checkout_type: checkoutType,
+                  skip_refund: skipRefund,
                   remarks: "Receptionist dashboard check-out.",
                 }
           ),
@@ -1374,7 +1393,12 @@ function ReceptionistDashboard({
         );
       });
       resetDependentState();
-      setMessage(isRoomGroup ? `${selectedReservation.room_number} checked out successfully.` : `Bed ${selectedReservation.bed_number} checked out successfully.`);
+      setMessage(
+        <>
+          {isRoomGroup ? selectedReservation.room_number : `Bed ${selectedReservation.bed_number}`} checked out successfully.
+          <CheckoutEmailStatus key={selectedReservation.booking_id} bookingId={selectedReservation.booking_id} initialStatus={data.email_status} />
+        </>
+      );
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Check-out failed.");
     } finally {
@@ -1412,6 +1436,31 @@ function ReceptionistDashboard({
         });
       }),
   }));
+
+  if (processingRefund && selectedReservation) {
+    return (
+      <Suspense fallback={<p role="status">Loading refund details…</p>}>
+        <CheckOut
+          userId={user.id}
+          userName={user.name}
+          userRole={user.role}
+          onBack={() => setProcessingRefund(false)}
+          refundFor={{
+            allotmentId: selectedReservation.allotment_id,
+            onApproved: () => {
+              setReservations(current => current.map(item =>
+                item.booking_id === selectedReservation.booking_id
+                  ? { ...item, has_approved_refund_memo: true } : item
+              ));
+              setProcessingRefund(false);
+              setRefundChoice("");
+              setMessage("Refund memo approved. Click Check-out to continue.");
+            },
+          }}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <main className="receptionist-static-dashboard">
@@ -1887,12 +1936,29 @@ function ReceptionistDashboard({
               </div>
               <label>
                 Check-out Type
-                <select value={checkoutType} onChange={(event) => setCheckoutType(event.target.value as typeof checkoutType)}>
+                <select value={checkoutType} disabled={busy} onChange={(event) => {
+                  setCheckoutType(event.target.value as typeof checkoutType);
+                  setRefundChoice("");
+                  setMessage("");
+                }}>
                   <option value="SCHEDULED">Scheduled</option>
                   <option value="PRE_CHECKOUT">Pre Check-out</option>
                   <option value="DELAYED_CHECKOUT">Delayed Check-out</option>
                 </select>
               </label>
+              {needsRefundChoice && (
+                <label>
+                  Refund
+                  <select value={refundChoice} disabled={busy} onChange={event => {
+                    setRefundChoice(event.target.value as typeof refundChoice);
+                    setMessage("");
+                  }}>
+                    <option value="">Select refund option</option>
+                    <option value="NO">No refund</option>
+                    <option value="YES">Process refund</option>
+                  </select>
+                </label>
+              )}
               <small className="receptionist-checkout-estimate-note">
                 {missingLateRate
                   ? "Set the hourly rate for this category in Customize Room and Rates."
@@ -2279,14 +2345,16 @@ function ReceptionistDashboard({
 
       <footer className="receptionist-static-actions">
         <span className={verified ? "verified" : ""}>{isCheckIn
-          ? selectedReservation?.check_in_available === false ? "Check-in opens at the scheduled arrival time." : ""
+          ? selectedReservation?.check_in_available === false ? "Check-in opens on the scheduled arrival date." : ""
           : isCheckOut ? "" : verified ? "Application verified" : "Verification pending"}</span>
         <button type="button" className="secondary-action" disabled={isRoomLocked || !isBookingOperation || busy} onClick={cancel}>Cancel</button>
         <button type="button" className="secondary-action" disabled={isRoomLocked || !isBookingOperation || busy} onClick={verifyApplication}>Verify Application</button>
         <button type="button" className="secondary-action" disabled={isRoomLocked || !isBookingOperation || busy} onClick={() => window.print()}>Print Application</button>
         <button type="button" className="primary-action" disabled={isRoomLocked || !isBookingOperation || !formValid() || busy} onClick={() => void book()}>Book</button>
         <button type="button" className="primary-action" disabled={!isCheckIn || !selectedReservation || selectedReservation.check_in_available === false || busy} onClick={() => void performCheckIn()}>Check-in</button>
-        <button type="button" className="primary-action" disabled={!isCheckOut || !selectedReservation || missingLateRate || busy} onClick={() => void performCheckOut()}>Check-out</button>
+        <button type="button" className="primary-action" disabled={!isCheckOut || !selectedReservation || missingLateRate || busy} onClick={() => void performCheckOut()}>
+          {needsRefundChoice && refundChoice === "YES" ? "Process refund" : "Check-out"}
+        </button>
       </footer>
       {isBookingOperation && selectedRoom && !isRoomLocked && (
         <BookingApplicationPrint

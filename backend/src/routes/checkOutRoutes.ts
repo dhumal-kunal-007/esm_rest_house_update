@@ -2,6 +2,7 @@ import express, { Request, Response } from "express";
 import { randomUUID } from "node:crypto";
 import { pool } from "../config/db.js";
 import { calculateDelayedCheckoutFine } from "../services/delayedCheckoutFine.js";
+import { queueCheckoutEmail, wakeCheckoutMailer } from "../services/checkoutEmailQueue.js";
 
 const router = express.Router();
 
@@ -153,6 +154,15 @@ router.get(
                     to_char(ci.check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS actual_check_in_at,
 
                     'CHECKED_IN' AS check_in_status,
+                    EXISTS (
+                        SELECT 1 FROM booking_checkout_feedback feedback
+                        WHERE feedback.booking_id = b.id
+                    ) AS feedback_recorded,
+                    EXISTS (
+                        SELECT 1 FROM refunds refund
+                        JOIN refund_memos memo ON memo.refund_id = refund.id
+                        WHERE refund.booking_id = b.id AND refund.refund_status = 'APPROVED'
+                    ) AS has_approved_refund_memo,
 
                     NOT EXISTS (
                         SELECT 1
@@ -600,8 +610,11 @@ router.post(
                 );
             }
 
+            const emailStatus = bookingComplete ? await queueCheckoutEmail(client, booking_id) : null;
             await client.query("COMMIT");
+            if (emailStatus === "PENDING") wakeCheckoutMailer();
             res.status(201).json({
+                email_status: emailStatus,
                 message: bookingComplete
                     ? "Room group checked out and the booking is complete."
                     : "Room group checked out. The final bill will be generated after the booking's remaining guests check out.",
@@ -1279,9 +1292,12 @@ router.post(
             /*
              * COMMIT
              */
+            const emailStatus = remainingCount === 0 ? await queueCheckoutEmail(client, booking_id) : null;
             await client.query("COMMIT");
+            if (emailStatus === "PENDING") wakeCheckoutMailer();
 
             res.status(201).json({
+                email_status: emailStatus,
                 message:
                     "Guest checked out successfully. The released accommodation requires housekeeping before reuse.",
 

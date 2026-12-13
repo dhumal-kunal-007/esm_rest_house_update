@@ -3,6 +3,7 @@ import "../App.css";
 import { apiFetch } from "../api";
 import AppModal from "../components/AppModal";
 import BrandLogo from "../components/BrandLogo";
+import EmailNotificationSettings from "../components/EmailNotificationSettings";
 
 import { useLanguage } from "../i18n/LanguageContext";
 
@@ -1954,6 +1955,7 @@ function Dashboard({
                   </>
                 )}
               </div>
+              <EmailNotificationSettings />
             </section>
           )}
 

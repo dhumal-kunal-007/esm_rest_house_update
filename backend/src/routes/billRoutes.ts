@@ -3,8 +3,45 @@ import type { PoolClient } from "pg";
 import { pool } from "../config/db.js";
 import { calculateDelayedCheckoutFine } from "../services/delayedCheckoutFine.js";
 import { validateLegacyBillRateOverride } from "../services/legacyBillRateValidation.js";
+import {
+  isCheckoutBillPdf, needsCheckoutBillPdf, storeCheckoutBillPdf,
+} from "../services/checkoutBillPdf.js";
 
 const router = express.Router();
+
+router.route("/:id/email-pdf")
+  .all((req, res, next) => {
+    if (req.authUser?.role !== "ADMIN") return res.sendStatus(403);
+    const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+    if (!uuid.test(req.params.id) || typeof req.query.booking_id !== "string" ||
+        !uuid.test(req.query.booking_id) || typeof req.query.bill_number !== "string" ||
+        !/^\d{8}$/.test(req.query.bill_number)) {
+      return res.sendStatus(400);
+    }
+    res.set("Cache-Control", "no-store");
+    return next();
+  })
+  .get(async (req, res) => {
+    try {
+      const needed = await needsCheckoutBillPdf(
+        req.params.id, String(req.query.booking_id), String(req.query.bill_number)
+      );
+      return res.json({ needed });
+    } catch {
+      return res.sendStatus(503);
+    }
+  })
+  .put(express.raw({ type: "application/pdf", limit: "5mb", inflate: false }), async (req, res) => {
+    if (!req.is("application/pdf") || !isCheckoutBillPdf(req.body)) return res.sendStatus(400);
+    try {
+      await storeCheckoutBillPdf(
+        req.params.id, String(req.query.booking_id), String(req.query.bill_number), req.body
+      );
+      return res.sendStatus(204);
+    } catch {
+      return res.sendStatus(503);
+    }
+  });
 
 const getBillPaymentSummary = async (
   client: PoolClient,
@@ -243,6 +280,7 @@ router.post(
           `
           SELECT
             id,
+            booking_id,
             bill_number,
             bill_date,
             room_charges,

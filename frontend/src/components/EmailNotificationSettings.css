@@ -1,0 +1,96 @@
+.email-settings {
+  padding: 16px 22px 20px;
+  border-top: 1px solid #dce3ec;
+  color: #475569;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.email-settings h3 {
+  margin: 0;
+  color: #17233b;
+  font-size: 16px;
+}
+
+.email-settings fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.email-settings fieldset:not([hidden]) {
+  display: grid;
+  gap: 10px;
+}
+
+.email-settings-row,
+.email-settings-row label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-weight: 650;
+}
+
+.email-settings-row label input {
+  margin: 0;
+  accent-color: #1f4e79;
+}
+
+.email-settings .dashboard-payment-field {
+  gap: 4px;
+}
+
+.email-settings .dashboard-payment-field input,
+.email-settings button {
+  min-height: 33px;
+  padding: 6px 10px;
+}
+
+.email-settings button:not(.dashboard-payment-save) {
+  background: #f8fafc;
+  border: 1px solid #c6d5e3;
+  border-radius: 7px;
+  color: #1f4e79;
+  font: inherit;
+  cursor: pointer;
+}
+
+.email-settings button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.email-settings [data-status="VERIFIED"],
+.email-settings [data-status="SENT"] {
+  color: #16804a;
+}
+
+.email-settings [data-status="FAILED"] {
+  color: #b42318;
+}
+
+.email-settings [data-status="PENDING"] {
+  color: #905900;
+}
+
+.email-settings .dashboard-payment-message {
+  margin-top: 10px;
+}
+
+.email-delivery-list {
+  margin-top: 10px;
+  height: 232px;
+  overflow-y: auto;
+}
+
+.email-delivery {
+  padding: 8px 4px;
+  border-top: 1px solid #dce3ec;
+}
+
+.email-delivery p {
+  margin: 6px 0 0;
+}

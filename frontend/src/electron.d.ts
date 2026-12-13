@@ -52,8 +52,9 @@ interface Window {
       invoiceNumber: string
     ) => Promise<{ filePath: string }>;
     saveBillPdf: (
-      billNumber: string
-    ) => Promise<{ filePath: string }>;
+      billNumber: string,
+      includeContent?: boolean
+    ) => Promise<{ filePath: string; content?: Uint8Array }>;
     saveRefundMemoPdf: (
       memoNumber: string
     ) => Promise<{ filePath: string }>;

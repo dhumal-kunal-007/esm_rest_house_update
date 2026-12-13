@@ -315,7 +315,7 @@ async function createPdfFromHtml(outputPath, html, description) {
   }
 }
 
-async function createPdf(event, outputPath, description) {
+async function createPdf(event, outputPath, description, includeContent = false) {
   const pdf = await event.sender.printToPDF({
     printBackground: true,
     preferCSSPageSize: true,
@@ -327,7 +327,8 @@ async function createPdf(event, outputPath, description) {
 
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
   await fs.writeFile(outputPath, pdf);
-  return { filePath: outputPath };
+  // Reuse these exact bytes. Never look up a bill by client-supplied file path.
+  return includeContent ? { filePath: outputPath, content: new Uint8Array(pdf) } : { filePath: outputPath };
 }
 
 function sanitizePdfFileName(fileName) {
@@ -673,7 +674,7 @@ ipcMain.handle("invoice:save-pdf", async (event, invoiceNumber) => {
   return createPdf(event, outputPath, "invoice");
 });
 
-ipcMain.handle("bill:save-pdf", async (event, billNumber) => {
+ipcMain.handle("bill:save-pdf", async (event, billNumber, includeContent) => {
   if (typeof billNumber !== "string" || !/^\d{8}$/.test(billNumber)) {
     throw new Error("A valid bill number is required to save the bill PDF.");
   }
@@ -692,7 +693,7 @@ ipcMain.handle("bill:save-pdf", async (event, billNumber) => {
     }
   }
 
-  return createPdf(event, outputPath, "bill");
+  return createPdf(event, outputPath, "bill", includeContent === true);
 });
 
 ipcMain.handle("refund-memo:save-pdf", async (event, memoNumber) => {

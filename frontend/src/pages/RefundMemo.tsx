@@ -398,8 +398,10 @@ function RefundMemo({
         return false;
       }
 
+      // The applicant name is prefilled even for a cash memo. It does not
+      // indicate bank details were supplied.
       const hasBankDetails = [
-        bankAccountHolder,
+        bankAccountHolder.trim() === bookingPersonName.trim() ? "" : bankAccountHolder,
         bankName,
         bankBranch,
         bankAccountNumber,

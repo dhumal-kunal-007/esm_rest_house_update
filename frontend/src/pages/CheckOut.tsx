@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../api";
 import { getWhatsAppChatUrl } from "../whatsapp";
 import BrandLogo from "../components/BrandLogo";
+import CheckoutEmailStatus, { type EmailStatus } from "../components/CheckoutEmailStatus";
 import CheckoutFeedback, {
   type CheckoutFeedbackContext,
   type CheckoutFeedbackValues,
@@ -17,6 +18,7 @@ interface CheckOutProps {
   userRole: string;
   userName: string;
   onBack: () => void;
+  refundFor?: { allotmentId: string; onApproved: () => void };
 }
 
 interface EligibleGuest {
@@ -47,12 +49,14 @@ interface EligibleGuest {
     | "CHECKED_IN";
   is_early_checkout?: boolean;
   is_final_checkout_group?: boolean;
+  has_approved_refund_memo?: boolean;
   has_prior_early_checkout?: boolean;
   room_group_guests?: EligibleGuest[];
 }
 
 interface CheckoutRecord {
   id: string;
+  email_status?: EmailStatus | null;
   booking_id: string;
   guest_id: string;
   allotment_id: string;
@@ -80,6 +84,8 @@ interface PendingBill {
 }
 
 interface BillDetails {
+  id: string;
+  booking_id: string;
   bill_date?: string;
   bill_number: string;
   room_charges: number;
@@ -253,6 +259,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
   userRole,
   userName,
   onBack,
+  refundFor,
 }) => {
   const [guests, setGuests] = useState<
     EligibleGuest[]
@@ -289,6 +296,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
     billNumber: string;
     filePath?: string;
     error?: string;
+    attachmentError?: boolean;
     saving: boolean;
   } | null>(null);
 
@@ -382,7 +390,8 @@ const CheckOut: React.FC<CheckOutProps> = ({
     }
   }, [generatedBill, showBillSection]);
 
-  const saveBillPdf = useCallback(async (billNumber: string): Promise<boolean> => {
+  const saveBillPdf = useCallback(async (bill: BillDetails): Promise<boolean> => {
+    const billNumber = bill.bill_number;
     setBillPdfStatus({ billNumber, saving: true });
     try {
       if (!window.electronAPI) {
@@ -390,15 +399,38 @@ const CheckOut: React.FC<CheckOutProps> = ({
           "Automatic bill PDF saving is available only in the ESM Rest House desktop app."
         );
       }
-      const result = await window.electronAPI.saveBillPdf(billNumber);
+      const admin = userRole === "ADMIN";
+      const rendered = billPreviewRef.current;
+      const result = await window.electronAPI.saveBillPdf(billNumber, admin);
+      let attachmentError = false;
+      if (admin && rendered && rendered === billPreviewRef.current && rendered.dataset.billId === bill.id) {
+        try {
+          const params = new URLSearchParams({ booking_id: bill.booking_id, bill_number: billNumber });
+          const endpoint = `http://localhost:5000/api/bills/${bill.id}/email-pdf?${params}`;
+          const check = await apiFetch(endpoint, { signal: AbortSignal.timeout(5000) });
+          if (!check.ok) throw new Error();
+          if ((await check.json()).needed) {
+            if (!result.content) throw new Error();
+            const upload = await apiFetch(endpoint, {
+              method: "PUT",
+              headers: { "Content-Type": "application/pdf" },
+              body: new Uint8Array(result.content),
+              signal: AbortSignal.timeout(15000),
+            });
+            if (!upload.ok) throw new Error();
+          }
+        } catch {
+          attachmentError = true;
+        }
+      }
       setBillPdfStatus({
         billNumber,
         filePath: result.filePath,
+        attachmentError,
         saving: false,
       });
       return true;
     } catch (saveError) {
-      console.error("Automatic bill PDF save failed:", saveError);
       setBillPdfStatus({
         billNumber,
         error:
@@ -409,7 +441,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
       });
       return false;
     }
-  }, []);
+  }, [userRole]);
 
   useEffect(() => {
     if (
@@ -421,7 +453,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
     }
 
     autoSavedBillNumber.current = generatedBill.bill_number;
-    void saveBillPdf(generatedBill.bill_number);
+    void saveBillPdf(generatedBill);
   }, [generatedBill, saveBillPdf, showBillSection]);
 
   // ---------------------------------------------------------
@@ -486,6 +518,28 @@ const CheckOut: React.FC<CheckOutProps> = ({
           : [];
 
       setGuests(guestList);
+      if (refundFor) {
+        // Recheck the selected stay before starting the existing refund workflow.
+        const guest = guestList.find(item => item.allotment_id === refundFor.allotmentId);
+        if (!guest?.is_final_checkout_group) {
+          setError("This reservation is no longer the final checkout group. Refresh the checkout list.");
+          return;
+        }
+        if (guest.has_approved_refund_memo) {
+          refundFor.onApproved();
+          return;
+        }
+        setSelectedGuest(guest);
+        setCheckoutType("PRE_CHECKOUT");
+        setPreCheckoutRefundChoice("YES");
+        setPreCheckoutStep("REFUND_CALCULATION");
+        setLoading(true);
+        try {
+          await loadPaymentForBooking(guest.booking_id);
+        } finally {
+          setLoading(false);
+        }
+      }
     } catch (err: unknown) {
       console.error(
         "Load checkout guests error:",
@@ -1063,6 +1117,11 @@ const CheckOut: React.FC<CheckOutProps> = ({
         data.refund_memo
       );
 
+      if (refundFor) {
+        refundFor.onApproved();
+        return;
+      }
+
       setSuccess(
         "Refund memo generated successfully."
       );
@@ -1228,9 +1287,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
         return;
       }
 
-      setCompletedCheckout(
-        checkout
-      );
+      setCompletedCheckout({ ...checkout, email_status: data.email_status });
 
       if (
         checkoutType ===
@@ -1624,7 +1681,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
       return;
     }
 
-    await saveBillPdf(generatedBill.bill_number);
+    await saveBillPdf(generatedBill);
     window.print();
   };
 
@@ -1720,7 +1777,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
               fontWeight: 800,
             }}
           >
-            Guest Check-Out
+            {refundFor ? "Pre Check-Out Refund" : "Guest Check-Out"}
           </h1>
 
           <p
@@ -1730,13 +1787,15 @@ const CheckOut: React.FC<CheckOutProps> = ({
               fontSize: 16,
             }}
           >
-            Complete scheduled or
-            pre check-out process
+            {refundFor
+              ? "Save the refund memo, then complete check-out on the dashboard."
+              : "Complete scheduled or pre check-out process"}
           </p>
         </div>
 
         <button
           onClick={onBack}
+        disabled={Boolean(refundFor && loading)}
           style={{
             padding:
               "12px 24px",
@@ -1867,7 +1926,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
       {/* CURRENT OCCUPANTS */}
 
-      {!selectedGuest && (
+      {!selectedGuest && !refundFor && (
         <div
           style={{
             background: "#fff",
@@ -2284,8 +2343,9 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
               <button
                 onClick={
-                  resetSelection
+                  refundFor ? onBack : resetSelection
                 }
+                disabled={Boolean(refundFor && loading)}
                 style={{
                   padding:
                     "10px 18px",
@@ -2938,7 +2998,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                   selectedGuest?.expected_check_out_date || ""
                 }
                 preCheckOutDate={
-                  new Date().toISOString().slice(0, 10)
+                  new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Kolkata" })
                 }
                 totalAmount={Number(refund.original_amount)}
                 paidAmount={Number(payment?.amount || 0)}
@@ -3179,6 +3239,11 @@ const CheckOut: React.FC<CheckOutProps> = ({
                     : "Scheduled Check-Out"}{" "}
                 completed
                 successfully.
+                <CheckoutEmailStatus
+                  key={completedCheckout.id}
+                  bookingId={completedCheckout.booking_id}
+                  initialStatus={completedCheckout.email_status}
+                />
               </p>
 
               {checkoutType ===
@@ -3452,6 +3517,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
             showBillSection && (
               <div
                 ref={billPreviewRef}
+                data-bill-id={generatedBill.id}
                 className="final-bill-preview"
                 style={{
                   background:
@@ -3479,7 +3545,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                 </div>
                 {billPdfStatus?.billNumber === generatedBill.bill_number && (
                   <div
-                    role={billPdfStatus.error ? "alert" : "status"}
+                    role={billPdfStatus.error || billPdfStatus.attachmentError ? "alert" : "status"}
                     aria-live="polite"
                     style={{ marginBottom: 16 }}
                   >
@@ -3490,10 +3556,15 @@ const CheckOut: React.FC<CheckOutProps> = ({
                         <span>Bill PDF was not saved: {billPdfStatus.error}</span>{" "}
                         <button
                           type="button"
-                          onClick={() => void saveBillPdf(generatedBill.bill_number)}
+                          onClick={() => void saveBillPdf(generatedBill)}
                         >
                           RETRY SAVE
                         </button>
+                      </>
+                    ) : billPdfStatus.attachmentError ? (
+                      <>
+                        <span>Bill saved. Could not sync the email attachment.</span>{" "}
+                        <button type="button" onClick={() => void saveBillPdf(generatedBill)}>Retry</button>
                       </>
                     ) : (
                       <span>Bill PDF saved: {billPdfStatus.filePath}</span>
