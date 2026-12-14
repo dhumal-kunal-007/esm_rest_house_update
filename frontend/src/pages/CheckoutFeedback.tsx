@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { useLanguage } from "../i18n/LanguageContext";
+import { formatActualStay, formatExpectedStay } from "../stayTimes";
 
 export interface CheckoutFeedbackContext {
   booking_reference: string;
   check_in_date: string;
   expected_check_out_date: string;
+  expected_check_out_time?: string | null;
+  actual_check_in_at?: string | null;
   service_number?: string | null;
   service_rank?: string | null;
   service_name?: string | null;
@@ -161,14 +164,6 @@ function CheckoutFeedback({
     }
   };
 
-  const formatDate = (date: string) => {
-    if (!date) return "-";
-    const parsed = new Date(`${date.slice(0, 10)}T00:00:00`);
-    return Number.isNaN(parsed.getTime())
-      ? date
-      : parsed.toLocaleDateString(isMarathi ? "mr-IN" : "en-IN");
-  };
-
   return (
     <section className="checkout-feedback-screen">
       <div className="checkout-feedback-toolbar">
@@ -310,12 +305,12 @@ function CheckoutFeedback({
             <strong>{context.booking_reference || "-"}</strong>
           </div>
           <div>
-            <span>{tr("Check-in", "चेक-इन")}</span>
-            <strong>{formatDate(context.check_in_date)}</strong>
+            <span>{tr("Actual check-in", "प्रत्यक्ष चेक-इन")}</span>
+            <strong>{formatActualStay(context.actual_check_in_at)}</strong>
           </div>
           <div>
-            <span>{tr("Scheduled check-out", "नियोजित चेक-आउट")}</span>
-            <strong>{formatDate(context.expected_check_out_date)}</strong>
+            <span>{tr("Expected check-out", "अपेक्षित चेक-आउट")}</span>
+            <strong>{formatExpectedStay(context.expected_check_out_date, context.expected_check_out_time)}</strong>
           </div>
         </section>
 

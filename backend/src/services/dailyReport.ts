@@ -1,6 +1,6 @@
 import { pool } from "../config/db.js";
 import type { PoolClient, QueryResultRow } from "pg";
-import { BOOKING_CHECK_IN_TIME, BOOKING_CHECK_OUT_TIME } from "./bookingSchedule.js";
+import { BOOKING_CHECK_IN_TIME, BOOKING_CHECK_OUT_TIME, isBookingTime } from "./bookingSchedule.js";
 
 const businessTimeZone = "Asia/Kolkata";
 type ReportDbConnection = Pick<PoolClient, "query">;
@@ -148,6 +148,8 @@ export const getUpcomingAdvanceBookings = async (
     check_in_date: string;
     check_out_date: string;
     check_in_time: string | null;
+    actual_check_in_time: string | null;
+    check_out_time: string | null;
     room_details: string | null;
     guest_count: number | string;
     booking_amount: number | string;
@@ -160,9 +162,11 @@ export const getUpcomingAdvanceBookings = async (
       guest_list.guests,
       b.booking_status,
       b.approval_status,
-      b.check_in_date::TEXT AS check_in_date,
+      COALESCE(arrival.check_in_at::DATE, b.check_in_date)::TEXT AS check_in_date,
       b.expected_check_out_date::TEXT AS check_out_date,
       wp.progress_data ->> 'check_in_time' AS check_in_time,
+      TO_CHAR(arrival.check_in_at, 'HH24:MI:SS') AS actual_check_in_time,
+      wp.progress_data ->> 'expected_check_out_time' AS check_out_time,
       COALESCE(allotted_rooms.room_details, accepted_rooms.room_details, 'Not allotted')
         AS room_details,
       b.number_of_guests::INTEGER AS guest_count,
@@ -175,6 +179,11 @@ export const getUpcomingAdvanceBookings = async (
       ON pricing.booking_id = b.id
     LEFT JOIN booking_workflow_progress wp
       ON wp.booking_id = b.id
+    LEFT JOIN LATERAL (
+      SELECT MIN(ci.check_in_time) AS check_in_at
+      FROM check_ins ci
+      WHERE ci.booking_id = b.id
+    ) arrival ON TRUE
     LEFT JOIN LATERAL (
       SELECT STRING_AGG(g.guest_name, ', ' ORDER BY bg.is_primary_guest DESC, bg.created_at)
         AS guests
@@ -239,9 +248,8 @@ export const getUpcomingAdvanceBookings = async (
     approvalStatus: row.approval_status,
     checkInDate: row.check_in_date,
     checkOutDate: row.check_out_date,
-    checkInTime: row.check_in_time && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.check_in_time)
-      ? row.check_in_time : BOOKING_CHECK_IN_TIME,
-    checkOutTime: BOOKING_CHECK_OUT_TIME,
+    checkInTime: row.actual_check_in_time ?? (isBookingTime(row.check_in_time) ? row.check_in_time : BOOKING_CHECK_IN_TIME),
+    checkOutTime: isBookingTime(row.check_out_time) ? row.check_out_time : BOOKING_CHECK_OUT_TIME,
     roomDetails: row.room_details || "Not allotted",
     guestCount: Number(row.guest_count),
     bookingAmount: Number(row.booking_amount),
@@ -438,12 +446,12 @@ export const buildDailyReportSnapshot = async (
     `
     WITH report_period AS (
       SELECT
-        $1::TIMESTAMPTZ AS period_start,
-        $2::TIMESTAMPTZ AS period_end
+        $1::TIMESTAMPTZ AT TIME ZONE 'Asia/Kolkata' AS period_start,
+        $2::TIMESTAMPTZ AT TIME ZONE 'Asia/Kolkata' AS period_end
     )
     SELECT
       events.event_type,
-      events.event_time,
+      events.event_time AT TIME ZONE 'Asia/Kolkata' AS event_time,
       events.booking_reference,
       events.guest_name,
       events.room_number,

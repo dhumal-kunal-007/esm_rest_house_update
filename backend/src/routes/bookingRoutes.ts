@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Router, type RequestHandler } from "express";
+import type { PoolClient } from "pg";
 import multer from "multer";
 import { pool } from "../config/db.js";
 import {
@@ -12,6 +13,7 @@ import {
     type GuestType,
 } from "../services/bookingPricing.js";
 import { resolveResumableBookingStep } from "../services/bookingWorkflowProgress.js";
+import { BOOKING_TIME_ZONE, isBookingTime } from "../services/bookingSchedule.js";
 import { effectiveRoomGenderRestriction, isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
 import {
     decryptBookingDocument,
@@ -46,6 +48,69 @@ const canManageFamilyProfiles = (
 
 const normalizeServiceNumber = (value: unknown): string =>
     typeof value === "string" ? value.trim().toUpperCase() : "";
+
+const expectedStayFields = (payload: Record<string, unknown>) => {
+    const times: Record<string, string> = {};
+    for (const field of ["check_in_time", "expected_check_out_time"]) {
+        const time = payload[field];
+        if (time === undefined) continue;
+        if (!isBookingTime(time)) throw new Error("Enter valid expected check-in and check-out times in HH:mm format.");
+        times[field] = time;
+    }
+    return times;
+};
+
+const getApplicantIdentity = (member: Record<string, unknown> | undefined, requireAadhaar: boolean) => {
+    const type = String(member?.applicant_type ?? "").trim().toUpperCase();
+    if (type && !["EX_SERVICEMAN", "WIDOW", "SERVING", "GOVT_EMPLOYEE", "CIVILIAN"].includes(type)) {
+        throw new Error("Select a valid applicant type.");
+    }
+    const government = type === "GOVT_EMPLOYEE";
+    const serviceNumber = normalizeServiceNumber(member?.service_number);
+    const rank = typeof member?.rank === "string" ? member.rank.trim() : "";
+    if (government && serviceNumber) throw new Error("Government employees use Aadhaar instead of a Service / Registration No.");
+    if (!government && (!serviceNumber || !rank)) throw new Error("Service / Registration No. and rank are required.");
+    if (["full_name", "address"].some((field) => typeof member?.[field] !== "string" || !String(member[field]).trim()) ||
+        !/^\d{10}$/.test(String(member?.mobile_number ?? ""))) {
+        throw new Error("Name, a 10-digit mobile number and address are required.");
+    }
+    const aadhaar = String(member?.aadhaar_number ?? "").trim();
+    if ((government || requireAadhaar || aadhaar) && !/^\d{12}$/.test(aadhaar)) {
+        throw new Error("Booking person's Aadhaar number must contain exactly 12 digits.");
+    }
+    return { type, serviceNumber: government ? null : serviceNumber, rank: government ? "" : rank, aadhaar: aadhaar || null };
+};
+
+const applicantProfileMatch = `service_number = $1 OR ($1::text IS NULL AND service_number IS NULL AND aadhaar_number = $2)`;
+
+const saveApplicantProfile = async (
+    client: PoolClient, identity: ReturnType<typeof getApplicantIdentity>, member: Record<string, string>,
+    document: { contentType: string; encrypted: ReturnType<typeof encryptBookingDocument> } | null,
+    userId: string
+) => {
+    const conflict = identity.serviceNumber === null ? "(aadhaar_number) WHERE service_number IS NULL" : "(service_number)";
+    const result = await client.query<{ id: string }>(`
+        INSERT INTO service_member_profiles (
+            service_number, rank, full_name, mobile_number, address, aadhaar_number, email,
+            document_content_type, document_encrypted_content, document_iv, document_auth_tag, created_by, updated_by
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+        ON CONFLICT ${conflict} DO UPDATE SET
+            rank = EXCLUDED.rank, full_name = EXCLUDED.full_name, mobile_number = EXCLUDED.mobile_number,
+            address = EXCLUDED.address,
+            structured_address = CASE WHEN service_member_profiles.address = EXCLUDED.address THEN service_member_profiles.structured_address ELSE NULL END,
+            aadhaar_number = COALESCE(EXCLUDED.aadhaar_number, service_member_profiles.aadhaar_number),
+            email = COALESCE(EXCLUDED.email, service_member_profiles.email),
+            document_content_type = COALESCE(EXCLUDED.document_content_type, service_member_profiles.document_content_type),
+            document_encrypted_content = COALESCE(EXCLUDED.document_encrypted_content, service_member_profiles.document_encrypted_content),
+            document_iv = COALESCE(EXCLUDED.document_iv, service_member_profiles.document_iv),
+            document_auth_tag = COALESCE(EXCLUDED.document_auth_tag, service_member_profiles.document_auth_tag),
+            updated_by = EXCLUDED.updated_by, updated_at = CURRENT_TIMESTAMP
+        RETURNING id
+    `, [identity.serviceNumber, identity.rank, member.full_name.trim(), member.mobile_number, member.address.trim(),
+        identity.aadhaar, member.email?.trim() || null, document?.contentType ?? null, document?.encrypted.encryptedContent ?? null,
+        document?.encrypted.iv ?? null, document?.encrypted.authTag ?? null, userId]);
+    return result.rows[0].id;
+};
 
 // Optional so older clients and historical free-text addresses remain valid.
 const parseStructuredAddress = (value: unknown) => {
@@ -163,6 +228,10 @@ router.post("/", parseBookingFiles, async (req, res) => {
             guests,
         } = requestBody;
 
+        let stayTimes;
+        try { stayTimes = expectedStayFields(requestBody); }
+        catch (error) { return res.status(400).json({ success: false, message: (error as Error).message }); }
+
         let structuredAddress;
         try { structuredAddress = parseStructuredAddress(service_member?.structured_address); }
         catch { return res.status(400).json({ success: false, message: "Invalid structured address or PIN Code." }); }
@@ -251,59 +320,10 @@ router.post("/", parseBookingFiles, async (req, res) => {
             }
         }
 
-        if (
-            service_member?.applicant_type !== undefined &&
-            service_member?.applicant_type !== null &&
-            !["EX_SERVICEMAN", "SERVING", "CIVILIAN"].includes(
-                String(service_member.applicant_type).trim().toUpperCase()
-            )
-        ) {
-            return res.status(400).json({
-                success: false,
-                message: "Applicant type must be EX_SERVICEMAN, SERVING, or CIVILIAN.",
-            });
-        }
+        let applicant;
+        try { applicant = getApplicantIdentity(service_member, true); }
+        catch (error) { return res.status(400).json({ success: false, message: (error as Error).message }); }
 
-        const requiredServiceMemberFields = [
-            "service_number",
-            "rank",
-            "full_name",
-            "mobile_number",
-            "address",
-        ] as const;
-
-        if (
-            !service_member ||
-            requiredServiceMemberFields.some(
-                (field) =>
-                    typeof service_member[field] !== "string" ||
-                    !service_member[field].trim()
-            )
-        ) {
-            return res.status(400).json({
-                success: false,
-                message:
-                    "Serviceman number, rank, name, mobile number and address are required.",
-            });
-        }
-
-        if (!/^\d{12}$/.test(String(service_member.aadhaar_number ?? ""))) {
-            return res.status(400).json({
-                success: false,
-                message: "Booking person's Aadhaar number must contain exactly 12 digits.",
-            });
-        }
-
-        if (!/^\d{10}$/.test(String(service_member.mobile_number ?? ""))) {
-            return res.status(400).json({
-                success: false,
-                message: "Booking person's mobile number must contain exactly 10 digits.",
-            });
-        }
-
-        const normalizedServiceNumber = normalizeServiceNumber(
-            service_member.service_number
-        );
         const familyProfileIds = guests
             .map((guest: { family_profile_id?: unknown }) =>
                 typeof guest?.family_profile_id === "string"
@@ -334,9 +354,9 @@ router.post("/", parseBookingFiles, async (req, res) => {
             `
             SELECT id, document_content_type IS NOT NULL AS has_document
             FROM service_member_profiles
-            WHERE service_number = $1
+            WHERE ${applicantProfileMatch}
             `,
-            [normalizedServiceNumber]
+            [applicant.serviceNumber, applicant.aadhaar]
         );
         const savedMember = savedMemberResult.rows[0] ?? null;
         const savedProfilesResult = familyProfileIds.length > 0 && savedMember
@@ -604,15 +624,14 @@ router.post("/", parseBookingFiles, async (req, res) => {
         /* =========================================
            GET DATABASE CURRENT DATE
 
-           PostgreSQL CURRENT_DATE is used so the
-           booking rule follows the database date.
+           Use the rest house's local date for booking rules.
         ========================================= */
 
         const todayResult =
             await client.query(
                 `
                 SELECT
-                    CURRENT_DATE::TEXT AS today
+                    (CURRENT_TIMESTAMP AT TIME ZONE '${BOOKING_TIME_ZONE}')::DATE::TEXT AS today
                 `
             );
 
@@ -662,19 +681,18 @@ router.post("/", parseBookingFiles, async (req, res) => {
         /* =========================================
            ADVANCE BOOKING RULE
 
-           ADVANCE means the stay starts AFTER
-           TODAY.
+           ADVANCE can start today or on a later date.
         ========================================= */
 
         if (
             booking_type === "ADVANCE" &&
-            checkInDate <= today
+            checkInDate < today
         ) {
 
             return res.status(400).json({
                 success: false,
                 message:
-                    `ADVANCE booking must have a future check-in date after today (${today}).`,
+                    `ADVANCE booking must start on or after today (${today}).`,
             });
 
         }
@@ -841,11 +859,12 @@ router.post("/", parseBookingFiles, async (req, res) => {
             INSERT INTO booking_workflow_progress (
                 booking_id,
                 current_step,
+                progress_data,
                 updated_by
             )
-            VALUES ($1, 'AVAILABILITY', $2)
+            VALUES ($1, 'AVAILABILITY', $2::JSONB, $3)
             `,
-            [booking.id, req.authUser?.id ?? created_by]
+            [booking.id, JSON.stringify(stayTimes), req.authUser?.id ?? created_by]
         );
 
         await client.query(
@@ -866,16 +885,14 @@ router.post("/", parseBookingFiles, async (req, res) => {
                 `,
                 [
                     booking.id,
-                    service_member.service_number.trim(),
-                    service_member.rank.trim(),
+                    applicant.serviceNumber,
+                    applicant.rank,
                     service_member.full_name.trim(),
                     service_member.mobile_number,
                     service_member.address.trim(),
                     null,
-                    service_member.aadhaar_number,
-                    service_member.applicant_type
-                        ? String(service_member.applicant_type).trim().toUpperCase()
-                        : null,
+                    applicant.aadhaar,
+                    applicant.type || null,
                     service_member.email || null,
                 ]
             );
@@ -886,66 +903,10 @@ router.post("/", parseBookingFiles, async (req, res) => {
         const encryptedBookingPersonDocument = bookingPersonFile
             ? encryptBookingDocument(bookingPersonFile.buffer, documentKey)
             : null;
-        const familyMemberResult = await client.query(
-            `
-            INSERT INTO service_member_profiles (
-                service_number,
-                rank,
-                full_name,
-                mobile_number,
-                address,
-                aadhaar_number,
-                document_content_type,
-                document_encrypted_content,
-                document_iv,
-                document_auth_tag,
-                created_by,
-                updated_by
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
-            ON CONFLICT (service_number)
-            DO UPDATE SET
-                rank = EXCLUDED.rank,
-                full_name = EXCLUDED.full_name,
-                mobile_number = EXCLUDED.mobile_number,
-                address = EXCLUDED.address,
-                structured_address = CASE WHEN service_member_profiles.address = EXCLUDED.address THEN service_member_profiles.structured_address ELSE NULL END,
-                aadhaar_number = EXCLUDED.aadhaar_number,
-                document_content_type = COALESCE(
-                    EXCLUDED.document_content_type,
-                    service_member_profiles.document_content_type
-                ),
-                document_encrypted_content = COALESCE(
-                    EXCLUDED.document_encrypted_content,
-                    service_member_profiles.document_encrypted_content
-                ),
-                document_iv = COALESCE(
-                    EXCLUDED.document_iv,
-                    service_member_profiles.document_iv
-                ),
-                document_auth_tag = COALESCE(
-                    EXCLUDED.document_auth_tag,
-                    service_member_profiles.document_auth_tag
-                ),
-                updated_by = EXCLUDED.updated_by,
-                updated_at = CURRENT_TIMESTAMP
-            RETURNING id
-            `,
-            [
-                normalizedServiceNumber,
-                service_member.rank.trim(),
-                service_member.full_name.trim(),
-                service_member.mobile_number,
-                service_member.address.trim(),
-                service_member.aadhaar_number,
-                bookingPersonFile?.mimetype ?? null,
-                encryptedBookingPersonDocument?.encryptedContent ?? null,
-                encryptedBookingPersonDocument?.iv ?? null,
-                encryptedBookingPersonDocument?.authTag ?? null,
-                req.authUser?.id ?? created_by,
-            ]
-        );
-        const familyMemberId = familyMemberResult.rows[0].id;
+        const familyMemberId = await saveApplicantProfile(client, applicant, service_member,
+            bookingPersonFile && encryptedBookingPersonDocument
+                ? { contentType: bookingPersonFile.mimetype, encrypted: encryptedBookingPersonDocument } : null,
+            req.authUser?.id ?? created_by);
 
         if (structuredAddress) {
             await client.query("UPDATE booking_service_members SET structured_address = $2::jsonb WHERE booking_id = $1", [booking.id, JSON.stringify(structuredAddress)]);
@@ -1476,6 +1437,10 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
     } = requestBody;
     const guestCount = Number(guestCountValue);
 
+    let stayTimes;
+    try { stayTimes = expectedStayFields(requestBody); }
+    catch (error) { return res.status(400).json({ success: false, message: (error as Error).message }); }
+
     let structuredAddress;
     try { structuredAddress = parseStructuredAddress(serviceMember?.structured_address); }
     catch { return res.status(400).json({ success: false, message: "Invalid structured address or PIN Code." }); }
@@ -1501,19 +1466,9 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
         });
     }
 
-    if (
-        ["service_number", "rank", "full_name", "mobile_number", "address"]
-            .some((field) =>
-                typeof serviceMember[field] !== "string" ||
-                !serviceMember[field].trim()
-            ) ||
-        !/^\d{10}$/.test(String(serviceMember.mobile_number))
-    ) {
-        return res.status(400).json({
-            success: false,
-            message: "Complete the booking person's required details before continuing.",
-        });
-    }
+    let applicant;
+    try { applicant = getApplicantIdentity(serviceMember, false); }
+    catch (error) { return res.status(400).json({ success: false, message: (error as Error).message }); }
 
     const guestIds = guests
         .map((guest: Record<string, unknown>) =>
@@ -1568,9 +1523,6 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
     try {
         await client.query("BEGIN");
 
-        const normalizedServiceNumber = normalizeServiceNumber(
-            serviceMember.service_number
-        );
         const familyProfileIds = guests
             .map((guest: { family_profile_id?: unknown }) =>
                 typeof guest?.family_profile_id === "string"
@@ -1602,9 +1554,9 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
             `
             SELECT id
             FROM service_member_profiles
-            WHERE service_number = $1
+            WHERE ${applicantProfileMatch}
             `,
-            [normalizedServiceNumber]
+            [applicant.serviceNumber, applicant.aadhaar]
         );
         const savedMemberId = savedMemberResult.rows[0]?.id ?? null;
         const savedProfilesResult = familyProfileIds.length > 0 && savedMemberId
@@ -1681,19 +1633,19 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
         }
 
         const todayResult = await client.query(
-            "SELECT CURRENT_DATE::TEXT AS today"
+            `SELECT (CURRENT_TIMESTAMP AT TIME ZONE '${BOOKING_TIME_ZONE}')::DATE::TEXT AS today`
         );
         const today = todayResult.rows[0].today;
         if (
             (booking_type === "CURRENT" && checkInDate !== today) ||
-            (booking_type === "ADVANCE" && checkInDate <= today)
+            (booking_type === "ADVANCE" && checkInDate < today)
         ) {
             await client.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: booking_type === "CURRENT"
                     ? `CURRENT booking must have today's check-in date (${today}).`
-                    : `ADVANCE booking must have a future check-in date after today (${today}).`,
+                    : `ADVANCE booking must start on or after today (${today}).`,
             });
         }
 
@@ -1930,6 +1882,16 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
                 approvalMustReset,
             ]
         );
+        if (Object.keys(stayTimes).length > 0) {
+            await client.query(`
+                INSERT INTO booking_workflow_progress (booking_id, current_step, progress_data, updated_by)
+                VALUES ($1, 'AVAILABILITY', $2::JSONB, $3)
+                ON CONFLICT (booking_id) DO UPDATE SET
+                    progress_data = booking_workflow_progress.progress_data || EXCLUDED.progress_data,
+                    updated_by = EXCLUDED.updated_by,
+                    updated_at = CURRENT_TIMESTAMP
+            `, [booking.id, JSON.stringify(stayTimes), userId]);
+        }
         await client.query(
             `
             UPDATE booking_service_members
@@ -1947,15 +1909,13 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
             `,
             [
                 booking.id,
-                serviceMember.service_number.trim(),
-                serviceMember.rank.trim(),
+                applicant.serviceNumber,
+                applicant.rank,
                 serviceMember.full_name.trim(),
                 serviceMember.mobile_number,
                 serviceMember.address.trim(),
-                serviceMember.aadhaar_number || "",
-                serviceMember.applicant_type
-                    ? String(serviceMember.applicant_type).trim().toUpperCase()
-                    : "",
+                applicant.aadhaar ?? "",
+                applicant.type,
                 serviceMember.email || "",
             ]
         );
@@ -1969,58 +1929,10 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
                 getDocumentEncryptionKey()
             )
             : null;
-        const familyMemberResult = await client.query(
-            `
-            INSERT INTO service_member_profiles (
-                service_number, rank, full_name, mobile_number, address,
-                aadhaar_number, document_content_type,
-                document_encrypted_content, document_iv, document_auth_tag,
-                created_by, updated_by
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
-            ON CONFLICT (service_number)
-            DO UPDATE SET
-                rank = EXCLUDED.rank,
-                full_name = EXCLUDED.full_name,
-                mobile_number = EXCLUDED.mobile_number,
-                address = EXCLUDED.address,
-                structured_address = CASE WHEN service_member_profiles.address = EXCLUDED.address THEN service_member_profiles.structured_address ELSE NULL END,
-                aadhaar_number = EXCLUDED.aadhaar_number,
-                document_content_type = COALESCE(
-                    EXCLUDED.document_content_type,
-                    service_member_profiles.document_content_type
-                ),
-                document_encrypted_content = COALESCE(
-                    EXCLUDED.document_encrypted_content,
-                    service_member_profiles.document_encrypted_content
-                ),
-                document_iv = COALESCE(
-                    EXCLUDED.document_iv,
-                    service_member_profiles.document_iv
-                ),
-                document_auth_tag = COALESCE(
-                    EXCLUDED.document_auth_tag,
-                    service_member_profiles.document_auth_tag
-                ),
-                updated_by = EXCLUDED.updated_by,
-                updated_at = CURRENT_TIMESTAMP
-            RETURNING id
-            `,
-            [
-                normalizedServiceNumber,
-                serviceMember.rank.trim(),
-                serviceMember.full_name.trim(),
-                serviceMember.mobile_number,
-                serviceMember.address.trim(),
-                serviceMember.aadhaar_number || null,
-                bookingPersonFile?.mimetype ?? null,
-                encryptedBookingPersonDocument?.encryptedContent ?? null,
-                encryptedBookingPersonDocument?.iv ?? null,
-                encryptedBookingPersonDocument?.authTag ?? null,
-                userId,
-            ]
-        );
-        const familyMemberId = familyMemberResult.rows[0].id;
+        const familyMemberId = await saveApplicantProfile(client, applicant, serviceMember,
+            bookingPersonFile && encryptedBookingPersonDocument
+                ? { contentType: bookingPersonFile.mimetype, encrypted: encryptedBookingPersonDocument } : null,
+            userId);
 
         if (structuredAddress) {
             await client.query("UPDATE booking_service_members SET structured_address = $2::jsonb WHERE booking_id = $1", [booking.id, JSON.stringify(structuredAddress)]);
@@ -2622,6 +2534,7 @@ router.get("/:bookingId/resume", async (req, res) => {
                         payment_method,
                         transaction_number,
                         payment_date::TEXT AS payment_date,
+                        cheque_date::TEXT AS cheque_date,
                         remarks,
                         SUM(amount) OVER () AS total_paid
                     FROM payments
@@ -2697,13 +2610,15 @@ router.get("/:bookingId/resume", async (req, res) => {
             ? acceptedCount !== Number(booking.number_of_guests) ||
                 !pricing
                 ? null
-                : !payment || hasOutstandingBalance
+                : !payment
                     ? "PAYMENT"
                     : !invoice
                         ? "INVOICE"
-                        : (activeAllotmentResult.rowCount ?? 0) === 0
-                            ? "ROOM_LOCKED"
-                            : null
+                        : hasOutstandingBalance
+                            ? "PAYMENT"
+                            : (activeAllotmentResult.rowCount ?? 0) === 0
+                                ? "ROOM_LOCKED"
+                                : null
             : resolveResumableBookingStep({
                 acceptedGuestCount: acceptedCount,
                 requiredGuestCount: Number(booking.number_of_guests),
@@ -3590,7 +3505,7 @@ router.get("/family-profiles/suggestions", async (req, res) => {
     }
 });
 
-router.get("/family-profiles", async (req, res) => {
+const findApplicantProfile: RequestHandler = async (req, res) => {
     if (!canManageFamilyProfiles(req)) {
         return res.status(403).json({
             success: false,
@@ -3599,11 +3514,13 @@ router.get("/family-profiles", async (req, res) => {
     }
     res.set("Cache-Control", "no-store");
 
-    const serviceNumber = normalizeServiceNumber(req.query.service_number);
-    if (!serviceNumber || serviceNumber.length > 100) {
+    const byAadhaar = req.method === "POST";
+    const serviceNumber = byAadhaar ? null : normalizeServiceNumber(req.query.service_number);
+    const aadhaar = byAadhaar ? String(req.body?.aadhaar_number ?? "").trim() : null;
+    if (byAadhaar ? !/^\d{12}$/.test(aadhaar ?? "") : !serviceNumber || serviceNumber.length > 100) {
         return res.status(400).json({
             success: false,
-            message: "A valid Army/Service Number is required.",
+            message: byAadhaar ? "A valid 12-digit Aadhaar number is required." : "A valid Service / Registration No. is required.",
         });
     }
 
@@ -3616,14 +3533,17 @@ router.get("/family-profiles", async (req, res) => {
                 rank,
                 full_name,
                 mobile_number,
+                email,
                 address,
                 structured_address,
                 aadhaar_number,
                 document_content_type IS NOT NULL AS has_document
             FROM service_member_profiles
-            WHERE service_number = $1
+            WHERE service_number = $1 OR ($1::text IS NULL AND aadhaar_number = $2)
+            ORDER BY (service_number IS NULL) DESC, updated_at DESC, id
+            LIMIT 1
             `,
-            [serviceNumber]
+            [serviceNumber, aadhaar]
         );
         if (memberResult.rowCount === 0) {
             return res.json({
@@ -3635,7 +3555,7 @@ router.get("/family-profiles", async (req, res) => {
         }
 
         const member = memberResult.rows[0];
-        const guestResult = await pool.query(
+        const guestResult = byAadhaar && member.service_number !== null ? { rows: [] } : await pool.query(
             `
             SELECT
                 id,
@@ -3659,7 +3579,7 @@ router.get("/family-profiles", async (req, res) => {
         return res.json({
             success: true,
             found: true,
-            serviceMember: member,
+            serviceMember: byAadhaar ? { ...member, service_number: null, rank: "" } : member,
             guests: guestResult.rows,
         });
     } catch (error) {
@@ -3669,7 +3589,9 @@ router.get("/family-profiles", async (req, res) => {
             message: "Unable to retrieve saved family profiles.",
         });
     }
-});
+};
+router.get("/family-profiles", findApplicantProfile);
+router.post("/family-profiles/by-aadhaar", findApplicantProfile);
 
 router.get("/family-profiles/member/:profileId/document", async (req, res) => {
     if (!canManageFamilyProfiles(req)) {

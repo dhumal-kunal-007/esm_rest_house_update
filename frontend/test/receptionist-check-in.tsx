@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import "../src/index.css";
 import ReceptionistDashboard from "../src/pages/ReceptionistDashboard";
+import CheckOut from "../src/pages/CheckOut";
 import { LanguageProvider } from "../src/i18n/LanguageContext";
 import type { User } from "../src/App";
 
@@ -8,6 +9,8 @@ const scheduled = {
   booking_person_mobile: "9999999999",
   check_in_date: "2026-01-01",
   expected_check_out_date: "2026-01-02",
+  expected_check_in_time: "09:15",
+  expected_check_out_time: "11:40",
   check_in_available: true,
 };
 const wholeRoom = {
@@ -89,6 +92,17 @@ const checkInGuests = [
 
 window.fetch = async (input, init) => {
   const url = String(input);
+  if (url.endsWith("/check-outs/pending-bills")) return Response.json([{
+    ...checkedInGuests.at(-1), checkout_id: "hall-checkout", check_out_time: "2026-01-02T12:00:00+05:30",
+  }]);
+  if (url.endsWith("/bills/generate")) return Response.json({
+    bill: { id: "hall-bill", booking_id: "hall-booking", bill_number: "00123456", room_charges: 100, total_amount: 100 },
+    details: { booking_reference: "HALL-001", room_number: "HALL", accommodation_type: "HALL", accommodation_units: 2,
+      accommodation_rate_details: [
+        { room_number: "HALL", bed_number: 1, guest_name: "Hall guest one", check_in_at: "01/01/2026 09:05:12 AM", check_out_at: "02/01/2026 10:25:20 AM" },
+        { room_number: "HALL", bed_number: 2, guest_name: "Hall guest two", check_in_at: "01/01/2026 09:35:23 AM", check_out_at: "02/01/2026 11:05:11 AM" },
+      ] },
+  });
   if (url.endsWith("/check-ins/eligible")) return Response.json({ guests: checkInGuests });
   if (url.endsWith("/check-outs/eligible")) return Response.json(checkedInGuests);
   if (url.endsWith("/payments/booking/room-booking")) return Response.json({
@@ -131,7 +145,8 @@ window.fetch = async (input, init) => {
 };
 
 const noop = () => {};
-createRoot(document.getElementById("root")!).render(
+const root = createRoot(document.getElementById("root")!);
+root.render(
   <LanguageProvider>
   <ReceptionistDashboard
     user={{ id: "test", name: "Test", role: "RECEPTIONIST" } as User}
@@ -182,6 +197,16 @@ const expectDetails = (expected: string[], excluded: string[] = []) => {
 
 async function run() {
   await pause();
+  const outside = document.querySelector<HTMLElement>(".receptionist-static-header h1")!;
+  const escape = () => document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  const more = document.querySelector<HTMLButtonElement>('button[aria-label="More options"]')!;
+  more.click(); await pause();
+  outside.click(); await pause();
+  if (more.getAttribute("aria-expanded") !== "false") throw new Error("Outside click did not close More Options");
+  more.click(); await pause();
+  document.querySelector<HTMLButtonElement>(".receptionist-more-options-menu button")!.focus();
+  escape(); await pause();
+  if (more.getAttribute("aria-expanded") !== "false" || document.activeElement !== more) throw new Error("Escape did not close More Options and restore focus");
   await click(".receptionist-room-picker:first-child button", "Select room");
   const bookedRoom = findButton("button[role='option']", "AC 1");
   bookedRoom.focus();
@@ -195,6 +220,8 @@ async function run() {
     !occupancyCard().includes("Departing Guest") || !document.querySelector(".receptionist-expected-checkout-highlight")?.textContent?.includes("13:00")) {
     throw new Error("The available room did not show its departing guest and checkout time");
   }
+  outside.click(); await pause();
+  if (occupancyCard() || document.querySelector(".receptionist-room-options")) throw new Error("Outside click left the room dropdown or its detail card open");
   await click(".receptionist-room-picker:last-child button", "Select room");
   const room = findButton("button[role='option']", "DM 1");
   room.focus();
@@ -202,6 +229,13 @@ async function run() {
   await pause();
   if (occupancyCard()) throw new Error("Occupancy card shown on dormitory room");
   await click("button[role='option']", "DM 1");
+  await click(".receptionist-bed-picker > button", "Select bed");
+  const bedPicker = document.querySelector<HTMLButtonElement>(".receptionist-bed-picker > button")!;
+  findButton("button[role='option']", "Bed 1").focus();
+  escape(); await pause();
+  if (bedPicker.getAttribute("aria-expanded") !== "false" || document.activeElement !== bedPicker || !findButton(".receptionist-room-picker:last-child button", "DM 1")) {
+    throw new Error("Escape did not close the bed dropdown while preserving the room selection");
+  }
   await click(".receptionist-bed-picker > button", "Select bed");
   const bedOne = findButton("button[role='option']", "Bed 1");
   bedOne.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
@@ -310,7 +344,7 @@ async function run() {
   }
   await click(".receptionist-room-picker:first-child button", "Select room");
   await click("button[role='option']", "AC 1");
-  expectDetails(["ROOM-001", "Room Applicant", "First Room Guest", "Second Room Guest"], ["BED-002"]);
+  expectDetails(["ROOM-001", "Room Applicant", "First Room Guest", "Second Room Guest", "09:15", "11:40"], ["BED-002"]);
   const scheduledCheckIn = [...document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button")]
     .find((button) => button.textContent === "Check-in");
   if (scheduledCheckIn?.disabled !== false) throw new Error("Check-in must be available on the scheduled arrival date");
@@ -399,6 +433,16 @@ async function run() {
     throw new Error("Hall checkout did not use the selected bed and pre checkout type");
   }
   if (!status().includes("Email · Skipped")) throw new Error("Missing skipped checkout status");
+
+  root.render(<LanguageProvider><CheckOut userId="test" userName="Admin" userRole="ADMIN" onBack={noop} /></LanguageProvider>);
+  await pause();
+  await click("button", "RESUME BILL");
+  await pause();
+  const bedStays = [...document.querySelectorAll(".final-bill-stay-entry")].map((entry) => entry.textContent ?? "");
+  if (bedStays.length !== 2 || !bedStays[0].includes("Bed 1") || !bedStays[0].includes("10:25:20 AM") ||
+      !bedStays[1].includes("Bed 2") || !bedStays[1].includes("09:35:23 AM") || !bedStays[1].includes("11:05:11 AM")) {
+    throw new Error("The printable Hall bill does not show each bed’s actual arrival and departure");
+  }
 }
 
 void run().then(

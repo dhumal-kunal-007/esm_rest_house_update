@@ -82,6 +82,10 @@ router.get(
           b.booking_reference,
           b.check_in_date::TEXT AS check_in_date,
           b.expected_check_out_date::TEXT AS expected_check_out_date,
+          (SELECT TO_CHAR(MIN(ci.check_in_time), 'YYYY-MM-DD"T"HH24:MI:SS')
+           FROM check_ins ci WHERE ci.booking_id = b.id) AS actual_check_in_at,
+          (SELECT wp.progress_data ->> 'expected_check_out_time'
+           FROM booking_workflow_progress wp WHERE wp.booking_id = b.id) AS expected_check_out_time,
           sm.service_number,
           sm.rank AS service_rank,
           sm.full_name AS service_name,

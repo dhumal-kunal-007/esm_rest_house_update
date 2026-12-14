@@ -43,6 +43,8 @@
 .receptionist-resume-empty { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
 .receptionist-resume-empty p { margin: 0; }
 .receptionist-resume-invoice-print { display: none; }
+.receptionist-invoice-saved { width: min(36rem, calc(100vw - 32px)); }
+.receptionist-invoice-saved p { overflow-wrap: anywhere; user-select: text; }
 
 @media print {
   .receptionist-resume-invoice-print { display: block !important; }

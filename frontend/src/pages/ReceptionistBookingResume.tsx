@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { apiFetch } from "../api";
+import { formatExpectedStay } from "../stayTimes";
 import Invoice, { type InvoiceData, type InvoiceType } from "./Invoice";
 import { isBedRoom } from "./receptionistGuests";
 import "./ReceptionistBookingResume.css";
@@ -29,10 +30,14 @@ type ResumeData = {
   };
   accepted_accommodation: Accommodation[];
   pricing: { guestType: GuestType; totalAmount: string | number; accommodationDays: string | number } | null;
-  progress_data?: { guest_type?: GuestType; dm_bed_rate_details?: InvoiceData["bedRateDetails"] };
+  progress_data?: {
+    guest_type?: GuestType; dm_bed_rate_details?: InvoiceData["bedRateDetails"];
+    check_in_time?: string; expected_check_out_time?: string;
+  };
   payment: {
     id: string; amount: string | number; total_paid?: string | number;
     payment_method: InvoiceData["paymentMethod"]; payment_date: string;
+    cheque_date?: string;
     transaction_number?: string; remarks?: string;
   } | null;
   invoice: { invoice_number: string; invoice_type: InvoiceType; invoice_date: string; amount: string | number } | null;
@@ -54,7 +59,6 @@ const stepLabels: Record<Step, string> = {
 };
 const money = (amount: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(amount);
 const businessDate = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", dateStyle: "short" }).format(new Date());
-const displayDate = (value: string) => value.slice(0, 10).split("-").reverse().join("-");
 const maskAadhaar = (last4?: string) => last4 ? `XXXX XXXX ${last4}` : undefined;
 const roomMatchesGuest = (room: Room, guest: Guest) =>
   [room.gender_restriction, room.allowed_gender].every((restriction) =>
@@ -68,7 +72,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return data as T;
 }
 
-const post = (path: string, body: Record<string, unknown>) => request(path, {
+const post = <T = unknown,>(path: string, body: Record<string, unknown>) => request<T>(path, {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
 
@@ -81,7 +85,7 @@ export default function ReceptionistBookingResume({
 }: {
   bookingId: string; userId: string; userName: string; onBack: () => void;
   onLoaded: (operation: "CURRENT" | "ADVANCE") => void;
-  onConfirmed: (bookingReference: string, pdfError?: string) => void;
+  onConfirmed: (bookingReference: string) => void;
 }) {
   const [data, setData] = useState<ResumeData | null>(null);
   const [rooms, setRooms] = useState<Room[]>([]);
@@ -91,28 +95,35 @@ export default function ReceptionistBookingResume({
   const [guestTypesById, setGuestTypesById] = useState<Record<string, GuestType>>({});
   const [method, setMethod] = useState<InvoiceData["paymentMethod"]>("CASH");
   const [transaction, setTransaction] = useState("");
+  const [chequeDate, setChequeDate] = useState("");
   const [date, setDate] = useState(businessDate);
   const [amount, setAmount] = useState<string | null>(null);
   const [remarks, setRemarks] = useState("");
   const [invoiceType, setInvoiceType] = useState<InvoiceType>("CASH_MEMO");
+  const [invoiceDate, setInvoiceDate] = useState(businessDate);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [pdf, setPdf] = useState<{ saving?: boolean; path?: string; error?: string }>({});
+  const [reloadRequired, setReloadRequired] = useState(false);
+  const [invoicePdf, setInvoicePdf] = useState<{ number: string; path?: string; error?: string }>();
+  const invoiceSavedDialog = useRef<HTMLDialogElement>(null);
   const invoiceNumber = data?.invoice?.invoice_number;
   const bookingReference = data?.booking.booking_reference;
+  const pdf = invoicePdf?.number === invoiceNumber ? invoicePdf : undefined;
   const saveInvoicePdf = useCallback(async () => {
-    if (!invoiceNumber || !bookingReference || !window.electronAPI) return;
-    setPdf({ saving: true });
+    if (!invoiceNumber || !bookingReference) return;
+    setInvoicePdf({ number: invoiceNumber });
     try {
+      if (!window.electronAPI?.saveInvoicePdf) throw new Error("Open this booking in the ESM Rest House desktop app to save the PDF.");
       const saved = await window.electronAPI.saveInvoicePdf(invoiceNumber, bookingReference);
-      setPdf({ path: saved.filePath });
+      setInvoicePdf({ number: invoiceNumber, path: saved.filePath });
     } catch (failure) {
-      setPdf({ error: errorMessage(failure) });
+      setInvoicePdf({ number: invoiceNumber, error: errorMessage(failure) });
     }
   }, [invoiceNumber, bookingReference]);
   useEffect(() => { void saveInvoicePdf(); }, [saveInvoicePdf]);
+  useEffect(() => { if (pdf?.path) invoiceSavedDialog.current?.showModal(); }, [pdf?.path]);
   const submitting = useRef(false);
   const bookingPath = `/bookings/${bookingId}`;
   const totalPaid = Number(data?.payment?.total_paid ?? data?.payment?.amount ?? 0);
@@ -134,10 +145,10 @@ export default function ReceptionistBookingResume({
     setGuestType(defaultType);
     setGuestTypesById(Object.fromEntries(saved.accepted_accommodation.flatMap((item) =>
       item.guest_type ? [[item.guest_id, item.guest_type]] : [])));
-    setAmount(null);
-    setTransaction("");
     setData(saved);
+    setReloadRequired(false);
     onLoaded(saved.booking.booking_type);
+    return saved;
   };
 
   useEffect(() => {
@@ -163,7 +174,14 @@ export default function ReceptionistBookingResume({
 
   const continueAfter = async (message: string) => {
     setNotice(message);
-    setData(null);
+    await load();
+  };
+
+  const generateInvoice = async (payment: NonNullable<ResumeData["payment"]>, invoiceDate: string) => {
+    await post("/invoices", {
+      booking_id: bookingId, payment_id: payment.id, invoice_type: invoiceType,
+      invoice_date: invoiceDate, amount: Number(payment.amount), generated_by: userId,
+    });
     await load();
   };
 
@@ -180,7 +198,7 @@ export default function ReceptionistBookingResume({
 
   const saveStep = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!data) return;
+    if (!data || reloadRequired) return;
     void run(async () => {
       const { booking, accepted_accommodation: accepted, payment, invoice } = data;
       switch (data.current_step) {
@@ -209,40 +227,62 @@ export default function ReceptionistBookingResume({
         case "AWAITING_APPROVAL":
           await load();
           break;
-        case "PAYMENT":
-          await post("/payments", {
-            booking_id: bookingId, guest_id: booking.guests[0].id, amount: Number(amount ?? remaining),
-            payment_method: method, transaction_number: transaction.trim() || null,
-            payment_date: date, remarks: remarks.trim() || null, received_by: userId,
-          });
-          setRemarks("");
-          setDate(businessDate());
-          await continueAfter("Payment recorded.");
+        case "PAYMENT": {
+          if (!paymentReady || (invoice && !pdf?.path)) return;
+          try {
+            const saved = await post<{ payment: NonNullable<ResumeData["payment"]> }>("/payments", {
+              booking_id: bookingId, guest_id: booking.guests[0].id, amount: Number(amount ?? remaining),
+              payment_method: method, transaction_number: transaction.trim() || null,
+              cheque_date: method === "CHEQUE" ? chequeDate : null,
+              payment_date: date, remarks: remarks.trim() || null, received_by: userId,
+            });
+            await generateInvoice(saved.payment, invoiceDate);
+            setAmount(null);
+            setTransaction("");
+            setRemarks("");
+            setChequeDate("");
+            setDate(businessDate());
+          } catch (failure) {
+            // Reload the persisted step so a retry continues with any payment already recorded.
+            const latest = await load().catch(() => undefined);
+            if (!latest) setReloadRequired(true);
+            else if (latest.payment?.id !== payment?.id) setAmount(null);
+            throw failure;
+          }
           break;
+        }
         case "INVOICE":
           if (!payment) throw new Error("The saved payment could not be found.");
-          await post("/invoices", {
-            booking_id: bookingId, payment_id: payment.id, invoice_type: invoiceType,
-            invoice_date: date, amount: Number(payment.amount), generated_by: userId,
-          });
-          await continueAfter("Invoice generated.");
+          try {
+            await generateInvoice(payment, invoiceDate);
+          } catch (failure) {
+            await load().catch(() => setReloadRequired(true));
+            throw failure;
+          }
           break;
         case "ROOM_LOCKED":
-          if (!invoice) throw new Error("The saved invoice could not be found.");
+          if (!invoice || !pdf?.path) return;
           await post("/allotments/lock", { booking_id: bookingId, allotted_by: userId, remarks: `Locked after invoice ${invoice.invoice_number}.` });
-          onConfirmed(booking.booking_reference, pdf.error);
+          onConfirmed(booking.booking_reference);
           break;
       }
     });
   };
 
   const backButton = <button type="button" className="secondary-action" disabled={busy} onClick={onBack}>Back to Recent Bookings</button>;
+  const reload = () => void run(async () => { await load(); });
   if (!data) return <section className="receptionist-static-status receptionist-resume-empty" aria-live="polite">
     <p>{loading || busy ? "Loading saved booking…" : error}</p>
-    <div>{backButton} {!loading && !busy && <button type="button" className="primary-action" onClick={() => void run(() => load())}>Retry</button>}</div>
+    <div>{backButton} {!loading && !busy && <button type="button" className="primary-action" onClick={reload}>Retry</button>}</div>
   </section>;
 
   const { booking, pricing, payment, invoice, current_step: step } = data;
+  const checkInTime = data.progress_data?.check_in_time || "13:00";
+  const checkOutTime = data.progress_data?.expected_check_out_time || "13:00";
+  const paymentAmount = Number(amount ?? remaining);
+  const paymentReady = Number.isFinite(paymentAmount) && paymentAmount > 0 && paymentAmount <= remaining &&
+    Math.round(paymentAmount * 100) / 100 === paymentAmount && Boolean(date && date <= businessDate() && invoiceDate) &&
+    (method === "CASH" || Boolean(transaction.trim())) && (method !== "CHEQUE" || Boolean(chequeDate));
   const applicant = booking.service_member;
   const accepted = new Map(data.accepted_accommodation.map((item) => [item.guest_id, item]));
   const selecting = step === "AVAILABILITY";
@@ -262,20 +302,26 @@ export default function ReceptionistBookingResume({
     paymentMethod: payment.payment_method, transactionNumber: payment.transaction_number || "", remarks: payment.remarks || "",
   } satisfies InvoiceData : null;
   const actionLabel = selecting ? "Save Room / Bed" : pricingStep ? "Calculate Rent" : step === "BOOKING_CONFIRMATION" ? "Confirm and Approve" :
-    step === "AWAITING_APPROVAL" ? "Refresh Approval" : step === "PAYMENT" ? "Record Payment" : step === "INVOICE" ? "Generate Invoice" : "Confirm Booking";
+    step === "AWAITING_APPROVAL" ? "Refresh Approval" : step === "ROOM_LOCKED" ? "Book" : "Generate Invoice";
+  const invoiceFields = <>
+    <label>Invoice Type<select value={invoiceType} disabled={busy} onChange={(event) => setInvoiceType(event.target.value as InvoiceType)}>
+      <option value="CASH_MEMO">Cash Memo</option><option value="CREDIT_MEMO">Credit Memo</option>
+    </select></label>
+    <label>Invoice Date<input type="date" value={invoiceDate} required onChange={(event) => setInvoiceDate(event.target.value)} disabled={busy} /></label>
+  </>;
 
   return <form className="receptionist-resume" onSubmit={saveStep}>
     <section className="receptionist-static-controls receptionist-resume-summary" aria-label="Saved booking">
       <dl><SavedField label="Booking Reference" value={booking.booking_reference} />
-        <SavedField label="Expected Check-in" value={displayDate(booking.check_in_date)} />
-        <SavedField label="Expected Check-out" value={displayDate(booking.check_out_date)} />
+        <SavedField label="Expected Check-in" value={formatExpectedStay(booking.check_in_date, checkInTime)} />
+        <SavedField label="Expected Check-out" value={formatExpectedStay(booking.check_out_date, checkOutTime)} />
         <SavedField label="Room / Bed" value={[...new Set(data.accepted_accommodation.map(accommodationLabel))].join(", ")} />
         <SavedField label="Approval" value={booking.approval_status} />
       </dl>
     </section>
     {(error || notice) && <p className="receptionist-static-status" role={error ? "alert" : "status"}>{error || notice}</p>}
-    {receipt && window.electronAPI && <p className="receptionist-static-status" role={pdf.error ? "alert" : "status"}>
-      {pdf.error ? `Invoice PDF could not be saved. ${pdf.error}` : pdf.path ? `Invoice PDF saved to ${pdf.path}` : "Saving invoice PDF…"}
+    {receipt && <p className="receptionist-static-status" role={pdf?.error ? "alert" : "status"}>
+      {pdf?.error ? `Invoice PDF could not be saved. ${pdf.error}` : pdf?.path ? `Invoice PDF saved to ${pdf.path}` : "Saving invoice PDF…"}
     </p>}
     <section className="receptionist-static-workspace receptionist-resume-details">
       <section className="receptionist-applicant-panel">
@@ -343,31 +389,41 @@ export default function ReceptionistBookingResume({
       </select></label>}
       {step === "AWAITING_APPROVAL" && <p>Payment opens after the assigned officer approves this booking.</p>}
       {step === "PAYMENT" && <div className="receptionist-resume-fields">
-        <label>Payment Method<select value={method} disabled={busy} onChange={(event) => setMethod(event.target.value as InvoiceData["paymentMethod"])}>
+        <label>Payment Method<select value={method} disabled={busy} onChange={(event) => {
+          setMethod(event.target.value as InvoiceData["paymentMethod"]);
+          setTransaction("");
+          setChequeDate("");
+        }}>
           <option value="CASH">Cash</option><option value="UPI">UPI</option><option value="ONLINE">Online</option><option value="CHEQUE">Cheque</option>
         </select></label>
-        <label>Transaction / Reference No.<input value={transaction} onChange={(event) => setTransaction(event.target.value)} required={method !== "CASH"} disabled={busy} /></label>
+        {method !== "CASH" && <label>{method === "CHEQUE" ? "Cheque No. *" : "Transaction / Reference No. *"}<input value={transaction} onChange={(event) => setTransaction(event.target.value)} required disabled={busy} /></label>}
+        {method === "CHEQUE" && <label>Cheque Date *<input type="date" value={chequeDate} required onChange={(event) => setChequeDate(event.target.value)} disabled={busy} /></label>}
         <label>Payment Date<input type="date" required value={date} max={businessDate()} onChange={(event) => setDate(event.target.value)} disabled={busy} /></label>
         <label>Amount Received<input type="number" step="0.01" min="0.01" max={remaining} required value={amount ?? remaining} onChange={(event) => setAmount(event.target.value)} disabled={busy} /></label>
         <label>Payment Remarks<input value={remarks} onChange={(event) => setRemarks(event.target.value)} disabled={busy} /></label>
+        {invoiceFields}
       </div>}
       {step === "INVOICE" && <div className="receptionist-resume-fields">
-        <label>Invoice Type<select value={invoiceType} disabled={busy} onChange={(event) => setInvoiceType(event.target.value as InvoiceType)}>
-          <option value="CASH_MEMO">Cash Memo</option><option value="CREDIT_MEMO">Credit Memo</option>
-        </select></label>
-        <label>Invoice Date<input type="date" required value={date} onChange={(event) => setDate(event.target.value)} disabled={busy} /></label>
+        {invoiceFields}
         <p>Receipt Amount <strong>{money(Number(payment?.amount ?? 0))}</strong></p>
       </div>}
     </section>
     <footer className="receptionist-static-actions">
       {backButton}
-      {receipt && <button type="button" className="secondary-action" disabled={busy} onClick={() => window.print()}>Print Invoice</button>}
-      {receipt && pdf.error && <button type="button" className="secondary-action" onClick={() => void saveInvoicePdf()}>Retry PDF Save</button>}
-      <button type="submit" className="primary-action" disabled={busy || (selecting && !allAssigned) ||
-        (step === "ROOM_LOCKED" && Boolean(window.electronAPI) && !pdf.path && !pdf.error)}>{busy ? "Saving…" : actionLabel}</button>
+      {reloadRequired && <button type="button" className="secondary-action" disabled={busy} onClick={reload}>Refresh Booking</button>}
+      {receipt && pdf?.path && <button type="button" className="secondary-action" disabled={busy} onClick={() => window.print()}>Print Invoice</button>}
+      {receipt && pdf?.error && <button type="button" className="secondary-action" disabled={busy} onClick={() => void saveInvoicePdf()}>Retry PDF Save</button>}
+      <button type="submit" className="primary-action" disabled={busy || reloadRequired || (selecting && !allAssigned) ||
+        (step === "PAYMENT" && (!paymentReady || Boolean(invoice && !pdf?.path))) ||
+        (step === "ROOM_LOCKED" && !pdf?.path)}>{busy ? "Saving…" : actionLabel}</button>
     </footer>
+    <dialog ref={invoiceSavedDialog} className="receptionist-booking-validation receptionist-invoice-saved" aria-labelledby="invoice-saved-title">
+      <h2 id="invoice-saved-title">Invoice saved</h2>
+      <p>{pdf?.path}</p>
+      <button type="button" className="primary-action" onClick={() => invoiceSavedDialog.current?.close()}>OK</button>
+    </dialog>
     {receipt && payment && pricing && createPortal(<Invoice printOnly officerName={userName} {...receipt}
-      checkIn={booking.check_in_date} checkOut={booking.check_out_date} paymentDate={payment.payment_date}
+      checkIn={`${booking.check_in_date.slice(0, 10)}T${checkInTime}`} checkOut={`${booking.check_out_date.slice(0, 10)}T${checkOutTime}`} paymentDate={payment.payment_date}
       bedRateDetails={data.progress_data?.dm_bed_rate_details} accommodationDays={Number(pricing.accommodationDays)}
       generatedInvoice={receipt} accommodations={data.accepted_accommodation.map((item) => ({ roomName: item.room_number, bedNumber: item.bed_number, guestName: item.guest_name }))}
       onBack={onBack} onContinue={() => {}} onContinueToRoomLock={() => {}} />, document.body)}

@@ -13,7 +13,12 @@ const rooms = [
   { id: "hall", room_number: "HALL", category_name: "HALL", room_status: "AVAILABLE", total_beds: 30, available_beds: 30 },
   { id: "female", room_number: "DM 4", category_name: "DORMITORY", gender_restriction: "FEMALE", room_status: "AVAILABLE", total_beds: 12, available_beds: 12 },
 ];
-window.fetch = async (input) => {
+const savedApplicant = {
+  id: "test-profile", full_name: "Saved Applicant", mobile_number: "9000000000",
+  email: "applicant@example.test", rank: "Test Rank", aadhaar_number: "100000000001",
+  structured_address: { pincode: "411001", locality: "Pune", district: "Pune", state: "Maharashtra" },
+};
+window.fetch = async (input, init) => {
   const url = String(input);
   let result: unknown = {};
   if (url.includes("/rooms/capacities")) result = { capacities: rooms.map((room) => ({ room_id: room.id, room_capacity: room.total_beds, bed_capacity: room.total_beds, esm_room_rate: 100, serving_room_rate: 150, civilian_room_rate: 220 })) };
@@ -22,7 +27,13 @@ window.fetch = async (input) => {
     const room = rooms.find((item) => url.includes(`/${item.id}/`))!;
     result = { beds: Array.from({ length: room.total_beds }, (_, i) => ({ id: `${room.id}-${i}`, bed_number: i + 1, bed_status: i < room.available_beds ? "AVAILABLE" : "OCCUPIED" })) };
   } else if (url.includes("/address/pincode/")) result = { records: [] };
-  else if (url.includes("/suggestions")) result = { serviceNumbers: [] };
+  else if (url.includes("/suggestions")) result = { serviceNumbers: url.includes("WIDOW-TEST") ? ["WIDOW-TEST"] : [] };
+  else if (url.endsWith("/family-profiles/by-aadhaar")) {
+    const matched = init?.method === "POST" && JSON.parse(String(init.body)).aadhaar_number === savedApplicant.aadhaar_number;
+    result = { serviceMember: matched ? savedApplicant : null, guests: [] };
+  } else if (url.endsWith("/family-profiles?service_number=WIDOW-TEST")) {
+    result = { serviceMember: { ...savedApplicant, service_number: "WIDOW-TEST" }, guests: [] };
+  }
   return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });
 };
 let submitted: { booking: BookingDraft; details: DirectBookingDetails } | undefined;
@@ -89,6 +100,22 @@ async function run() {
   checks.lockedClickIgnored = guestCount() === 1;
   await selectRoom(0, "AC 1");
   checks.unlocked = !add().disabled;
+  const invoiceAction = () => [...document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button")]
+    .find((button) => button.textContent === "Generate Invoice")!;
+  const book = invoiceAction();
+  const paymentControl = (label: string) => [...document.querySelectorAll<HTMLLabelElement>(".receptionist-payment-panel label")]
+    .find((item) => item.textContent?.startsWith(label))!.querySelector<HTMLInputElement | HTMLSelectElement>("input,select")!;
+  checks.cashAmountIsRequired = book.disabled;
+  checks.bookWaitsForInvoice = [...document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button")]
+    .find((button) => button.textContent === "Book")?.disabled === true;
+  value(paymentControl("Amount Received"), "75"); await pause(35);
+  book.click();
+  await pause(40);
+  const validation = document.querySelector<HTMLDialogElement>(".receptionist-booking-validation[open]")!;
+  checks.missingBookingFieldsShowPopup = Boolean(validation?.textContent?.includes("Fill Mandatory Information !!!")) &&
+    applicant("Full Name").getAttribute("aria-invalid") === "true" && field("Occupant 1 age").getAttribute("aria-invalid") === "true" && !submitted;
+  validation.querySelector("button")!.click();
+  await pause(30);
   checks.roomBookingUsesApplicantCategory = !field("Occupant 1 occupancy category");
   const initialPanelRects = panelRects();
   await appendUntil(3);
@@ -104,16 +131,45 @@ async function run() {
   checks.canAddAfterRemoval = !add().disabled;
 
   value(applicant("Service / Registration"), "TEST123"); value(applicant("Rank"), "Test"); value(applicant("Full Name"), "Applicant"); value(applicant("Mobile"), "9876543210"); value(applicant("Aadhaar"), "123456789012");
+  await pause(20);
+  checks.fixedBookingFieldClearsError = !applicant("Full Name").hasAttribute("aria-invalid");
   upload(applicant("Applicant ID Document"), "applicant.pdf");
+  await pause(30);
+  const uploadIcon = document.querySelector<HTMLButtonElement>('[aria-label="Upload applicant ID document"]')!;
+  const viewIcon = document.querySelector<HTMLButtonElement>('[aria-label="View applicant ID document"]')!;
+  let pickerClicked = false;
+  applicant("Applicant ID Document").addEventListener("click", (event) => { event.preventDefault(); pickerClicked = true; }, { once: true });
+  uploadIcon.click();
+  let openedUrl = "";
+  const originalOpen = window.open;
+  window.open = () => ({ location: { replace: (url: string) => { openedUrl = url; } } } as Window);
+  try { viewIcon.click(); } finally { window.open = originalOpen; }
+  checks.documentIconsOpenPickerAndPreview = pickerClicked && openedUrl.startsWith("blob:") &&
+    uploadIcon.offsetWidth === viewIcon.offsetWidth && uploadIcon.offsetHeight === viewIcon.offsetHeight;
   value(field("Applicant PIN Code"), "411001"); await pause(50);
   value(field("Applicant locality or post office"), "Test locality"); value(field("Applicant district"), "Pune"); value(field("Applicant state or union territory"), "Maharashtra");
   value(field("Occupant 1 relationship"), "SELF"); await pause(30); value(field("Occupant 1 age"), "30"); value(field("Occupant 1 gender"), "MALE");
   value(field("Occupant 2 relationship"), "GUEST"); value(field("Occupant 2 age"), "25"); value(field("Occupant 2 gender"), "MALE"); value(field("Occupant 2 aadhaar"), "123456789013"); value(field("Occupant 2 mobile"), "9876543211");
   await pause(100);
-  const book = Array.from(document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button")).find((button) => button.textContent === "Book")!;
+  const paymentMethod = paymentControl("Payment Method");
+  value(paymentMethod, "CHEQUE"); await pause(30);
+  const chequeNeedsNumber = book.disabled;
+  value(paymentControl("Cheque No."), "123456");
+  await pause(30);
+  checks.chequeNumberAndDateAreRequired = chequeNeedsNumber && book.disabled && !submitted;
+  value(paymentControl("Cheque Date"), "2026-12-14");
+  book.click(); await pause(50);
+  checks.chequeDetailsAreSubmitted = submitted?.details.transactionNumber === "123456" && submitted?.details.chequeDate === "2026-12-14";
+  const chequeSubmission = submitted;
+  value(paymentMethod, "UPI"); await pause(30);
+  checks.upiStillRequiresItsOwnTransactionNumber = book.disabled && submitted === chequeSubmission;
+  value(paymentMethod, "CASH"); await pause(35);
+  value(paymentControl("Amount Received"), "75"); await pause(30);
   checks.bookEnabled = !book.disabled;
+  checks.noApplicationVerification = !/Verify Application|Application verified|Verification pending/i.test(document.body.textContent ?? "");
   book.click(); await pause(100);
   checks.bookingPayload = submitted?.booking.guests.length === 2 && submitted.booking.guests[1].name === "Gamma" && submitted.booking.guests[1].document?.name === "gamma.pdf" && submitted.booking.guests[1].relationshipProofType === "AADHAAR CARD" && submitted.booking.guests[1].relationshipProofNumber === "123456789013";
+  checks.cashAmountIsSubmitted = submitted?.details.cashAmountReceived === 75;
 
   const openScan = async (target: string) => {
     document.querySelector<HTMLButtonElement>(`[aria-label="Scan ${target}"]`)!.click();
@@ -163,7 +219,7 @@ async function run() {
   value(field("Occupant 1 bed"), "dm-0");
   value(field("Occupant 2 bed"), "dm-1");
   await pause(50);
-  book.click();
+  invoiceAction().click();
   await pause(80);
   checks.submittedBedCategories = submitted?.details.guestTypesByIndex?.join(",") === "SERVING,CIVILIAN";
   const assignedRooms = (guest: number) => [...(field(`Occupant ${guest} room`) as HTMLSelectElement).options]
@@ -178,7 +234,7 @@ async function run() {
   await pause(100);
   value(field("Occupant 2 bed"), "female-0");
   await pause(50);
-  book.click();
+  invoiceAction().click();
   await pause(80);
   checks.mixedBooking = submitted?.details.roomIdsByIndex?.join(",") === "dm,female" &&
     submitted?.details.bedIds["1"] === "female-0";
@@ -198,7 +254,7 @@ async function run() {
   document.querySelector<HTMLButtonElement>('[aria-label="Remove occupant 2"]')!.click(); await pause(50);
   checks.bedReindexed = (field("Occupant 2 bed") as HTMLSelectElement).value === "dm-2";
   const panel = document.querySelector<HTMLElement>(".receptionist-occupants-panel")!, panelRect = panel.getBoundingClientRect();
-  const controls = Array.from(panel.querySelectorAll<HTMLElement>(".receptionist-occupant-row:not(.header) input,.receptionist-occupant-row:not(.header) select,.receptionist-remove-guest"));
+  const controls = Array.from(panel.querySelectorAll<HTMLElement>(".receptionist-occupant-row:not(.header) input:not([hidden]),.receptionist-occupant-row:not(.header) select,.receptionist-remove-guest"));
   checks.rowsVisible = controls.every((control) => { const rect = control.getBoundingClientRect(); return rect.bottom <= panelRect.bottom + 1 && rect.right <= panelRect.right + 1 && rect.height >= 18; });
   checks.noPageScroll = noPageScroll();
   await selectRoom(4, "DM 2");
@@ -232,6 +288,36 @@ async function run() {
   document.querySelectorAll<HTMLButtonElement>(".receptionist-static-tabs button")[2].click(); await pause(80);
   checks.readOnlyLocked = !add() && !field("Occupant 1 name") &&
     Boolean(document.querySelector(".receptionist-check-in"));
+  document.querySelectorAll<HTMLButtonElement>(".receptionist-static-tabs button")[0].click(); await pause(80);
+  await selectRoom(0, "AC 1");
+  const applicantType = [...document.querySelectorAll(".applicant-grid > label")]
+    .find((label) => label.textContent?.trim().startsWith("Applicant Type"))!.querySelector("select")!;
+  checks.applicantTypeOrder = [...applicantType.options].map((option) => option.text).join(",") ===
+    "Ex-Serviceman,Widow,Serving,Govt. Employee";
+  value(applicantType, "GOVT_EMPLOYEE"); await pause(30);
+  value(applicant("Aadhaar"), savedApplicant.aadhaar_number); await pause(450);
+  checks.govtProfileAutofillsFromAadhaar = applicant("Service / Registration").disabled && applicant("Rank").disabled &&
+    !applicant("Rank").value && applicant("Full Name").value === savedApplicant.full_name &&
+    applicant("Mobile").value === savedApplicant.mobile_number && applicant("Email").value === savedApplicant.email &&
+    field("Applicant PIN Code").value === savedApplicant.structured_address.pincode;
+  value(applicant("Aadhaar"), "100000000002"); await pause(450);
+  value(applicant("Full Name"), "Manual Applicant");
+  checks.govtNoMatchAllowsManualEntry = applicant("Full Name").value === "Manual Applicant" && !applicant("Email").value;
+  value(applicantType, "WIDOW"); await pause(30);
+  const serviceNumberField = applicant("Service / Registration");
+  serviceNumberField.focus();
+  value(serviceNumberField, "WIDOW-TEST");
+  await pause(30);
+  document.querySelector<HTMLElement>(".receptionist-static-header h1")!.click();
+  await pause(550);
+  checks.suggestionsStayClosedAfterOutsideClick = !document.querySelector(".receptionist-service-suggestions");
+  serviceNumberField.click(); await pause(30);
+  checks.suggestionsReopenOnInputClick = Boolean(document.querySelector(".receptionist-service-suggestions"));
+  serviceNumberField.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await pause(30);
+  checks.escapeClosesSuggestions = !document.querySelector(".receptionist-service-suggestions") && serviceNumberField.value === "WIDOW-TEST";
+  checks.widowProfileUsesRegistration = !applicant("Service / Registration").disabled &&
+    applicant("Rank").value === savedApplicant.rank && applicant("Aadhaar").value === savedApplicant.aadhaar_number;
   if (location.search.includes("showhall")) {
     document.querySelectorAll<HTMLButtonElement>(".receptionist-static-tabs button")[0].click(); await pause(80);
     await selectRoom(4, "HALL");

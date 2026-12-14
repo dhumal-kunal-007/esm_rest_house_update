@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import "../App.css";
 import { apiFetch } from "../api";
+import { formatActualStay, formatExpectedStay } from "../stayTimes";
 import AppModal from "../components/AppModal";
 import BrandLogo from "../components/BrandLogo";
 import EmailNotificationSettings from "../components/EmailNotificationSettings";
@@ -63,6 +64,8 @@ interface RecentBooking {
   booking_type: string;
   check_in_date: string;
   expected_check_out_date: string;
+  expected_check_in_time?: string | null;
+  actual_check_in_at?: string | null;
   created_at: string;
   can_delete: boolean;
   guest_name: string;
@@ -660,40 +663,6 @@ function Dashboard({
     } finally {
       setUpiConfigSaving(false);
     }
-  };
-
-  /* ============================================================
-     DATE FORMATTING
-  ============================================================ */
-
-  const formatDate = (
-    value: string
-  ) => {
-    if (!value) {
-      return "-";
-    }
-
-    const date =
-      new Date(value);
-
-    if (
-      Number.isNaN(
-        date.getTime()
-      )
-    ) {
-      return value;
-    }
-
-    return date.toLocaleDateString(
-      language === "mr"
-        ? "mr-IN"
-        : "en-IN",
-      {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-      }
-    );
   };
 
   /* ============================================================
@@ -2416,11 +2385,7 @@ function Dashboard({
                       </span>
 
                       <span>
-                        {
-                          formatDate(
-                            booking.check_in_date
-                          )
-                        }
+                        {booking.actual_check_in_at ? formatActualStay(booking.actual_check_in_at) : formatExpectedStay(booking.check_in_date, booking.expected_check_in_time)}
                       </span>
 
                       <span>

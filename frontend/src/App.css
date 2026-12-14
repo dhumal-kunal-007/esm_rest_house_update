@@ -232,6 +232,24 @@
   width: 140px;
 }
 
+.receptionist-booking-date-time {
+  display: flex;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.receptionist-booking-date-time label:first-child { width: 138px; }
+.receptionist-booking-date-time label:last-child { width: 102px; }
+
+@media (max-width: 1550px) {
+  .receptionist-static-dashboard:has(.receptionist-booking-date-time) { --receptionist-controls-height: auto; }
+  .receptionist-static-controls:has(.receptionist-booking-date-time) { flex-wrap: wrap; }
+  .receptionist-static-controls:has(.receptionist-booking-date-time) .receptionist-room-groups {
+    flex: 1 0 100%;
+    order: 1;
+  }
+}
+
 .receptionist-scheduled-range {
   min-width: 320px;
   display: grid;
@@ -785,27 +803,12 @@
   padding: 3px 5px;
 }
 
-.receptionist-document-field input {
-  padding: 3px;
-}
-
 .receptionist-document-field small {
   overflow: hidden;
   color: #657063;
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.receptionist-document-view {
-  height: 26px;
-  border: 1px solid #355d3b;
-  border-radius: 5px;
-  background: #ffffff;
-  color: #355d3b;
-  font-size: 12px;
-  font-weight: 800;
-  cursor: pointer;
 }
 
 .receptionist-panel-heading {
@@ -1003,21 +1006,11 @@
 }
 
 .receptionist-occupant-document {
-  display: grid;
+  display: flex;
   align-items: center;
   min-height: 0;
-  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 3px;
   min-width: 0;
-}
-
-.receptionist-occupant-document input {
-  width: 100%;
-  min-width: 0;
-}
-
-.receptionist-document-field .receptionist-occupant-document {
-  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .receptionist-occupant-document button {
@@ -1035,6 +1028,33 @@
   white-space: nowrap;
   cursor: pointer;
 }
+
+.receptionist-occupant-document .receptionist-document-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  padding: 0;
+}
+
+.receptionist-document-icon svg { width: 16px; height: 16px; }
+.receptionist-document-icon:disabled { opacity: 0.55; cursor: default; }
+
+.receptionist-static-dashboard [aria-invalid="true"] {
+  border-color: #b52620;
+  outline: 1px solid #b52620;
+  background-color: #fff0ef;
+}
+
+.receptionist-booking-validation {
+  max-width: calc(100vw - 32px);
+  padding: 18px;
+  border: 1px solid #b9cbb4;
+  border-radius: 8px;
+  color: #253528;
+}
+
+.receptionist-booking-validation::backdrop { background: rgb(24 38 28 / 55%); }
+.receptionist-booking-validation h2 { margin: 0; font-size: 18px; }
 
 .receptionist-payment-summary {
   display: grid;
@@ -1103,20 +1123,6 @@
   height: 36px;
 }
 
-.receptionist-payment-panel .receptionist-verification {
-  flex: 0 0 auto;
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-  margin-top: 0;
-  color: #263327;
-}
-
-.receptionist-verification input {
-  width: 16px;
-  height: 16px;
-}
-
 .receptionist-static-actions {
   justify-content: flex-end;
   padding: 8px 10px;
@@ -1126,10 +1132,6 @@
   margin-right: auto;
   color: #8a4b45;
   font-weight: 700;
-}
-
-.receptionist-static-actions > span.verified {
-  color: #355d3b;
 }
 
 .receptionist-static-actions button {

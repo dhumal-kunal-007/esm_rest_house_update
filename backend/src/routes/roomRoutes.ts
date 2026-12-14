@@ -1,6 +1,5 @@
 import { Router } from "express";
 import { pool } from "../config/db.js";
-import { BOOKING_CHECK_OUT_TIME } from "../services/bookingSchedule.js";
 
 const router = Router();
 const AUTHORITY_ROLES = [
@@ -1655,6 +1654,7 @@ router.get("/", async (req, res) => {
             `
             SELECT
               a.room_id,
+              a.bed_id,
               a.id AS allotment_id,
               a.allotment_status,
               b.booking_reference,
@@ -1666,6 +1666,7 @@ router.get("/", async (req, res) => {
               sm.full_name AS booking_person_name,
               sm.mobile_number AS booking_person_mobile,
               g.address AS guest_address,
+              NULLIF(wp.progress_data ->> 'check_in_time', '') AS expected_check_in_time,
               NULLIF(
                 wp.progress_data ->> 'expected_check_out_time',
                 ''
@@ -1718,7 +1719,7 @@ router.get("/", async (req, res) => {
               AND (
                 $2::date IS NULL
                 OR (
-                  COALESCE(ci.check_in_time::date, b.check_in_date) < $3::date
+                  COALESCE(ci.check_in_time::date, b.check_in_date) < GREATEST($3::date, $2::date + 1)
                   AND GREATEST(
                     b.expected_check_out_date,
                     b.check_in_date + 1
@@ -1729,6 +1730,7 @@ router.get("/", async (req, res) => {
             UNION ALL
             SELECT
               ba.room_id,
+              ba.bed_id,
               NULL,
               'ACCEPTED',
               b.booking_reference,
@@ -1740,6 +1742,7 @@ router.get("/", async (req, res) => {
               sm.full_name,
               sm.mobile_number,
               g.address,
+              NULLIF(wp.progress_data ->> 'check_in_time', ''),
               NULLIF(wp.progress_data ->> 'expected_check_out_time', ''),
               NULL,
               NULL,
@@ -1750,7 +1753,7 @@ router.get("/", async (req, res) => {
             LEFT JOIN booking_service_members sm ON sm.booking_id = b.id
             LEFT JOIN booking_workflow_progress wp ON wp.booking_id = b.id
             WHERE ba.room_id = ANY($1::uuid[])
-              AND ba.bed_id IS NULL
+              AND ($2::date IS NOT NULL OR ba.bed_id IS NULL)
               AND ba.acceptance_status = 'ACCEPTED'
               AND b.approval_status <> 'REJECTED'
               AND b.booking_status NOT IN ('CHECKED_OUT', 'CANCELLED', 'REJECTED')
@@ -1762,6 +1765,9 @@ router.get("/", async (req, res) => {
                 SELECT 1 FROM allotments a
                 WHERE a.booking_id = ba.booking_id AND a.room_id = ba.room_id
                   AND a.guest_id IS NOT DISTINCT FROM ba.guest_id
+                  AND a.bed_id IS NOT DISTINCT FROM ba.bed_id
+                  AND a.allotment_status = 'ALLOTTED'
+                  AND NOT EXISTS (SELECT 1 FROM check_outs co WHERE co.allotment_id = a.id)
               )
             ORDER BY room_id, check_in_time DESC NULLS LAST, booking_reference, guest_name
             `,
@@ -1797,6 +1803,13 @@ router.get("/", async (req, res) => {
     const rooms = [];
 
     for (const room of result.rows) {
+      const roomAssignments = assignmentsByRoom.get(room.id) ?? [];
+      const isDepartingOnArrival = (assignment: (typeof roomAssignments)[number]) =>
+        requestedDates.checkIn !== null && Boolean(assignment.actual_check_in_at) &&
+        assignment.expected_check_out_date === requestedDates.checkIn &&
+        assignment.check_in_date < requestedDates.checkIn;
+      const overlappingAssignments = roomAssignments.filter((assignment) => !isDepartingOnArrival(assignment));
+      const isBedRoom = ["DM", "DORMITORY", "HALL"].includes(String(room.category_name ?? "").trim().toUpperCase());
       /*
       -----------------------------------------------------
       CURRENT CHECKED-IN GUESTS
@@ -2074,7 +2087,7 @@ router.get("/", async (req, res) => {
       */
 
       else if (
-        activeAllotmentCount > 0
+        activeAllotmentCount > 0 || (isBedRoom && requestedDates.checkIn && overlappingAssignments.length > 0)
       ) {
         calculatedRoomStatus =
           "RESERVED";
@@ -2137,7 +2150,7 @@ router.get("/", async (req, res) => {
       -----------------------------------------------------
       */
 
-      const activeBedResult =
+      const activeBedResult = requestedDates.checkIn ? { rows: overlappingAssignments } :
         await pool.query(
           `
           SELECT
@@ -2177,14 +2190,12 @@ router.get("/", async (req, res) => {
       -----------------------------------------------------
       */
 
-      const availableBeds = beds.filter(
-        (bed) =>
-          String(
-            bed.bed_status
-          ).toUpperCase() ===
-            "AVAILABLE" &&
-          !activeBedIds.has(bed.id)
-      );
+      const availableBeds = beds.filter((bed) => {
+        const status = String(bed.bed_status).toUpperCase();
+        return !activeBedIds.has(bed.id) && (requestedDates.checkIn
+          ? !["NEEDS_CLEANING", "NEEDS CLEANING", "CLEANING", "OUT", "OUT_OF_SERVICE", "OUT OF SERVICE"].includes(status)
+          : status === "AVAILABLE");
+      });
 
       /*
       -----------------------------------------------------
@@ -2207,6 +2218,10 @@ router.get("/", async (req, res) => {
 
       let availableBedCount =
         availableBeds.length;
+
+      if (isBedRoom && requestedDates.checkIn && overlappingAssignments.some((assignment) => assignment.bed_id === null)) {
+        availableBedCount = 0;
+      }
 
       const roomLevelCategory =
         String(
@@ -2238,12 +2253,6 @@ router.get("/", async (req, res) => {
       -----------------------------------------------------
       */
 
-      const roomAssignments = assignmentsByRoom.get(room.id) ?? [];
-      const isDepartingOnArrival = (assignment: (typeof roomAssignments)[number]) =>
-        requestedDates.checkIn !== null && Boolean(assignment.actual_check_in_at) &&
-        assignment.expected_check_out_date === requestedDates.checkIn &&
-        assignment.check_in_date < requestedDates.checkIn;
-
       rooms.push({
         ...room,
 
@@ -2272,11 +2281,8 @@ router.get("/", async (req, res) => {
         active_allotment_count:
           activeAllotmentCount,
 
-        assignments: roomAssignments.filter((assignment) => !isDepartingOnArrival(assignment)),
-        departing_assignments: roomAssignments.filter(isDepartingOnArrival).map((assignment) => ({
-          ...assignment,
-          expected_check_out_time: BOOKING_CHECK_OUT_TIME,
-        })),
+        assignments: overlappingAssignments,
+        departing_assignments: roomAssignments.filter(isDepartingOnArrival),
 
         current_status:
           room.room_status === "STORE"
@@ -2894,6 +2900,7 @@ router.get(
             assignment.expected_check_out_date,
             assignment.check_in_time,
             assignment.actual_check_in_at,
+            assignment.expected_check_in_time,
             assignment.expected_check_out_time,
             assignment.departing_on_arrival,
             b.is_active
@@ -2914,9 +2921,8 @@ router.get(
               bk.expected_check_out_date::text,
               ci.check_in_time,
               to_char(ci.check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS actual_check_in_at,
-              CASE WHEN checkout.departing_on_arrival THEN '${BOOKING_CHECK_OUT_TIME}'
-                ELSE NULLIF(wp.progress_data ->> 'expected_check_out_time', '')
-              END AS expected_check_out_time,
+              NULLIF(wp.progress_data ->> 'check_in_time', '') AS expected_check_in_time,
+              NULLIF(wp.progress_data ->> 'expected_check_out_time', '') AS expected_check_out_time,
               checkout.departing_on_arrival
             FROM (
               SELECT a.id AS allotment_id, a.booking_id, a.guest_id, a.allotted_at AS selected_at

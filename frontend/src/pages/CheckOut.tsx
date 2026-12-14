@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../api";
+import { formatActualStay, formatExpectedStay } from "../stayTimes";
 import { checkoutTypeFor, needsCheckoutRefundDecision, type CheckoutType } from "../checkoutTiming";
 import { getWhatsAppChatUrl } from "../whatsapp";
 import BrandLogo from "../components/BrandLogo";
@@ -45,6 +46,7 @@ interface EligibleGuest {
   allotment_status: string;
   check_in_id?: string;
   check_in_time?: string;
+  actual_check_in_at?: string | null;
   check_in_status:
     | "NOT_CHECKED_IN"
     | "CHECKED_IN";
@@ -83,6 +85,8 @@ interface PendingBill {
   bed_number?: number | null;
   check_in_date: string;
   expected_check_out_date: string;
+  expected_check_out_time?: string | null;
+  actual_check_in_at?: string | null;
   has_delayed_checkout?: boolean;
 }
 
@@ -738,6 +742,8 @@ const CheckOut: React.FC<CheckOutProps> = ({
       bed_number: pendingBill.bed_number,
       check_in_date: pendingBill.check_in_date,
       expected_check_out_date: pendingBill.expected_check_out_date,
+      expected_check_out_time: pendingBill.expected_check_out_time,
+      actual_check_in_at: pendingBill.actual_check_in_at,
       allotment_status: "ALLOTTED",
       check_in_id: "",
       check_in_time: "",
@@ -2180,11 +2186,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                               16,
                           }}
                         >
-                          {new Date(
-                            guest.check_in_date
-                          ).toLocaleDateString(
-                            "en-IN"
-                          )}
+                          {formatActualStay(guest.actual_check_in_at)}
                         </td>
 
                         <td
@@ -2193,7 +2195,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                               16,
                           }}
                         >
-                          {formatExpectedCheckout(
+                          {formatExpectedStay(
                             guest.expected_check_out_date,
                             guest.expected_check_out_time
                           )}
@@ -2392,21 +2394,13 @@ const CheckOut: React.FC<CheckOutProps> = ({
               />
 
               <InfoCard
-                label="CHECK-IN"
-                value={new Date(
-                  selectedGuest.check_in_date
-                ).toLocaleDateString(
-                  "en-IN"
-                )}
+                label="ACTUAL CHECK-IN"
+                value={formatActualStay(selectedGuest.actual_check_in_at)}
               />
 
               <InfoCard
                 label="EXPECTED CHECK-OUT"
-                value={new Date(
-                  selectedGuest.expected_check_out_date
-                ).toLocaleDateString(
-                  "en-IN"
-                )}
+                value={formatExpectedStay(selectedGuest.expected_check_out_date, selectedGuest.expected_check_out_time)}
               />
             </div>
 
@@ -3599,33 +3593,22 @@ const CheckOut: React.FC<CheckOutProps> = ({
                       <p>Category: {generatedBill.category_name || "—"}</p>
                       {generatedBill.accommodation_rate_details?.length ? (
                         <div className="final-bill-stay-times">
-                          {(generatedBill.accommodation_type === "DORMITORY"
-                            ? generatedBill.accommodation_rate_details
-                            : generatedBill.accommodation_rate_details.slice(0, 1)
-                          ).map(
+                          {generatedBill.accommodation_rate_details.map(
                             (detail, index) => (
                               <div
                                 className="final-bill-stay-entry"
                                 key={`${detail.room_number}-${detail.bed_number}-${detail.guest_name}-${index}`}
                               >
                                 <p className="final-bill-stay-check-in">
-                                  {generatedBill.accommodation_type === "DORMITORY" && (
-                                    <strong>{detail.guest_name}: </strong>
+                                  {detail.bed_number != null && (
+                                    <strong>{detail.room_number} / Bed {detail.bed_number}{detail.guest_name ? ` · ${detail.guest_name}` : ""}<br /></strong>
                                   )}
-                                  <strong>Check-in:</strong>{" "}
-                                  {detail.check_in_at ||
-                                    formatBillDate(
-                                      detail.check_in_date ||
-                                        generatedBill.check_in_date
-                                    )}
+                                  <strong>Actual Check-in:</strong>{" "}
+                                  {detail.check_in_at || "Not available"}
                                 </p>
                                 <p className="final-bill-stay-check-out">
-                                  <strong>Check-out:</strong>{" "}
-                                  {detail.check_out_at ||
-                                    formatBillDate(
-                                      detail.check_out_date ||
-                                        generatedBill.check_out_time
-                                    )}
+                                  <strong>Actual Check-out:</strong>{" "}
+                                  {detail.check_out_at || "Not available"}
                                 </p>
                               </div>
                             )
@@ -3947,23 +3930,6 @@ const formatBillDate = (value?: string) => {
   }
 
   return `${day}/${month}/${year}`;
-};
-
-const formatExpectedCheckout = (
-  date: string,
-  time?: string | null
-) => {
-  const formattedDate = new Date(date).toLocaleDateString("en-IN");
-  if (!time || !/^\d{2}:\d{2}$/.test(time)) {
-    return formattedDate;
-  }
-
-  const [hours, minutes] = time.split(":").map(Number);
-  const formattedTime = new Date(2000, 0, 1, hours, minutes).toLocaleTimeString("en-IN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return `${formattedDate} · ${formattedTime}`;
 };
 
 // ---------------------------------------------------------

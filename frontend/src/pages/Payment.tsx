@@ -37,6 +37,7 @@ export interface PaymentData {
   transactionNumber: string;
 
   paymentDate: string;
+  chequeDate?: string;
 
   remarks: string;
 }
@@ -124,6 +125,7 @@ function Payment({
   onBack,
   onContinue,
 }: PaymentProps) {
+  const [chequeDate, setChequeDate] = useState("");
 
   const {
     language,
@@ -463,6 +465,11 @@ function Payment({
       return false;
     }
 
+    if (paymentMethod === "CHEQUE" && !chequeDate) {
+      window.alert(tr("Please enter the cheque date.", "कृपया धनादेशाची तारीख भरा."));
+      return false;
+    }
+
     return true;
   };
 
@@ -499,6 +506,7 @@ function Payment({
           transactionNumber.trim(),
 
         paymentDate,
+        chequeDate: paymentMethod === "CHEQUE" ? chequeDate : undefined,
 
         remarks:
           remarks.trim(),
@@ -1171,7 +1179,7 @@ function Payment({
           <div className="form-field">
 
             <label>
-              {paymentMethod ===
+              {paymentMethod === "CHEQUE" ? tr("Cheque No. *", "धनादेश क्रमांक *") : paymentMethod ===
                 "CASH"
                 ? tr(
                     "Transaction / Reference No.",
@@ -1208,6 +1216,11 @@ function Payment({
 
           </div>
 
+
+          {paymentMethod === "CHEQUE" && <label className="form-field">
+            {tr("Cheque Date *", "धनादेशाची तारीख *")}
+            <input type="date" value={chequeDate} required onChange={(event) => setChequeDate(event.target.value)} />
+          </label>}
 
           {/* PAYMENT DATE */}
 

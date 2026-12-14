@@ -77,8 +77,8 @@ export default function BookingApplicationPrint({
         <h2>Stay details</h2>
         <dl className="application-stay">
           <Field label="Room" value={room} />
-          <Field label="Check-in" value={checkIn} />
-          <Field label="Check-out" value={checkOut} />
+          <Field label="Expected Check-in" value={checkIn} />
+          <Field label="Expected Check-out" value={checkOut} />
           <Field label="Stay days" value={Number.isFinite(stayDays) ? String(stayDays) : ""} />
         </dl>
       </section>

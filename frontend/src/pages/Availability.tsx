@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import "../App.css";
 import { apiFetch } from "../api";
+import { formatActualStay, formatExpectedStay } from "../stayTimes";
 
 import type { AccommodationCategory, UserRole } from "../App";
 import type { BookingDraft } from "./Booking";
@@ -68,7 +69,9 @@ interface RoomAssignment {
   mobile_number: string | null;
   check_in_date: string;
   expected_check_out_date: string;
-  check_in_time: string | null;
+  actual_check_in_at?: string | null;
+  expected_check_in_time?: string | null;
+  expected_check_out_time?: string | null;
   check_in_status: string;
 }
 
@@ -3187,15 +3190,13 @@ function Availability({
                         <strong>{tr("Check-in status", "प्रवेश स्थिती")}:</strong>{" "}
                         {assignment.check_in_status}
                       </p>
-                      {assignment.check_in_time && (
-                        <p>
-                          <strong>{tr("Checked in", "प्रवेश वेळ")}:</strong>{" "}
-                          {new Date(assignment.check_in_time).toLocaleString()}
-                        </p>
-                      )}
+                      <p>
+                        <strong>{assignment.actual_check_in_at ? tr("Actual check-in", "प्रत्यक्ष प्रवेश वेळ") : tr("Expected check-in", "अपेक्षित प्रवेश वेळ")}:</strong>{" "}
+                        {assignment.actual_check_in_at ? formatActualStay(assignment.actual_check_in_at) : formatExpectedStay(assignment.check_in_date, assignment.expected_check_in_time)}
+                      </p>
                       <p>
                         <strong>{tr("Expected checkout", "अपेक्षित निर्गमन")}:</strong>{" "}
-                        {assignment.expected_check_out_date}
+                        {formatExpectedStay(assignment.expected_check_out_date, assignment.expected_check_out_time)}
                       </p>
                     </article>
                   ))

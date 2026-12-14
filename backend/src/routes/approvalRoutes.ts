@@ -140,6 +140,8 @@ router.get(
                         bk.booking_date,
                         bk.check_in_date,
                         bk.expected_check_out_date,
+                        wp.progress_data ->> 'check_in_time' AS expected_check_in_time,
+                        wp.progress_data ->> 'expected_check_out_time' AS expected_check_out_time,
                         bk.number_of_guests,
                         bk.booking_status,
                         bk.approval_status,
@@ -187,6 +189,8 @@ router.get(
                         creator.username AS created_by_username
 
                     FROM bookings bk
+
+                    LEFT JOIN booking_workflow_progress wp ON wp.booking_id = bk.id
 
                     INNER JOIN booking_pricing bp
                         ON bp.booking_id = bk.id

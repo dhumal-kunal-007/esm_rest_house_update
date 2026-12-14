@@ -8,6 +8,7 @@ import {
 import "../App.css";
 import BrandLogo from "../components/BrandLogo";
 import { apiFetch } from "../api";
+import { formatExpectedStay } from "../stayTimes";
 
 import type { User } from "../App";
 import { useLanguage } from "../i18n/LanguageContext";
@@ -23,6 +24,8 @@ interface ApprovalRecord {
   booking_date: string;
   check_in_date: string;
   expected_check_out_date: string;
+  expected_check_in_time?: string | null;
+  expected_check_out_time?: string | null;
   number_of_guests: number;
   booking_status: string;
   approval_status: string;
@@ -275,37 +278,6 @@ function Approval({
         })
       );
     }, [approvals]);
-
-  /* =======================================================
-     DATE FORMAT
-  ======================================================= */
-
-  const formatDate = (
-    value: string
-  ) => {
-    if (!value) {
-      return "-";
-    }
-
-    const date = new Date(value);
-
-    if (
-      Number.isNaN(
-        date.getTime()
-      )
-    ) {
-      return value;
-    }
-
-    return date.toLocaleDateString(
-      isMarathi ? "mr-IN" : "en-IN",
-      {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-      }
-    );
-  };
 
   /* =======================================================
      ROLE LABEL
@@ -904,9 +876,7 @@ function Approval({
                           </span>
 
                           <strong>
-                            {formatDate(
-                              booking.check_in_date
-                            )}
+                            {formatExpectedStay(booking.check_in_date, booking.expected_check_in_time)}
                           </strong>
                         </div>
 
@@ -919,9 +889,7 @@ function Approval({
                           </span>
 
                           <strong>
-                            {formatDate(
-                              booking.expected_check_out_date
-                            )}
+                            {formatExpectedStay(booking.expected_check_out_date, booking.expected_check_out_time)}
                           </strong>
                         </div>
 

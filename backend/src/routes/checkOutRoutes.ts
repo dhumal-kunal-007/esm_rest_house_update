@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { pool } from "../config/db.js";
 import { calculateDelayedCheckoutFine } from "../services/delayedCheckoutFine.js";
 import { queueCheckoutEmail, wakeCheckoutMailer } from "../services/checkoutEmailQueue.js";
-import { BOOKING_CHECK_OUT_TIME } from "../services/bookingSchedule.js";
+import { BOOKING_CHECK_OUT_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 import { getCheckoutWindow } from "../services/checkoutWindow.js";
 
 const router = express.Router();
@@ -47,6 +47,8 @@ router.get(
                     bd.bed_number,
                     b.check_in_date,
                     b.expected_check_out_date,
+                    TO_CHAR(arrival.check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS actual_check_in_at,
+                    stay.progress_data ->> 'expected_check_out_time' AS expected_check_out_time,
                     EXISTS (
                         SELECT 1
                         FROM check_outs delayed_co
@@ -64,6 +66,8 @@ router.get(
                     ON g.id = co.guest_id
                 LEFT JOIN beds bd
                     ON bd.id = a.bed_id
+                LEFT JOIN check_ins arrival ON arrival.allotment_id = a.id
+                LEFT JOIN booking_workflow_progress stay ON stay.booking_id = b.id
                 LEFT JOIN booking_service_members sm
                     ON sm.booking_id = b.id
                 LEFT JOIN booking_pricing bp
@@ -149,6 +153,7 @@ router.get(
 
                     b.check_in_date::text,
                     b.expected_check_out_date::text,
+                    COALESCE(NULLIF(stay.progress_data ->> 'expected_check_out_time', ''), '${BOOKING_CHECK_OUT_TIME}') AS expected_check_out_time,
                     CURRENT_TIMESTAMP AS quoted_at,
 
                     a.allotment_status,
@@ -198,6 +203,8 @@ router.get(
 
                 INNER JOIN bookings b
                     ON b.id = a.booking_id
+
+                LEFT JOIN booking_workflow_progress stay ON stay.booking_id = b.id
 
                 LEFT JOIN booking_service_members sm
                     ON sm.booking_id = b.id
@@ -266,7 +273,6 @@ router.get(
 
                 return {
                     ...guest,
-                    expected_check_out_time: BOOKING_CHECK_OUT_TIME,
                     is_early_checkout: window.type === "PRE_CHECKOUT",
                     is_late_checkout: isLate,
                     is_checkout_grace_period: window.inGracePeriod,
@@ -506,7 +512,7 @@ router.post(
                         booking_id, guest_id, allotment_id, check_out_time, checked_out_by, remarks, checkout_type,
                         delayed_checkout_hourly_rate
                     )
-                    VALUES ($1, $2, $3, CURRENT_TIMESTAMP, $4, $5, $6, $7)
+                    VALUES ($1, $2, $3, CURRENT_TIMESTAMP AT TIME ZONE '${BOOKING_TIME_ZONE}', $4, $5, $6, $7)
                     RETURNING id, booking_id, guest_id, allotment_id, check_out_time, checked_out_by, remarks
                     `,
                     [
@@ -1018,7 +1024,7 @@ router.post(
                         $1,
                         $2,
                         $3,
-                        CURRENT_TIMESTAMP,
+                        CURRENT_TIMESTAMP AT TIME ZONE '${BOOKING_TIME_ZONE}',
                         $4,
                         $5,
                         $6,

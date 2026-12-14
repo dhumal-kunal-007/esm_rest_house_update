@@ -1119,13 +1119,15 @@ function AppContent() {
 
       let createdBookingId: string | null = null;
       let createdBookingReference: string | null = null;
-      let paymentRecorded = false;
+      let paymentAttempted = false;
 
       try {
         const bookingPayload = {
             booking_type: booking.bookingType,
             check_in_date: booking.checkIn.split("T")[0],
             expected_check_out_date: booking.checkOut.split("T")[0],
+            check_in_time: booking.checkIn.slice(11, 16),
+            expected_check_out_time: booking.checkOut.slice(11, 16),
             number_of_guests: booking.guests.length,
             purpose_of_visit: null,
             special_requirements: null,
@@ -1320,27 +1322,38 @@ function AppContent() {
           }
         );
 
-        const paymentDate = new Date().toISOString().slice(0, 10);
+        const paymentDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", dateStyle: "short" }).format(new Date());
+        // Keep the booking if the payment response is lost after the server commits it.
+        paymentAttempted = true;
         const paymentData = await requestJson(
           "http://localhost:5000/api/payments",
           "POST",
           {
             booking_id: bookingId,
             guest_id: guestIds[0],
-            amount,
+            amount: details.paymentMethod === "CASH" ? details.cashAmountReceived ?? amount : amount,
             payment_method: details.paymentMethod,
             transaction_number: details.transactionNumber || null,
             payment_date: paymentDate,
+            cheque_date: details.chequeDate || null,
             remarks: "Receptionist direct booking payment.",
             received_by: loggedInUser.id,
           }
         );
         const paymentId =
           paymentData.payment?.id || paymentData.payment_id || paymentData.id;
-        paymentRecorded = true;
         if (!paymentId) {
           throw new Error("Payment was recorded but its ID was not returned.");
         }
+
+        await requestJson("http://localhost:5000/api/invoices", "POST", {
+          booking_id: bookingId,
+          payment_id: paymentId,
+          invoice_type: details.invoiceType ?? "CASH_MEMO",
+          invoice_date: details.invoiceDate || paymentDate,
+          amount: Number(paymentData.payment.amount),
+          generated_by: loggedInUser.id,
+        });
 
         await handleResumeBooking(bookingId);
         if (localDocumentSaveError) {
@@ -1356,20 +1369,17 @@ function AppContent() {
           error instanceof Error
             ? error.message
             : "The direct booking could not be completed.";
-        const paidBookingId = paymentRecorded ? createdBookingId : null;
-        if (paidBookingId) {
+        if (paymentAttempted && createdBookingId) {
+          const bookingId = createdBookingId;
           setModal({
             type: "error",
-            title: "Payment Recorded, Booking Incomplete",
-            message: `Payment was saved for booking ${createdBookingReference ?? paidBookingId}. Select OK to resume this booking. ${failureMessage}`,
-            onCloseAction: () => void handleResumeBooking(paidBookingId),
+            title: "Continue Booking",
+            message: `Booking ${createdBookingReference ?? bookingId} is saved. Select OK to resume from its latest payment or invoice step. ${failureMessage}`,
+            onCloseAction: () => void handleResumeBooking(bookingId),
           });
           return false;
         }
-        if (
-          createdBookingId &&
-          !paymentRecorded
-        ) {
+        if (createdBookingId) {
           try {
             await requestJson(
               `http://localhost:5000/api/bookings/${createdBookingId}`,
@@ -1406,6 +1416,9 @@ function AppContent() {
                 expected_check_out_date:
                   bookingToSave.checkOut
                     .split("T")[0],
+
+                check_in_time: bookingToSave.checkIn.slice(11, 16),
+                expected_check_out_time: bookingToSave.checkOut.slice(11, 16),
 
                 number_of_guests:
                   bookingToSave.guests.length,
@@ -1707,8 +1720,6 @@ function AppContent() {
           ...(bookingRemainsApproved
             ? {}
             : { availability_selections: retainedSelections }),
-          check_in_time: bookingToSave.checkIn.slice(11, 16),
-          expected_check_out_time: bookingToSave.checkOut.slice(11, 16),
         }
       );
 
@@ -1902,6 +1913,8 @@ function AppContent() {
           mobile: String(savedBooking.service_member?.mobile ?? ""),
           address: String(savedBooking.service_member?.address ?? ""),
           structuredAddress: savedBooking.service_member?.structured_address ?? null,
+          applicantType: savedBooking.service_member?.applicant_type ?? undefined,
+          email: savedBooking.service_member?.email ?? undefined,
           aadhaar: "",
         },
         guests,
@@ -3061,6 +3074,7 @@ console.log(
                 null,
               payment_date:
                 payment.paymentDate,
+              cheque_date: payment.chequeDate || null,
               remarks:
                 payment.remarks || null,
               received_by:
@@ -3786,6 +3800,8 @@ const handleRoomLockedContinue = async (
             onDailyReport={() => openReceptionistMenuPage("daily-report")}
             onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
             onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
+            resumeBookingId={receptionistResumeId}
+            onLeaveResume={() => setReceptionistResumeId("")}
             onDirectContinue={handleBookingContinue}
           />
           {renderModal()}

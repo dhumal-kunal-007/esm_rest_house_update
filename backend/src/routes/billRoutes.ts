@@ -586,14 +586,8 @@ router.post(
             MAX(acceptance.guest_type) AS guest_type,
             MIN(ci.check_in_time AT TIME ZONE 'Asia/Kolkata')::date AS check_in_date,
             MAX(co.check_out_time AT TIME ZONE 'Asia/Kolkata')::date AS check_out_date,
-            TO_CHAR(
-              MIN(ci.check_in_time AT TIME ZONE 'Asia/Kolkata'),
-              'DD/MM/YYYY HH12:MI AM'
-            ) AS check_in_at,
-            TO_CHAR(
-              MAX(co.check_out_time AT TIME ZONE 'Asia/Kolkata'),
-              'DD/MM/YYYY HH12:MI AM'
-            ) AS check_out_at,
+            MIN(ci.check_in_time) AS actual_check_in,
+            MAX(co.check_out_time) AS actual_check_out,
             MAX(
               COALESCE(
                 legacy_rate.daily_rate,
@@ -659,8 +653,8 @@ router.post(
                 'guest_type', guest_type,
                 'check_in_date', check_in_date,
                 'check_out_date', check_out_date,
-                'check_in_at', check_in_at,
-                'check_out_at', check_out_at,
+                'check_in_at', TO_CHAR(actual_check_in, 'DD/MM/YYYY HH12:MI:SS AM'),
+                'check_out_at', TO_CHAR(actual_check_out, 'DD/MM/YYYY HH12:MI:SS AM'),
                 'daily_rate', daily_rate,
                 'stay_days', GREATEST(1, check_out_date - check_in_date),
                 'amount',

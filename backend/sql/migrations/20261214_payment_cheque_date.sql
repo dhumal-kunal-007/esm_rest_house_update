@@ -1,0 +1,5 @@
+BEGIN;
+
+ALTER TABLE public.payments ADD COLUMN IF NOT EXISTS cheque_date DATE;
+
+COMMIT;

@@ -109,6 +109,10 @@ export interface DirectBookingDetails {
   roomIdsByIndex?: string[];
   requiresAuthorityApproval?: boolean;
   paymentMethod: "CASH" | "UPI" | "CHEQUE";
+  cashAmountReceived?: number;
+  chequeDate?: string;
+  invoiceType?: "CASH_MEMO" | "CREDIT_MEMO";
+  invoiceDate?: string;
   paymentReceived: boolean;
   transactionNumber: string;
   roomCategory: string;
@@ -250,59 +254,13 @@ interface BookingProps {
    DATE HELPERS
 ================================== */
 
-const getTodayDate = (): string => {
-  const now = new Date();
+const getTodayDate = (): string =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", dateStyle: "short" }).format();
 
-  const year =
-    now.getFullYear();
-
-  const month =
-    String(
-      now.getMonth() + 1
-    ).padStart(
-      2,
-      "0"
-    );
-
-  const day =
-    String(
-      now.getDate()
-    ).padStart(
-      2,
-      "0"
-    );
-
-  return `${year}-${month}-${day}`;
-};
-
-const getTomorrowDate = (): string => {
-  const tomorrow =
-    new Date();
-
-  tomorrow.setDate(
-    tomorrow.getDate() + 1
-  );
-
-  const year =
-    tomorrow.getFullYear();
-
-  const month =
-    String(
-      tomorrow.getMonth() + 1
-    ).padStart(
-      2,
-      "0"
-    );
-
-  const day =
-    String(
-      tomorrow.getDate()
-    ).padStart(
-      2,
-      "0"
-    );
-
-  return `${year}-${month}-${day}`;
+const getTomorrowDate = (today: string): string => {
+  const tomorrow = new Date(`${today}T00:00:00Z`);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  return tomorrow.toISOString().slice(0, 10);
 };
 
 const createDateTime = (
@@ -407,7 +365,7 @@ function Booking({
     getTodayDate();
 
   const tomorrow =
-    getTomorrowDate();
+    getTomorrowDate(today);
 
   /* =================================
      BOOKING TYPE
@@ -490,6 +448,8 @@ function Booking({
     useState<DirectBookingDetails["paymentMethod"]>("CASH");
   const [directPaymentReceived, setDirectPaymentReceived] = useState(true);
   const [directTransactionNumber, setDirectTransactionNumber] = useState("");
+  const [directCashReceived, setDirectCashReceived] = useState("");
+  const [directChequeDate, setDirectChequeDate] = useState("");
   const [showInlineCheckIn, setShowInlineCheckIn] = useState(false);
   const [showInlineCheckOut, setShowInlineCheckOut] = useState(false);
   const [checkIn, setCheckIn] = useState(
@@ -1382,14 +1342,14 @@ function Booking({
       value &&
       bookingType ===
       "ADVANCE" &&
-      selectedDate <=
+      selectedDate <
       today
     ) {
       setCheckIn(selectedValue);
       setCheckInError(
         tr(
-          `ADVANCE booking must start from tomorrow (${tomorrow}) or later.`,
-          `ADVANCE बुकिंग उद्यापासून (${tomorrow}) किंवा त्यानंतरची असली पाहिजे.`
+          `ADVANCE booking must start today (${today}) or later.`,
+          `ADVANCE बुकिंग आजपासून (${today}) किंवा त्यानंतरची असली पाहिजे.`
         )
       );
       return;
@@ -1552,13 +1512,13 @@ function Booking({
     if (
       bookingType ===
       "ADVANCE" &&
-      selectedCheckInDate <=
+      selectedCheckInDate <
       today
     ) {
       showValidationMessage(
         tr(
-          `ADVANCE booking must start from tomorrow (${tomorrow}) or later.`,
-          `ADVANCE बुकिंग उद्यापासून (${tomorrow}) किंवा त्यानंतरची असली पाहिजे.`
+          `ADVANCE booking must start today (${today}) or later.`,
+          `ADVANCE बुकिंग आजपासून (${today}) किंवा त्यानंतरची असली पाहिजे.`
         )
       );
 
@@ -1661,6 +1621,14 @@ function Booking({
         showValidationMessage(
           tr("Enter the payment transaction or cheque number.", "पेमेंट व्यवहार किंवा धनादेश क्रमांक प्रविष्ट करा.")
         );
+        return false;
+      }
+      if (directPaymentMethod === "CASH" && !(Number(directCashReceived) > 0 && Number(directCashReceived) <= directTotal)) {
+        showValidationMessage(tr("Enter a valid cash amount received.", "प्राप्त झालेली रोख रक्कम भरा."));
+        return false;
+      }
+      if (directPaymentMethod === "CHEQUE" && !directChequeDate) {
+        showValidationMessage(tr("Enter the cheque date.", "धनादेशाची तारीख भरा."));
         return false;
       }
     }
@@ -1798,6 +1766,8 @@ function Booking({
         paymentMethod: directPaymentMethod,
         paymentReceived: directPaymentReceived,
         transactionNumber: directTransactionNumber,
+        cashAmountReceived: directPaymentMethod === "CASH" ? Number(directCashReceived) : undefined,
+        chequeDate: directPaymentMethod === "CHEQUE" ? directChequeDate : undefined,
         roomCategory: selectedDirectRoom?.category_name ?? "",
       });
       return;
@@ -2408,7 +2378,7 @@ function Booking({
                 {tr(
                   "CHECK-IN",
                   "चेक-इन"
-                )}: {tomorrow}{" "}
+                )}: {today}{" "}
                 {tr(
                   "OR LATER",
                   "किंवा त्यानंतर"
@@ -2439,7 +2409,7 @@ function Booking({
               <input
                 type="date"
                 value={getDatePart(checkIn)}
-                min={bookingType === "CURRENT" ? today : tomorrow}
+                min={today}
                 onChange={(event) => handleCheckInChange(event.target.value)}
               />
             </label>
@@ -2627,6 +2597,14 @@ function Booking({
                 />
               </label>
             )}
+            {directPaymentMethod === "CASH" && <label className="form-field">
+              {tr("Amount Received *", "प्राप्त रक्कम *")}
+              <input type="number" min="0.01" step="0.01" max={directTotal} required value={directCashReceived} onChange={(event) => setDirectCashReceived(event.target.value)} />
+            </label>}
+            {directPaymentMethod === "CHEQUE" && <label className="form-field">
+              {tr("Cheque Date *", "धनादेशाची तारीख *")}
+              <input type="date" required value={directChequeDate} onChange={(event) => setDirectChequeDate(event.target.value)} />
+            </label>}
             <div className="receptionist-summary-tile receptionist-summary-total">
               <span>{tr("Amount to Receive", "प्राप्त करावयाची रक्कम")}</span>
               <strong>{Number.isFinite(directTotal) ? `₹ ${directTotal.toLocaleString("en-IN")}` : "—"}</strong>
@@ -3743,8 +3721,8 @@ function Booking({
                     `चेक-इन आजच्या तारखेला असणे आवश्यक आहे (${today}).`
                   )
                 : tr(
-                    `Check-in must be ${tomorrow} or later.`,
-                    `चेक-इन ${tomorrow} किंवा त्यानंतर असणे आवश्यक आहे.`
+                    `Check-in must be ${today} or later.`,
+                    `चेक-इन ${today} किंवा त्यानंतर असणे आवश्यक आहे.`
                   )}
             </div>
 
@@ -3790,12 +3768,7 @@ function Booking({
 
             <input
               type="date"
-              min={
-                bookingType ===
-                "CURRENT"
-                  ? today
-                  : tomorrow
-              }
+              min={today}
               max={
                 bookingType ===
                 "CURRENT"
@@ -3857,8 +3830,8 @@ function Booking({
                     `फक्त आज: ${today}`
                   )
                 : tr(
-                    `Tomorrow onward: ${tomorrow} or later`,
-                    `उद्यापासून: ${tomorrow} किंवा त्यानंतर`
+                    `Today onward: ${today} or later`,
+                    `आजपासून: ${today} किंवा त्यानंतर`
                   )}
             </small>
 

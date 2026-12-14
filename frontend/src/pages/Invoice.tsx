@@ -391,11 +391,11 @@ function Invoice({
               {tr("STAY PERIOD", "निवास कालावधी")}
             </span>
             <p>
-              <strong>{tr("Check-in:", "चेक-इन:")}</strong>{" "}
+              <strong>{tr("Expected Check-in:", "अपेक्षित चेक-इन:")}</strong>{" "}
               {formatDateTime(checkIn)}
             </p>
             <p>
-              <strong>{tr("Check-out:", "चेक-आउट:")}</strong>{" "}
+              <strong>{tr("Expected Check-out:", "अपेक्षित चेक-आउट:")}</strong>{" "}
               {formatDateTime(checkOut)}
             </p>
           </div>

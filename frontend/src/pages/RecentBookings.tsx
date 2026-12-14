@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import "../App.css";
 import { apiFetch } from "../api";
+import { formatActualStay, formatExpectedStay } from "../stayTimes";
 import type { User } from "../App";
 
 interface RecentBooking {
@@ -11,6 +12,9 @@ interface RecentBooking {
   booking_type: string;
   check_in_date: string;
   expected_check_out_date: string;
+  expected_check_in_time?: string;
+  expected_check_out_time?: string;
+  actual_check_in_at?: string | null;
   created_at: string;
   guest_name: string;
   room_number: string;
@@ -25,12 +29,6 @@ interface RecentBookingsProps {
   onContinue: (bookingId: string) => void;
   onCancel: (bookingId: string) => void;
 }
-
-const formatDate = (value: string) => {
-  const date = value.slice(0, 10);
-  const [year, month, day] = date.split("-");
-  return year && month && day ? `${day}-${month}-${year}` : date;
-};
 
 const formatDateTime = (value: string) =>
   value
@@ -142,12 +140,12 @@ function RecentBookings({
                   <dd>{booking.room_number || "-"}</dd>
                 </div>
                 <div>
-                  <dt>Check-in</dt>
-                  <dd>{formatDate(booking.check_in_date)}</dd>
+                  <dt>{booking.actual_check_in_at ? "Actual Check-in" : "Expected Check-in"}</dt>
+                  <dd>{booking.actual_check_in_at ? formatActualStay(booking.actual_check_in_at) : formatExpectedStay(booking.check_in_date, booking.expected_check_in_time)}</dd>
                 </div>
                 <div>
-                  <dt>Check-out</dt>
-                  <dd>{formatDate(booking.expected_check_out_date)}</dd>
+                  <dt>Expected Check-out</dt>
+                  <dd>{formatExpectedStay(booking.expected_check_out_date, booking.expected_check_out_time)}</dd>
                 </div>
                 <div>
                   <dt>Created</dt>

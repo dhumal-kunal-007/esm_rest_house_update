@@ -113,6 +113,8 @@ router.get(
 
           b.check_in_date::text AS check_in_date,
           b.expected_check_out_date::text AS expected_check_out_date,
+          stay.progress_data ->> 'check_in_time' AS expected_check_in_time,
+          stay.progress_data ->> 'expected_check_out_time' AS expected_check_out_time,
 
           (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date >= b.check_in_date AS check_in_available,
           (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date = b.check_in_date
@@ -150,6 +152,8 @@ router.get(
         LEFT JOIN booking_service_members sm
           ON sm.booking_id = b.id
 
+        LEFT JOIN booking_workflow_progress stay ON stay.booking_id = b.id
+
         INNER JOIN guests g
           ON g.id = a.guest_id
 
@@ -172,10 +176,12 @@ router.get(
             'mobile_number', previous_guest.mobile_number,
             'check_in_date', previous_booking.check_in_date,
             'actual_check_in_at', to_char(arrival.check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS'),
-            'expected_check_out_date', previous_booking.expected_check_out_date
+            'expected_check_out_date', previous_booking.expected_check_out_date,
+            'expected_check_out_time', previous_stay.progress_data ->> 'expected_check_out_time'
           ) AS details
           FROM allotments previous_allotment
           JOIN bookings previous_booking ON previous_booking.id = previous_allotment.booking_id
+          LEFT JOIN booking_workflow_progress previous_stay ON previous_stay.booking_id = previous_booking.id
           JOIN check_ins arrival ON arrival.allotment_id = previous_allotment.id
           JOIN guests previous_guest ON previous_guest.id = previous_allotment.guest_id
           WHERE previous_allotment.room_id = a.room_id

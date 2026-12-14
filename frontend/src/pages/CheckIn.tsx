@@ -6,8 +6,12 @@ import {
 import AppModal from "../components/AppModal";
 import BrandLogo from "../components/BrandLogo";
 import { apiFetch } from "../api";
+import { formatExpectedStay } from "../stayTimes";
 import type { AppModalType } from "../components/AppModal";
 import { useLanguage } from "../i18n/LanguageContext";
+
+const businessDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", dateStyle: "short" });
+const businessTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 /* =========================================
    PROPS
@@ -38,6 +42,8 @@ interface AllottedGuest {
   bed_number: number | null;
   check_in_date: string;
   expected_check_out_date: string;
+  expected_check_in_time?: string | null;
+  expected_check_out_time?: string | null;
   check_in_available: boolean;
   approval_status: string;
   allotment_status: string;
@@ -103,11 +109,11 @@ function CheckIn({
 
   const [manualCheckInDate, setManualCheckInDate] =
     useState(
-      new Date().toISOString().slice(0, 10)
+      () => businessDate.format()
     );
 
   const [manualCheckInTime, setManualCheckInTime] =
-    useState("13:00");
+    useState(() => businessTime.format());
 
   const [manualAmount, setManualAmount] =
     useState("");
@@ -252,6 +258,8 @@ function CheckIn({
                 guest.expected_check_out_date ??
                   ""
               ),
+            expected_check_in_time: guest.expected_check_in_time,
+            expected_check_out_time: guest.expected_check_out_time,
 
             check_in_available:
               guest.check_in_available === true,
@@ -575,8 +583,8 @@ Accommodation: Full Room`,
       }
 
       setManualCheckInGuest(null);
-      setManualCheckInDate(new Date().toISOString().slice(0, 10));
-      setManualCheckInTime("13:00");
+      setManualCheckInDate(businessDate.format());
+      setManualCheckInTime(businessTime.format());
       setManualAmount("");
       setManualRemarks("");
 
@@ -1610,8 +1618,8 @@ Accommodation: Full Room`,
                 }
 
                 setManualCheckInGuest(guestToPreCheckIn);
-                setManualCheckInDate(new Date().toISOString().slice(0, 10));
-                setManualCheckInTime("13:00");
+                setManualCheckInDate(businessDate.format());
+                setManualCheckInTime(businessTime.format());
                 setManualAmount("");
                 setManualRemarks("");
               }}
@@ -1861,17 +1869,11 @@ Accommodation: Full Room`,
                         </td>
 
                         <td>
-                          {formatDate(
-                            guest.check_in_date,
-                            isMarathi
-                          )}
+                          {formatExpectedStay(guest.check_in_date, guest.expected_check_in_time)}
                         </td>
 
                         <td>
-                          {formatDate(
-                            guest.expected_check_out_date,
-                            isMarathi
-                          )}
+                          {formatExpectedStay(guest.expected_check_out_date, guest.expected_check_out_time)}
                         </td>
 
                         <td>
@@ -2138,10 +2140,7 @@ Accommodation: Full Room`,
                   </span>
 
                   <span className="checkin-detail-value">
-                    {formatDate(
-                      selectedGuest.check_in_date,
-                      isMarathi
-                    )}
+                    {formatExpectedStay(selectedGuest.check_in_date, selectedGuest.expected_check_in_time)}
                   </span>
                 </div>
 
@@ -2154,10 +2153,7 @@ Accommodation: Full Room`,
                   </span>
 
                   <span className="checkin-detail-value">
-                    {formatDate(
-                      selectedGuest.expected_check_out_date,
-                      isMarathi
-                    )}
+                    {formatExpectedStay(selectedGuest.expected_check_out_date, selectedGuest.expected_check_out_time)}
                   </span>
                 </div>
 
@@ -2422,40 +2418,6 @@ Accommodation: Full Room`,
       )}
 
     </div>
-  );
-}
-
-/* =========================================
-   DATE FORMAT
-========================================= */
-
-function formatDate(
-  value: string,
-  marathi = false
-): string {
-  if (!value) {
-    return "—";
-  }
-
-  const date = new Date(value);
-
-  if (
-    Number.isNaN(
-      date.getTime()
-    )
-  ) {
-    return value;
-  }
-
-  return date.toLocaleDateString(
-    marathi
-      ? "mr-IN"
-      : "en-IN",
-    {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-    }
   );
 }
 

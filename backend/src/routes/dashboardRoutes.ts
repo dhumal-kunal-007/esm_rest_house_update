@@ -363,6 +363,10 @@ router.get("/summary", async (req, res) => {
         b.booking_type,
         b.check_in_date::text,
         b.expected_check_out_date::text,
+        wp.progress_data ->> 'check_in_time' AS expected_check_in_time,
+        wp.progress_data ->> 'expected_check_out_time' AS expected_check_out_time,
+        (SELECT to_char(MIN(ci.check_in_time), 'YYYY-MM-DD"T"HH24:MI:SS')
+         FROM check_ins ci WHERE ci.booking_id = b.id) AS actual_check_in_at,
         b.created_at,
         COALESCE(accepted.requires_authority, FALSE) AS requires_authority_approval,
         (
@@ -394,10 +398,12 @@ router.get("/summary", async (req, res) => {
             AND pricing.booking_id IS NOT NULL
           THEN
             CASE
-              WHEN latest_payment.id IS NULL OR ($2 = 'RECEPTIONIST' AND latest_payment.total_paid < pricing.total_amount)
+              WHEN latest_payment.id IS NULL
                 THEN 'PAYMENT'
               WHEN latest_invoice.id IS NULL
                 THEN 'INVOICE'
+              WHEN $2 = 'RECEPTIONIST' AND latest_payment.total_paid < pricing.total_amount
+                THEN 'PAYMENT'
               WHEN NOT EXISTS (
                 SELECT 1
                 FROM allotments a

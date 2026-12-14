@@ -123,6 +123,7 @@ router.post(
             payment_method,
             transaction_number,
             payment_date,
+            cheque_date,
             remarks,
             received_by,
         } = req.body;
@@ -194,8 +195,16 @@ router.post(
             return res.status(400).json({
                 success: false,
                 message:
-                    "Transaction/reference number is required for non-cash payments.",
+                    payment_method === "CHEQUE" ? "Cheque number is required." : "Transaction/reference number is required for non-cash payments.",
             });
+        }
+
+        if (payment_method === "CHEQUE") {
+            const parsed = typeof cheque_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(cheque_date)
+                ? new Date(`${cheque_date}T00:00:00Z`) : null;
+            if (!parsed || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== cheque_date || cheque_date.startsWith("0000")) {
+                return res.status(400).json({ success: false, message: "A valid cheque date is required." });
+            }
         }
 
         if (!payment_date) {
@@ -526,6 +535,7 @@ router.post(
                         payment_method,
                         transaction_number,
                         payment_date,
+                        cheque_date,
                         payment_status,
                         remarks,
                         received_by
@@ -538,7 +548,8 @@ router.post(
                         $5,
                         $6,
                         $7,
-                        $8
+                        $8,
+                        $9
                     )
                     RETURNING
                         id,
@@ -547,6 +558,7 @@ router.post(
                         payment_method,
                         transaction_number,
                         payment_date,
+                        cheque_date::TEXT AS cheque_date,
                         payment_status,
                         remarks,
                         received_by,
@@ -563,6 +575,7 @@ router.post(
                                 transaction_number
                             ).trim(),
                         payment_date,
+                        payment_method === "CHEQUE" ? cheque_date : null,
                         successfulPaymentStatus,
                         remarks
                             ? String(
