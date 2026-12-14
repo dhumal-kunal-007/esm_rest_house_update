@@ -25,6 +25,8 @@ interface UpcomingAdvanceBooking {
   approvalStatus: string;
   checkInDate: string;
   checkOutDate: string;
+  checkInTime: string;
+  checkOutTime: string;
   roomDetails: string;
   guestCount: number;
   bookingAmount: number;
@@ -156,11 +158,16 @@ const getLocalDateValue = (): string => {
   return `${year}-${month}-${day}`;
 };
 
+const FIRST_FINANCIAL_YEAR_START = 2026;
+const financialYearDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
+});
+
 const getCurrentFinancialYearStart = (): number => {
-  const today = new Date();
-  return today.getMonth() >= 3
-    ? today.getFullYear()
-    : today.getFullYear() - 1;
+  const parts = financialYearDate.formatToParts(new Date());
+  const year = Number(parts.find((part) => part.type === "year")?.value);
+  const month = Number(parts.find((part) => part.type === "month")?.value);
+  return month >= 4 ? year : year - 1;
 };
 
 const normalizeCategory = (value: string): string =>
@@ -172,8 +179,8 @@ function DailyReport({ user, onBack }: DailyReportProps) {
   const currentFinancialYearStart = getCurrentFinancialYearStart();
   const [reportType, setReportType] = useState<ReportType>("DAILY");
   const [date, setDate] = useState(today);
-  const [financialYearStart, setFinancialYearStart] =
-    useState(currentFinancialYearStart);
+  const [selectedFinancialYear, setSelectedFinancialYear] = useState<number | null>(null);
+  const financialYearStart = selectedFinancialYear ?? currentFinancialYearStart;
   const [report, setReport] = useState<DailyReportData | null>(null);
   const [annualReport, setAnnualReport] =
     useState<AnnualReportData | null>(null);
@@ -510,7 +517,10 @@ function DailyReport({ user, onBack }: DailyReportProps) {
                 {booking.guests} · {booking.guestCount} {language === "mr" ? "अतिथी" : "guest(s)"}
               </td>
               <td>{booking.bookingStatus} / {booking.approvalStatus}</td>
-              <td>{formatDate(booking.checkInDate)} – {formatDate(booking.checkOutDate)}</td>
+              <td>
+                <div>{formatDate(booking.checkInDate)} · {booking.checkInTime}</div>
+                <div>– {formatDate(booking.checkOutDate)} · {booking.checkOutTime}</div>
+              </td>
               <td>{booking.roomDetails}</td>
               <td>₹{formatAmount(booking.bookingAmount)}</td>
               <td>₹{formatAmount(booking.amountPaid)}</td>
@@ -621,7 +631,8 @@ function DailyReport({ user, onBack }: DailyReportProps) {
               onChange={(event) => {
                 hasReport.current = false;
                 setReport(null);
-                setReportType(event.target.value as DailyReportData["reportType"]);
+                setSelectedFinancialYear(null);
+                setReportType(event.target.value as ReportType);
               }}
             >
               <option value="DAILY">{language === "mr" ? "दैनिक" : "Daily"}</option>
@@ -638,11 +649,11 @@ function DailyReport({ user, onBack }: DailyReportProps) {
                 onChange={(event) => {
                   hasReport.current = false;
                   setAnnualReport(null);
-                  setFinancialYearStart(Number(event.target.value));
+                  setSelectedFinancialYear(Number(event.target.value));
                 }}
               >
                 {Array.from(
-                  { length: currentFinancialYearStart - 1999 },
+                  { length: currentFinancialYearStart - FIRST_FINANCIAL_YEAR_START + 1 },
                   (_, index) => currentFinancialYearStart - index
                 ).map((year) => (
                   <option key={year} value={year}>

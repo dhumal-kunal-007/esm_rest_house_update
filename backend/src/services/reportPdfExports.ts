@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 
 import { pool } from "../config/db.js";
 import {
+  FIRST_FINANCIAL_YEAR_START,
   getUpcomingAdvanceBookings,
   buildLiveDailyReportSnapshot,
   persistDailyReportSnapshot,
@@ -94,7 +95,7 @@ const upcomingTable = (bookings: UpcomingAdvanceBooking[]): string =>
       escapeHtml(booking.bookingReference),
       `<strong>${escapeHtml(booking.serviceMember)}</strong><br>${escapeHtml(booking.guests)} (${booking.guestCount})`,
       `${escapeHtml(booking.bookingStatus)} / ${escapeHtml(booking.approvalStatus)}`,
-      `${escapeHtml(dateLabel(booking.checkInDate))} – ${escapeHtml(dateLabel(booking.checkOutDate))}`,
+      `${escapeHtml(dateLabel(booking.checkInDate))} · ${escapeHtml(booking.checkInTime)}<br>– ${escapeHtml(dateLabel(booking.checkOutDate))} · ${escapeHtml(booking.checkOutTime)}`,
       escapeHtml(booking.roomDetails),
       money(booking.bookingAmount),
       money(booking.amountPaid),
@@ -468,11 +469,10 @@ export const exportDueReportPdfs = async (): Promise<void> => {
 
   const completedDate = new Date(`${completedThrough}T12:00:00Z`);
   const currentYear = completedDate.getUTCFullYear();
-  const latestCompletedAnnualStart = completedThrough >= `${currentYear}-03-31`
+  const annualStart = completedThrough >= `${currentYear}-03-31`
     ? currentYear - 1
     : currentYear - 2;
-  let annualStart = latestCompletedAnnualStart;
-  while (annualStart < 2000) annualStart += 1;
+  if (annualStart < FIRST_FINANCIAL_YEAR_START) return;
   const annualDestination = path.join(
     reportDirectories.ANNUAL,
     `Annual Report - FY ${annualStart}-${annualStart + 1}.pdf`
@@ -483,7 +483,9 @@ export const exportDueReportPdfs = async (): Promise<void> => {
     // Export the latest completed financial year below.
   }
   const annual = await buildAnnualReport(annualStart);
-  const upcomingBookings = await getUpcomingAdvanceBookings();
+  const upcomingBookings = await getUpcomingAdvanceBookings(pool, {
+    start: `${annualStart}-04-01`, end: `${annualStart + 1}-04-01`,
+  });
   await savePdf(annualDestination, annualHtml(annual, upcomingBookings));
   console.info(`Saved ANNUAL report PDF: ${annualDestination}`);
 };

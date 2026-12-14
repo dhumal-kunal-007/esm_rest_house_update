@@ -1,0 +1,386 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
+import { apiFetch } from "../api";
+import Invoice, { type InvoiceData, type InvoiceType } from "./Invoice";
+import { isBedRoom } from "./receptionistGuests";
+import "./ReceptionistBookingResume.css";
+
+type GuestType = InvoiceData["guestType"];
+type Step = "AVAILABILITY" | "GUEST_TYPE" | "RATE" | "BOOKING_CONFIRMATION" |
+  "AWAITING_APPROVAL" | "PAYMENT" | "INVOICE" | "ROOM_LOCKED";
+type Guest = {
+  id: string; guest_name: string; gender: string; relationship: string; age?: number;
+  mobile_number?: string; aadhaar_last4?: string; has_document: boolean;
+};
+type Accommodation = {
+  guest_id: string; guest_name: string; room_id: string; room_number: string;
+  category_name: string; bed_id?: string; bed_number?: number; guest_type?: GuestType;
+};
+type ResumeData = {
+  current_step: Step;
+  booking: {
+    booking_reference: string; booking_type: "CURRENT" | "ADVANCE";
+    approval_status: string; check_in_date: string; check_out_date: string;
+    guests: Guest[];
+    service_member: {
+      full_name?: string; applicant_type?: string; service_number?: string; rank?: string;
+      mobile?: string; email?: string; address?: string; aadhaar_last4?: string; has_document: boolean;
+    };
+  };
+  accepted_accommodation: Accommodation[];
+  pricing: { guestType: GuestType; totalAmount: string | number; accommodationDays: string | number } | null;
+  progress_data?: { guest_type?: GuestType; dm_bed_rate_details?: InvoiceData["bedRateDetails"] };
+  payment: {
+    id: string; amount: string | number; total_paid?: string | number;
+    payment_method: InvoiceData["paymentMethod"]; payment_date: string;
+    transaction_number?: string; remarks?: string;
+  } | null;
+  invoice: { invoice_number: string; invoice_type: InvoiceType; invoice_date: string; amount: string | number } | null;
+};
+type Room = {
+  id: string; room_number: string; category_name: string; room_status: string;
+  available_beds: number; gender_restriction?: string | null; allowed_gender?: string | null;
+};
+type Bed = { id: string; bed_number: number; bed_status: string };
+type Selection = { roomId: string; bedId: string };
+
+const guestTypes: Record<GuestType, string> = {
+  ESM: "Ex-Serviceman", SERVING: "Serving", CIVILIAN: "Civilian",
+};
+const stepLabels: Record<Step, string> = {
+  AVAILABILITY: "Select Room / Bed", GUEST_TYPE: "Booking Rate", RATE: "Booking Rate",
+  BOOKING_CONFIRMATION: "Confirm Booking Details", AWAITING_APPROVAL: "Awaiting Authority Approval",
+  PAYMENT: "Payment", INVOICE: "Invoice", ROOM_LOCKED: "Booking Confirmation",
+};
+const money = (amount: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(amount);
+const businessDate = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", dateStyle: "short" }).format(new Date());
+const displayDate = (value: string) => value.slice(0, 10).split("-").reverse().join("-");
+const maskAadhaar = (last4?: string) => last4 ? `XXXX XXXX ${last4}` : undefined;
+const roomMatchesGuest = (room: Room, guest: Guest) =>
+  [room.gender_restriction, room.allowed_gender].every((restriction) =>
+    !restriction || restriction === "ANY" || restriction === guest.gender) &&
+  (room.category_name.trim().toUpperCase() !== "HALL" || guest.gender === "MALE");
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await apiFetch(`http://localhost:5000/api${path}`, { cache: "no-store", ...options });
+  const data = await response.json();
+  if (!response.ok || data.success === false) throw new Error(data.message || "Unable to continue the booking.");
+  return data as T;
+}
+
+const post = (path: string, body: Record<string, unknown>) => request(path, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+
+function SavedField({ label, value }: { label: string; value?: string | null }) {
+  return <div><dt>{label}</dt><dd>{value || "—"}</dd></div>;
+}
+
+export default function ReceptionistBookingResume({
+  bookingId, userId, userName, onBack, onLoaded, onConfirmed,
+}: {
+  bookingId: string; userId: string; userName: string; onBack: () => void;
+  onLoaded: (operation: "CURRENT" | "ADVANCE") => void;
+  onConfirmed: (bookingReference: string, pdfError?: string) => void;
+}) {
+  const [data, setData] = useState<ResumeData | null>(null);
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [bedsByRoom, setBedsByRoom] = useState<Record<string, Bed[]>>({});
+  const [selections, setSelections] = useState<Record<string, Selection>>({});
+  const [guestType, setGuestType] = useState<GuestType>("ESM");
+  const [guestTypesById, setGuestTypesById] = useState<Record<string, GuestType>>({});
+  const [method, setMethod] = useState<InvoiceData["paymentMethod"]>("CASH");
+  const [transaction, setTransaction] = useState("");
+  const [date, setDate] = useState(businessDate);
+  const [amount, setAmount] = useState<string | null>(null);
+  const [remarks, setRemarks] = useState("");
+  const [invoiceType, setInvoiceType] = useState<InvoiceType>("CASH_MEMO");
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [pdf, setPdf] = useState<{ saving?: boolean; path?: string; error?: string }>({});
+  const invoiceNumber = data?.invoice?.invoice_number;
+  const bookingReference = data?.booking.booking_reference;
+  const saveInvoicePdf = useCallback(async () => {
+    if (!invoiceNumber || !bookingReference || !window.electronAPI) return;
+    setPdf({ saving: true });
+    try {
+      const saved = await window.electronAPI.saveInvoicePdf(invoiceNumber, bookingReference);
+      setPdf({ path: saved.filePath });
+    } catch (failure) {
+      setPdf({ error: errorMessage(failure) });
+    }
+  }, [invoiceNumber, bookingReference]);
+  useEffect(() => { void saveInvoicePdf(); }, [saveInvoicePdf]);
+  const submitting = useRef(false);
+  const bookingPath = `/bookings/${bookingId}`;
+  const totalPaid = Number(data?.payment?.total_paid ?? data?.payment?.amount ?? 0);
+  const remaining = data?.pricing ? Math.max(0, Math.round((Number(data.pricing.totalAmount) - totalPaid) * 100) / 100) : 0;
+
+  const load = async (signal?: AbortSignal) => {
+    const saved = await request<ResumeData>(`${bookingPath}/resume?receptionist_dashboard=1`, { signal });
+    if (saved.current_step === "AVAILABILITY") {
+      const dates = stayQuery(saved);
+      const inventory = await request<{ rooms: Room[] }>(`/rooms?${dates}`, { signal });
+      if (signal?.aborted) return;
+      setRooms(inventory.rooms);
+      setSelections(Object.fromEntries(saved.accepted_accommodation.map((item) => [
+        item.guest_id, { roomId: item.room_id, bedId: item.bed_id ?? "" },
+      ])));
+    }
+    if (signal?.aborted) return;
+    const defaultType = saved.pricing?.guestType ?? saved.progress_data?.guest_type ?? "ESM";
+    setGuestType(defaultType);
+    setGuestTypesById(Object.fromEntries(saved.accepted_accommodation.flatMap((item) =>
+      item.guest_type ? [[item.guest_id, item.guest_type]] : [])));
+    setAmount(null);
+    setTransaction("");
+    setData(saved);
+    onLoaded(saved.booking.booking_type);
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setError(errorMessage(failure));
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  // The parent keys this workspace by booking ID.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookingId]);
+
+  const run = async (action: () => Promise<void>) => {
+    if (submitting.current) return;
+    submitting.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try { await action(); }
+    catch (failure) { setError(errorMessage(failure)); }
+    finally { submitting.current = false; setBusy(false); }
+  };
+
+  const continueAfter = async (message: string) => {
+    setNotice(message);
+    setData(null);
+    await load();
+  };
+
+  const selectRoom = async (guestId: string, roomId: string) => {
+    setSelections((current) => ({ ...current, [guestId]: { roomId, bedId: "" } }));
+    const room = rooms.find((room) => room.id === roomId);
+    if (data && room && isBedRoom(room) && !bedsByRoom[roomId]) {
+      await run(async () => {
+        const result = await request<{ beds: Bed[] }>(`/rooms/${roomId}/beds?${stayQuery(data)}`);
+        setBedsByRoom((current) => ({ ...current, [roomId]: result.beds }));
+      });
+    }
+  };
+
+  const saveStep = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!data) return;
+    void run(async () => {
+      const { booking, accepted_accommodation: accepted, payment, invoice } = data;
+      switch (data.current_step) {
+        case "AVAILABILITY":
+          for (const guest of booking.guests) {
+            const selection = selections[guest.id];
+            const existing = accepted.find((item) => item.guest_id === guest.id);
+            if (existing && selection.roomId === existing.room_id && selection.bedId === (existing.bed_id ?? "")) continue;
+            await post("/acceptances", { booking_id: bookingId, guest_id: guest.id, room_id: selection.roomId, bed_id: selection.bedId || null, guest_type: existing?.guest_type ?? guestType });
+          }
+          await continueAfter("Accommodation saved.");
+          break;
+        case "GUEST_TYPE":
+        case "RATE":
+          await post(`${bookingPath}/pricing`, {
+            guest_type: guestType,
+            accommodation_category: pricingCategory(accepted[0]?.category_name),
+            guest_types_by_guest: Object.fromEntries(accepted.filter((item) => item.bed_id).map((item) => [item.guest_id, guestTypesById[item.guest_id] ?? guestType])),
+          });
+          await continueAfter("Booking rate saved.");
+          break;
+        case "BOOKING_CONFIRMATION":
+          await post(`/approvals/${bookingId}/approve`, { approver_id: userId, remarks: "Approved by receptionist." });
+          await continueAfter("Booking approved for payment.");
+          break;
+        case "AWAITING_APPROVAL":
+          await load();
+          break;
+        case "PAYMENT":
+          await post("/payments", {
+            booking_id: bookingId, guest_id: booking.guests[0].id, amount: Number(amount ?? remaining),
+            payment_method: method, transaction_number: transaction.trim() || null,
+            payment_date: date, remarks: remarks.trim() || null, received_by: userId,
+          });
+          setRemarks("");
+          setDate(businessDate());
+          await continueAfter("Payment recorded.");
+          break;
+        case "INVOICE":
+          if (!payment) throw new Error("The saved payment could not be found.");
+          await post("/invoices", {
+            booking_id: bookingId, payment_id: payment.id, invoice_type: invoiceType,
+            invoice_date: date, amount: Number(payment.amount), generated_by: userId,
+          });
+          await continueAfter("Invoice generated.");
+          break;
+        case "ROOM_LOCKED":
+          if (!invoice) throw new Error("The saved invoice could not be found.");
+          await post("/allotments/lock", { booking_id: bookingId, allotted_by: userId, remarks: `Locked after invoice ${invoice.invoice_number}.` });
+          onConfirmed(booking.booking_reference, pdf.error);
+          break;
+      }
+    });
+  };
+
+  const backButton = <button type="button" className="secondary-action" disabled={busy} onClick={onBack}>Back to Recent Bookings</button>;
+  if (!data) return <section className="receptionist-static-status receptionist-resume-empty" aria-live="polite">
+    <p>{loading || busy ? "Loading saved booking…" : error}</p>
+    <div>{backButton} {!loading && !busy && <button type="button" className="primary-action" onClick={() => void run(() => load())}>Retry</button>}</div>
+  </section>;
+
+  const { booking, pricing, payment, invoice, current_step: step } = data;
+  const applicant = booking.service_member;
+  const accepted = new Map(data.accepted_accommodation.map((item) => [item.guest_id, item]));
+  const selecting = step === "AVAILABILITY";
+  const pricingStep = step === "RATE" || step === "GUEST_TYPE";
+  const allAssigned = booking.guests.every((guest) => {
+    const selection = selections[guest.id];
+    const existing = accepted.get(guest.id);
+    const room = rooms.find((item) => item.id === selection?.roomId);
+    return selection?.roomId && (room ? !isBedRoom(room) || selection.bedId : existing?.room_id === selection.roomId);
+  });
+  const receipt = invoice && payment && pricing ? {
+    bookingId, bookingReference: booking.booking_reference,
+    invoiceType: invoice.invoice_type, invoiceDate: invoice.invoice_date, invoiceNumber: invoice.invoice_number,
+    guestName: applicant.full_name || booking.guests[0]?.guest_name || "",
+    guestType: pricing.guestType, totalAmount: Number(pricing.totalAmount),
+    paidAmount: Number(invoice.amount), balanceAmount: remaining,
+    paymentMethod: payment.payment_method, transactionNumber: payment.transaction_number || "", remarks: payment.remarks || "",
+  } satisfies InvoiceData : null;
+  const actionLabel = selecting ? "Save Room / Bed" : pricingStep ? "Calculate Rent" : step === "BOOKING_CONFIRMATION" ? "Confirm and Approve" :
+    step === "AWAITING_APPROVAL" ? "Refresh Approval" : step === "PAYMENT" ? "Record Payment" : step === "INVOICE" ? "Generate Invoice" : "Confirm Booking";
+
+  return <form className="receptionist-resume" onSubmit={saveStep}>
+    <section className="receptionist-static-controls receptionist-resume-summary" aria-label="Saved booking">
+      <dl><SavedField label="Booking Reference" value={booking.booking_reference} />
+        <SavedField label="Expected Check-in" value={displayDate(booking.check_in_date)} />
+        <SavedField label="Expected Check-out" value={displayDate(booking.check_out_date)} />
+        <SavedField label="Room / Bed" value={[...new Set(data.accepted_accommodation.map(accommodationLabel))].join(", ")} />
+        <SavedField label="Approval" value={booking.approval_status} />
+      </dl>
+    </section>
+    {(error || notice) && <p className="receptionist-static-status" role={error ? "alert" : "status"}>{error || notice}</p>}
+    {receipt && window.electronAPI && <p className="receptionist-static-status" role={pdf.error ? "alert" : "status"}>
+      {pdf.error ? `Invoice PDF could not be saved. ${pdf.error}` : pdf.path ? `Invoice PDF saved to ${pdf.path}` : "Saving invoice PDF…"}
+    </p>}
+    <section className="receptionist-static-workspace receptionist-resume-details">
+      <section className="receptionist-applicant-panel">
+        <h2>Applicant Details</h2>
+        <dl className="receptionist-resume-applicant">
+          <SavedField label="Applicant Type" value={applicant.applicant_type?.replaceAll("_", " ")} />
+          <SavedField label="Service / Registration No." value={applicant.service_number} />
+          <SavedField label="Rank" value={applicant.rank} />
+          <SavedField label="Full Name" value={applicant.full_name} />
+          <SavedField label="Mobile" value={applicant.mobile} />
+          <SavedField label="Aadhaar" value={maskAadhaar(applicant.aadhaar_last4)} />
+          <SavedField label="Address" value={applicant.address} />
+          <SavedField label="Email" value={applicant.email} />
+          <SavedField label="Applicant ID Document" value={applicant.has_document ? "Saved" : undefined} />
+        </dl>
+      </section>
+      <section className="receptionist-occupants-panel">
+        <h2>Guest / Occupant Details</h2>
+        <div className="receptionist-resume-table">
+          <table>
+            <thead><tr><th>Relationship</th><th>Name</th><th>Age</th><th>Gender</th><th>Aadhaar</th><th>Mobile</th><th>Document</th><th>Room / Bed</th><th>Occupancy Category</th></tr></thead>
+            <tbody>{booking.guests.map((guest) => {
+              const saved = accepted.get(guest.id);
+              const selection = selections[guest.id];
+              const room = rooms.find((item) => item.id === selection?.roomId);
+              const category = guestTypesById[guest.id] ?? guestType;
+              return <tr key={guest.id}>
+                <td>{guest.relationship || "—"}</td><td>{guest.guest_name}</td><td>{guest.age ?? "—"}</td><td>{guest.gender || "—"}</td>
+                <td>{maskAadhaar(guest.aadhaar_last4) ?? "—"}</td><td>{guest.mobile_number || "—"}</td><td>{guest.has_document ? "Saved" : "—"}</td>
+                <td>{selecting ? <>
+                  <select aria-label={`Room for ${guest.guest_name}`} required disabled={busy} value={selection?.roomId ?? ""} onChange={(event) => void selectRoom(guest.id, event.target.value)}>
+                    <option value="">Select room</option>
+                    {saved && <option value={saved.room_id}>{saved.room_number} (saved)</option>}
+                    {rooms.filter((item) => item.id !== saved?.room_id && roomMatchesGuest(item, guest) &&
+                      (isBedRoom(item) ? item.available_beds > 0 : item.room_status === "AVAILABLE")).map((item) => <option key={item.id} value={item.id}>{item.room_number}</option>)}
+                  </select>
+                  {((room && isBedRoom(room)) || (selection?.roomId === saved?.room_id && saved?.bed_id)) && <select aria-label={`Bed for ${guest.guest_name}`} required disabled={busy} value={selection?.bedId ?? ""}
+                    onChange={(event) => setSelections({ ...selections, [guest.id]: { roomId: selection.roomId, bedId: event.target.value } })}>
+                    <option value="">Select bed</option>
+                    {selection?.roomId === saved?.room_id && saved?.bed_id && <option value={saved.bed_id}>Bed {saved.bed_number} (saved)</option>}
+                    {(bedsByRoom[selection?.roomId] ?? []).filter((bed) => bed.bed_status === "AVAILABLE" && bed.id !== saved?.bed_id).map((bed) =>
+                      <option key={bed.id} value={bed.id} disabled={Object.entries(selections).some(([id, selected]) => id !== guest.id && selected.bedId === bed.id)}>Bed {bed.bed_number}</option>)}
+                  </select>}
+                </> : saved ? accommodationLabel(saved) : "—"}</td>
+                <td>{pricingStep && saved?.bed_id ? <select aria-label={`Occupancy category for ${guest.guest_name}`} value={category} disabled={busy}
+                  onChange={(event) => setGuestTypesById({ ...guestTypesById, [guest.id]: event.target.value as GuestType })}>
+                  {Object.entries(guestTypes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select> : (saved?.guest_type || pricing) ? guestTypes[category] : "—"}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+    <section className="receptionist-payment-panel receptionist-resume-payment" aria-label={stepLabels[step]}>
+      <h2>{stepLabels[step]}</h2>
+      {pricing && <dl className="receptionist-resume-totals">
+        <SavedField label={booking.approval_status === "APPROVED" ? "Approved Amount" : "Total Rent"} value={money(Number(pricing.totalAmount))} />
+        <SavedField label="Amount Paid" value={money(totalPaid)} />
+        <SavedField label="Balance" value={money(remaining)} />
+        {invoice && <SavedField label="Invoice Number" value={invoice.invoice_number} />}
+      </dl>}
+      {pricingStep && <label>Booking Occupancy Category<select value={guestType} disabled={busy} onChange={(event) => setGuestType(event.target.value as GuestType)}>
+        {Object.entries(guestTypes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></label>}
+      {step === "AWAITING_APPROVAL" && <p>Payment opens after the assigned officer approves this booking.</p>}
+      {step === "PAYMENT" && <div className="receptionist-resume-fields">
+        <label>Payment Method<select value={method} disabled={busy} onChange={(event) => setMethod(event.target.value as InvoiceData["paymentMethod"])}>
+          <option value="CASH">Cash</option><option value="UPI">UPI</option><option value="ONLINE">Online</option><option value="CHEQUE">Cheque</option>
+        </select></label>
+        <label>Transaction / Reference No.<input value={transaction} onChange={(event) => setTransaction(event.target.value)} required={method !== "CASH"} disabled={busy} /></label>
+        <label>Payment Date<input type="date" required value={date} max={businessDate()} onChange={(event) => setDate(event.target.value)} disabled={busy} /></label>
+        <label>Amount Received<input type="number" step="0.01" min="0.01" max={remaining} required value={amount ?? remaining} onChange={(event) => setAmount(event.target.value)} disabled={busy} /></label>
+        <label>Payment Remarks<input value={remarks} onChange={(event) => setRemarks(event.target.value)} disabled={busy} /></label>
+      </div>}
+      {step === "INVOICE" && <div className="receptionist-resume-fields">
+        <label>Invoice Type<select value={invoiceType} disabled={busy} onChange={(event) => setInvoiceType(event.target.value as InvoiceType)}>
+          <option value="CASH_MEMO">Cash Memo</option><option value="CREDIT_MEMO">Credit Memo</option>
+        </select></label>
+        <label>Invoice Date<input type="date" required value={date} onChange={(event) => setDate(event.target.value)} disabled={busy} /></label>
+        <p>Receipt Amount <strong>{money(Number(payment?.amount ?? 0))}</strong></p>
+      </div>}
+    </section>
+    <footer className="receptionist-static-actions">
+      {backButton}
+      {receipt && <button type="button" className="secondary-action" disabled={busy} onClick={() => window.print()}>Print Invoice</button>}
+      {receipt && pdf.error && <button type="button" className="secondary-action" onClick={() => void saveInvoicePdf()}>Retry PDF Save</button>}
+      <button type="submit" className="primary-action" disabled={busy || (selecting && !allAssigned) ||
+        (step === "ROOM_LOCKED" && Boolean(window.electronAPI) && !pdf.path && !pdf.error)}>{busy ? "Saving…" : actionLabel}</button>
+    </footer>
+    {receipt && payment && pricing && createPortal(<Invoice printOnly officerName={userName} {...receipt}
+      checkIn={booking.check_in_date} checkOut={booking.check_out_date} paymentDate={payment.payment_date}
+      bedRateDetails={data.progress_data?.dm_bed_rate_details} accommodationDays={Number(pricing.accommodationDays)}
+      generatedInvoice={receipt} accommodations={data.accepted_accommodation.map((item) => ({ roomName: item.room_number, bedNumber: item.bed_number, guestName: item.guest_name }))}
+      onBack={onBack} onContinue={() => {}} onContinueToRoomLock={() => {}} />, document.body)}
+  </form>;
+}
+
+const errorMessage = (error: unknown) => error instanceof Error ? error.message : "Unable to continue the booking.";
+const stayQuery = ({ booking }: ResumeData) => new URLSearchParams({
+  check_in_date: booking.check_in_date, expected_check_out_date: booking.check_out_date,
+});
+const accommodationLabel = (item: Accommodation) => item.bed_number == null ? item.room_number : `${item.room_number} · Bed ${item.bed_number}`;
+const pricingCategory = (category?: string) => {
+  const value = category?.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  if (value === "DM") return "DORMITORY";
+  return value && ["DORMITORY", "HALL", "VIP", "AC"].includes(value) ? value : "NON_AC";
+};

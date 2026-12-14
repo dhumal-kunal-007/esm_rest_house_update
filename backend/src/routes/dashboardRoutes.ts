@@ -2,6 +2,7 @@ import { Router } from "express";
 import { pool } from "../config/db.js";
 import {
   type DailyReportType,
+  FIRST_FINANCIAL_YEAR_START,
   buildLiveDailyReportSnapshot,
   getUpcomingAdvanceBookings,
   persistDailyReportSnapshot,
@@ -393,7 +394,7 @@ router.get("/summary", async (req, res) => {
             AND pricing.booking_id IS NOT NULL
           THEN
             CASE
-              WHEN latest_payment.id IS NULL
+              WHEN latest_payment.id IS NULL OR ($2 = 'RECEPTIONIST' AND latest_payment.total_paid < pricing.total_amount)
                 THEN 'PAYMENT'
               WHEN latest_invoice.id IS NULL
                 THEN 'INVOICE'
@@ -466,9 +467,11 @@ router.get("/summary", async (req, res) => {
         ON pricing.booking_id = b.id
       LEFT JOIN LATERAL (
         SELECT
-          p.id
+          p.id,
+          SUM(p.amount) OVER () AS total_paid
         FROM payments p
         WHERE p.booking_id = b.id
+          AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
         ORDER BY p.created_at DESC
         LIMIT 1
       ) latest_payment ON TRUE
@@ -847,12 +850,12 @@ router.get("/annual-report", async (req, res) => {
 
     if (
       !Number.isInteger(requestedYear) ||
-      requestedYear < 2000 ||
+      requestedYear < FIRST_FINANCIAL_YEAR_START ||
       requestedYear > currentFinancialYearStart
     ) {
       return res.status(400).json({
         success: false,
-        message: "A valid financial year start year is required.",
+        message: `Select a financial year from FY ${FIRST_FINANCIAL_YEAR_START}–${String(FIRST_FINANCIAL_YEAR_START + 1).slice(-2)} through the current financial year.`,
       });
     }
 
@@ -1007,27 +1010,21 @@ router.get("/annual-report", async (req, res) => {
       [periodStart, periodEnd]
     );
 
+    const guestCounts = (male: string | number, female: string | number, children: string | number, total: string | number) => ({
+      male: Number(male), female: Number(female), children: Number(children),
+      otherGuests: Number(total) - Number(male) - Number(female) - Number(children), total: Number(total),
+    });
     const monthly = result.rows.map((row) => ({
       monthStart: row.month_start,
       cashTotal: Number(row.cash_total),
       upiTotal: Number(row.upi_total),
       totalCollection: Number(row.total_collection),
-      checkIns: {
-        male: Number(row.checkin_male),
-        female: Number(row.checkin_female),
-        children: Number(row.checkin_children),
-        total: Number(row.checkin_total),
-      },
-      checkOuts: {
-        male: Number(row.checkout_male),
-        female: Number(row.checkout_female),
-        children: Number(row.checkout_children),
-        total: Number(row.checkout_total),
-      },
+      checkIns: guestCounts(row.checkin_male, row.checkin_female, row.checkin_children, row.checkin_total),
+      checkOuts: guestCounts(row.checkout_male, row.checkout_female, row.checkout_children, row.checkout_total),
     }));
     const totals = result.rows[0];
     const upcomingAdvanceBookings =
-      await getUpcomingAdvanceBookings(pool);
+      await getUpcomingAdvanceBookings(pool, { start: periodStart, end: periodEnd });
 
     return res.json({
       success: true,
@@ -1039,18 +1036,10 @@ router.get("/annual-report", async (req, res) => {
         cash: Number(totals?.annual_cash_total ?? 0),
         upi: Number(totals?.annual_upi_total ?? 0),
         totalCollection: Number(totals?.annual_total_collection ?? 0),
-        checkIns: {
-          male: Number(totals?.annual_checkin_male ?? 0),
-          female: Number(totals?.annual_checkin_female ?? 0),
-          children: Number(totals?.annual_checkin_children ?? 0),
-          total: Number(totals?.annual_checkin_total ?? 0),
-        },
-        checkOuts: {
-          male: Number(totals?.annual_checkout_male ?? 0),
-          female: Number(totals?.annual_checkout_female ?? 0),
-          children: Number(totals?.annual_checkout_children ?? 0),
-          total: Number(totals?.annual_checkout_total ?? 0),
-        },
+        checkIns: guestCounts(totals?.annual_checkin_male ?? 0, totals?.annual_checkin_female ?? 0,
+          totals?.annual_checkin_children ?? 0, totals?.annual_checkin_total ?? 0),
+        checkOuts: guestCounts(totals?.annual_checkout_male ?? 0, totals?.annual_checkout_female ?? 0,
+          totals?.annual_checkout_children ?? 0, totals?.annual_checkout_total ?? 0),
       },
       upcomingAdvanceBookings,
     });

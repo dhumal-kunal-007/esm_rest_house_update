@@ -6,7 +6,7 @@ import type { User } from "../src/App";
 import type { BookingDraft, DirectBookingDetails } from "../src/pages/Booking";
 
 const rooms = [
-  { id: "ac", room_number: "AC 1", category_name: "AC", room_status: "AVAILABLE", total_beds: 3, available_beds: 3 },
+  { id: "ac", room_number: "AC 1", category_name: "AC", room_status: "AVAILABLE", total_beds: 3, available_beds: 0 },
   { id: "vip", room_number: "AC 22", category_name: "VIP", room_status: "AVAILABLE", total_beds: 3, available_beds: 3, can_book: false, is_other_authority_room: true },
   { id: "dm", room_number: "DM 1", category_name: "DORMITORY", gender_restriction: "MALE", room_status: "AVAILABLE", total_beds: 12, available_beds: 7 },
   { id: "dmfull", room_number: "DM 2", category_name: "DORMITORY", gender_restriction: "MALE", room_status: "AVAILABLE", total_beds: 12, available_beds: 12 },
@@ -26,6 +26,15 @@ window.fetch = async (input) => {
   return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });
 };
 let submitted: { booking: BookingDraft; details: DirectBookingDetails } | undefined;
+let scanCount = 0;
+Object.defineProperty(window, "electronAPI", { value: {
+  scanBookingDocument: async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 16;
+    const jpeg = canvas.toDataURL("image/jpeg").split(",")[1];
+    return { fileName: `scan-${++scanCount}.jpg`, mimeType: "image/jpeg", content: Uint8Array.from(atob(jpeg), (byte) => byte.charCodeAt(0)) };
+  },
+} });
 createRoot(document.getElementById("root")!).render(<ReceptionistDashboard user={{ id: "test", name: "Test", role: "RECEPTIONIST" } as User} onLogout={() => {}} onDirectContinue={(booking, details) => { submitted = { booking, details }; return false; }} />);
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -71,6 +80,11 @@ async function run() {
   const noPageScroll = () => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight;
   await pause(400);
   checks.locked = add().disabled && guestCount() === 1;
+  const guestTable = document.querySelector<HTMLElement>(".receptionist-occupant-table")!;
+  const firstGuest = guestTable.querySelector<HTMLElement>(".receptionist-occupant-row:not(.header)")!;
+  const scanButton = firstGuest.querySelector<HTMLButtonElement>(".booking-scan-button")!;
+  checks.scanFitsWithoutScrolling = guestTable.scrollHeight <= guestTable.clientHeight &&
+    scanButton.getBoundingClientRect().bottom <= firstGuest.getBoundingClientRect().bottom + 1;
   add().click(); await pause(25);
   checks.lockedClickIgnored = guestCount() === 1;
   await selectRoom(0, "AC 1");
@@ -100,6 +114,31 @@ async function run() {
   checks.bookEnabled = !book.disabled;
   book.click(); await pause(100);
   checks.bookingPayload = submitted?.booking.guests.length === 2 && submitted.booking.guests[1].name === "Gamma" && submitted.booking.guests[1].document?.name === "gamma.pdf" && submitted.booking.guests[1].relationshipProofType === "AADHAAR CARD" && submitted.booking.guests[1].relationshipProofNumber === "123456789013";
+
+  const openScan = async (target: string) => {
+    document.querySelector<HTMLButtonElement>(`[aria-label="Scan ${target}"]`)!.click();
+    await pause(80);
+    return document.querySelector<HTMLDialogElement>(".booking-scan-dialog[open]")!;
+  };
+  const scanAction = (dialog: HTMLDialogElement, label: string) =>
+    [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === label)!.click();
+  let scanDialog = await openScan("applicant ID");
+  checks.scanShowsPreviewBeforeAttach = Boolean(scanDialog.querySelector("img")) &&
+    Boolean(document.querySelector(".receptionist-document-field small")?.textContent?.includes("applicant.pdf"));
+  scanAction(scanDialog, "Cancel");
+  await pause(40);
+  checks.scanCancelPreservesDocument = !document.querySelector(".booking-scan-dialog") &&
+    Boolean(document.querySelector(".receptionist-document-field small")?.textContent?.includes("applicant.pdf"));
+  scanDialog = await openScan("applicant ID");
+  scanAction(scanDialog, "Confirm Scan");
+  await pause(40);
+  scanDialog = await openScan("occupant 2 ID");
+  scanAction(scanDialog, "Confirm Scan");
+  await pause(50);
+  book.click();
+  await pause(80);
+  checks.confirmedScansUseCorrectApplicantAndGuest = submitted?.booking.serviceman.document?.name === "scan-2.jpg" &&
+    submitted?.booking.guests[1].document?.name === "scan-3.jpg";
 
   await selectRoom(1, "AC 22");
   const requestApproval = [...document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button")]

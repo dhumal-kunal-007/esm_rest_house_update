@@ -1,9 +1,11 @@
 import { pool } from "../config/db.js";
 import type { PoolClient, QueryResultRow } from "pg";
+import { BOOKING_CHECK_IN_TIME, BOOKING_CHECK_OUT_TIME } from "./bookingSchedule.js";
 
 const businessTimeZone = "Asia/Kolkata";
 type ReportDbConnection = Pick<PoolClient, "query">;
 export type DailyReportType = "DAILY" | "WEEKLY" | "MONTHLY";
+export const FIRST_FINANCIAL_YEAR_START = 2026;
 
 export interface DailyReportSnapshot {
   reportType: DailyReportType;
@@ -125,6 +127,8 @@ export interface UpcomingAdvanceBooking {
   approvalStatus: string;
   checkInDate: string;
   checkOutDate: string;
+  checkInTime: string;
+  checkOutTime: string;
   roomDetails: string;
   guestCount: number;
   bookingAmount: number;
@@ -132,7 +136,8 @@ export interface UpcomingAdvanceBooking {
 }
 
 export const getUpcomingAdvanceBookings = async (
-  db: ReportDbConnection = pool
+  db: ReportDbConnection = pool,
+  period?: { start: string; end: string }
 ): Promise<UpcomingAdvanceBooking[]> => {
   const result = await db.query<{
     booking_reference: string;
@@ -140,8 +145,9 @@ export const getUpcomingAdvanceBookings = async (
     guests: string | null;
     booking_status: string;
     approval_status: string;
-    check_in_date: Date | string;
-    check_out_date: Date | string;
+    check_in_date: string;
+    check_out_date: string;
+    check_in_time: string | null;
     room_details: string | null;
     guest_count: number | string;
     booking_amount: number | string;
@@ -154,8 +160,9 @@ export const getUpcomingAdvanceBookings = async (
       guest_list.guests,
       b.booking_status,
       b.approval_status,
-      b.check_in_date,
-      b.expected_check_out_date AS check_out_date,
+      b.check_in_date::TEXT AS check_in_date,
+      b.expected_check_out_date::TEXT AS check_out_date,
+      wp.progress_data ->> 'check_in_time' AS check_in_time,
       COALESCE(allotted_rooms.room_details, accepted_rooms.room_details, 'Not allotted')
         AS room_details,
       b.number_of_guests::INTEGER AS guest_count,
@@ -166,6 +173,8 @@ export const getUpcomingAdvanceBookings = async (
       ON sm.booking_id = b.id
     LEFT JOIN booking_pricing pricing
       ON pricing.booking_id = b.id
+    LEFT JOIN booking_workflow_progress wp
+      ON wp.booking_id = b.id
     LEFT JOIN LATERAL (
       SELECT STRING_AGG(g.guest_name, ', ' ORDER BY bg.is_primary_guest DESC, bg.created_at)
         AS guests
@@ -213,10 +222,13 @@ export const getUpcomingAdvanceBookings = async (
       UPPER(b.booking_type) = 'ADVANCE'
       AND b.check_in_date >
         (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::DATE
+      AND ($1::DATE IS NULL OR b.check_in_date >= $1::DATE)
+      AND ($2::DATE IS NULL OR b.check_in_date < $2::DATE)
       AND UPPER(COALESCE(b.approval_status, '')) <> 'REJECTED'
       AND UPPER(COALESCE(b.booking_status, '')) NOT LIKE '%CANCEL%'
     ORDER BY b.check_in_date, b.booking_reference
-    `
+    `,
+    [period?.start ?? null, period?.end ?? null]
   );
 
   return result.rows.map((row) => ({
@@ -225,8 +237,11 @@ export const getUpcomingAdvanceBookings = async (
     guests: row.guests || "—",
     bookingStatus: row.booking_status,
     approvalStatus: row.approval_status,
-    checkInDate: String(row.check_in_date).slice(0, 10),
-    checkOutDate: String(row.check_out_date).slice(0, 10),
+    checkInDate: row.check_in_date,
+    checkOutDate: row.check_out_date,
+    checkInTime: row.check_in_time && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.check_in_time)
+      ? row.check_in_time : BOOKING_CHECK_IN_TIME,
+    checkOutTime: BOOKING_CHECK_OUT_TIME,
     roomDetails: row.room_details || "Not allotted",
     guestCount: Number(row.guest_count),
     bookingAmount: Number(row.booking_amount),

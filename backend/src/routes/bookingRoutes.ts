@@ -2474,6 +2474,13 @@ router.get("/:bookingId/resume", async (req, res) => {
                 sm.mobile_number AS service_mobile,
                 sm.address AS service_address,
                 sm.structured_address AS service_structured_address,
+                sm.applicant_type AS service_applicant_type,
+                sm.email AS service_email,
+                RIGHT(sm.aadhaar_number, 4) AS service_aadhaar_last4,
+                EXISTS (
+                    SELECT 1 FROM booking_documents document
+                    WHERE document.booking_id = b.id AND document.person_type = 'BOOKING_PERSON'
+                ) AS service_has_document,
                 wp.current_step,
                 wp.progress_data
             FROM bookings b
@@ -2545,6 +2552,13 @@ router.get("/:bookingId/resume", async (req, res) => {
                         g.relationship,
                         g.mobile_number,
                         g.address,
+                        g.age,
+                        g.email,
+                        RIGHT(g.aadhaar_number, 4) AS aadhaar_last4,
+                        EXISTS (
+                            SELECT 1 FROM booking_documents document
+                            WHERE document.booking_id = bg.booking_id AND document.guest_id = g.id
+                        ) AS has_document,
                         g.identity_proof_type,
                         g.relationship_proof_type,
                         g.relationship_proof_number,
@@ -2608,9 +2622,11 @@ router.get("/:bookingId/resume", async (req, res) => {
                         payment_method,
                         transaction_number,
                         payment_date::TEXT AS payment_date,
-                        remarks
+                        remarks,
+                        SUM(amount) OVER () AS total_paid
                     FROM payments
                     WHERE booking_id = $1
+                      AND UPPER(payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
                     ORDER BY created_at DESC
                     LIMIT 1
                     `,
@@ -2655,10 +2671,11 @@ router.get("/:bookingId/resume", async (req, res) => {
             : { rows: [] };
         const invoice = invoiceResult.rows[0] ?? null;
 
-        if (isAwaitingApproval && acceptanceResult.rows.length === Number(booking.number_of_guests) &&
+        const awaitingAuthority = isAwaitingApproval && acceptanceResult.rows.length === Number(booking.number_of_guests) &&
             pricingResult.rows.length > 0 && acceptanceResult.rows.some(
                 (row) => row.approval_authority_role && row.approval_authority_role !== "RECEPTIONIST"
-            )) {
+            );
+        if (awaitingAuthority && !(req.authUser?.role === "RECEPTIONIST" && req.query.receptionist_dashboard === "1")) {
             return res.status(409).json({
                 success: false,
                 message: "Authority approval is required before continuing to payment.",
@@ -2673,12 +2690,14 @@ router.get("/:bookingId/resume", async (req, res) => {
         const storedStep = String(booking.current_step || "");
         const acceptedCount = acceptanceResult.rows.length;
         const pricing = pricingResult.rows[0] ?? null;
+        const hasOutstandingBalance = req.authUser?.role === "RECEPTIONIST" && payment && pricing &&
+            Math.round(Number(payment.total_paid) * 100) < Math.round(Number(pricing.totalAmount) * 100);
 
-        const currentStep = isApprovedPendingWorkflow
+        const currentStep = awaitingAuthority ? "AWAITING_APPROVAL" : isApprovedPendingWorkflow
             ? acceptedCount !== Number(booking.number_of_guests) ||
                 !pricing
                 ? null
-                : !payment
+                : !payment || hasOutstandingBalance
                     ? "PAYMENT"
                     : !invoice
                         ? "INVOICE"
@@ -2712,6 +2731,10 @@ router.get("/:bookingId/resume", async (req, res) => {
                     mobile: booking.service_mobile,
                     address: booking.service_address,
                     structured_address: booking.service_structured_address,
+                    applicant_type: booking.service_applicant_type,
+                    email: booking.service_email,
+                    aadhaar_last4: booking.service_aadhaar_last4,
+                    has_document: booking.service_has_document,
                 },
                 guests: guestResult.rows,
             },

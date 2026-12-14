@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import type { PoolClient } from "pg";
 import { pool } from "../config/db.js";
 import { resolveActualCheckInTimestamp } from "../services/checkInAccounting.js";
-import { BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
+import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 
 const router = Router();
 
@@ -115,6 +115,22 @@ router.get(
           b.expected_check_out_date::text AS expected_check_out_date,
 
           (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date >= b.check_in_date AS check_in_available,
+          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date = b.check_in_date
+            AND (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::time < $3::time AS pre_check_in_available,
+          current_stay.booking_reference AS blocking_booking_reference,
+          current_stay.details AS blocking_reservation,
+          r.room_status IN ('NEEDS_CLEANING', 'NEEDS CLEANING', 'CLEANING') AND a.bed_id IS NULL
+            OR EXISTS (
+              SELECT 1 FROM housekeeping_tasks task
+              LEFT JOIN allotments previous_allotment ON previous_allotment.id = task.allotment_id
+              LEFT JOIN bookings previous_booking ON previous_booking.id = previous_allotment.booking_id
+              WHERE task.room_id = a.room_id AND task.task_status <> 'CLEARED'
+                AND (a.bed_id IS NULL OR (
+                  previous_allotment.booking_id <> a.booking_id
+                  AND previous_booking.expected_check_out_date <= b.check_in_date
+                  AND (previous_allotment.bed_id IS NULL OR previous_allotment.bed_id = a.bed_id)
+                ))
+            ) AS housekeeping_incomplete,
 
           b.approval_status,
           b.acceptance_status,
@@ -149,6 +165,28 @@ router.get(
         LEFT JOIN check_ins ci
           ON ci.allotment_id = a.id
 
+        LEFT JOIN LATERAL (
+          SELECT previous_booking.booking_reference, jsonb_build_object(
+            'booking_reference', previous_booking.booking_reference,
+            'guest_name', previous_guest.guest_name,
+            'mobile_number', previous_guest.mobile_number,
+            'check_in_date', previous_booking.check_in_date,
+            'actual_check_in_at', to_char(arrival.check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS'),
+            'expected_check_out_date', previous_booking.expected_check_out_date
+          ) AS details
+          FROM allotments previous_allotment
+          JOIN bookings previous_booking ON previous_booking.id = previous_allotment.booking_id
+          JOIN check_ins arrival ON arrival.allotment_id = previous_allotment.id
+          JOIN guests previous_guest ON previous_guest.id = previous_allotment.guest_id
+          WHERE previous_allotment.room_id = a.room_id
+            AND previous_allotment.booking_id <> a.booking_id
+            AND previous_allotment.allotment_status = 'ALLOTTED'
+            AND (a.bed_id IS NULL OR previous_allotment.bed_id IS NULL OR previous_allotment.bed_id = a.bed_id)
+            AND NOT EXISTS (SELECT 1 FROM check_outs departure WHERE departure.allotment_id = previous_allotment.id)
+          ORDER BY arrival.check_in_time DESC
+          LIMIT 1
+        ) current_stay ON TRUE
+
         WHERE
           a.allotment_status = 'ALLOTTED'
 
@@ -179,6 +217,7 @@ router.get(
       `, [
         successfulPaymentStatus,
         BOOKING_TIME_ZONE,
+        BOOKING_CHECK_IN_TIME,
       ]);
 
       res.json({
@@ -204,7 +243,11 @@ router.get(
 router.post(
   "/room",
   async (req: Request, res: Response): Promise<void> => {
-    const { booking_id, room_id, checked_in_by, remarks } = req.body;
+    const { booking_id, room_id, checked_in_by, remarks, pre_check_in } = req.body;
+    if (pre_check_in === true && !["ADMIN", "RECEPTIONIST"].includes(req.authUser?.role ?? "")) {
+      res.status(403).json({ message: "Only administrators and receptionists can record Pre Check-in." });
+      return;
+    }
     if (!booking_id || !room_id || !checked_in_by) {
       res.status(400).json({
         message: "Booking, room and checking-in user are required.",
@@ -272,6 +315,8 @@ router.post(
         `
         SELECT
           (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date >= $1::date AS check_in_available,
+          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date = $1::date
+            AND (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::time < $5::time AS pre_check_in_available,
           EXISTS (
             SELECT 1
             FROM check_ins ci
@@ -290,12 +335,14 @@ router.post(
               AND ht.task_status <> 'CLEARED'
           ) AS housekeeping_incomplete
         `,
-        [booking.check_in_date, BOOKING_TIME_ZONE, room_id, booking_id]
+        [booking.check_in_date, BOOKING_TIME_ZONE, room_id, booking_id, BOOKING_CHECK_IN_TIME]
       );
       const turnover = turnoverResult.rows[0];
-      if (!turnover.check_in_available) {
+      if (pre_check_in === true ? !turnover.pre_check_in_available : !turnover.check_in_available) {
         await client.query("ROLLBACK");
-        res.status(409).json({ message: "Check-in is available from the scheduled arrival date." });
+        res.status(409).json({ message: pre_check_in === true
+          ? `Pre Check-in is available before ${BOOKING_CHECK_IN_TIME} IST on the scheduled arrival date.`
+          : "Check-in is available from the scheduled arrival date." });
         return;
       }
       if (turnover.previous_guest_present || turnover.housekeeping_incomplete) {
@@ -338,10 +385,11 @@ router.post(
         const inserted = await client.query(
           `
           INSERT INTO check_ins (booking_id, guest_id, allotment_id, check_in_time, checked_in_by, remarks)
-          VALUES ($1, $2, $3, CURRENT_TIMESTAMP, $4, $5)
-          RETURNING id, booking_id, guest_id, allotment_id, check_in_time
+          VALUES ($1, $2, $3, CURRENT_TIMESTAMP AT TIME ZONE $6::text, $4, $5)
+          RETURNING id, booking_id, guest_id, allotment_id, check_in_time,
+            to_char(check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS actual_check_in_at
           `,
-          [booking_id, allotment.guest_id, allotment.id, checked_in_by, remarks ?? null]
+          [booking_id, allotment.guest_id, allotment.id, checked_in_by, remarks ?? null, BOOKING_TIME_ZONE]
         );
         checkIns.push(inserted.rows[0]);
       }
@@ -924,7 +972,13 @@ router.post(
       bed_id = null,
       checked_in_by,
       remarks,
+      pre_check_in,
     } = req.body;
+
+    if (pre_check_in === true && !["ADMIN", "RECEPTIONIST"].includes(req.authUser?.role ?? "")) {
+      res.status(403).json({ message: "Only administrators and receptionists can record Pre Check-in." });
+      return;
+    }
 
     /* =========================================
        BASIC VALIDATION
@@ -1186,6 +1240,8 @@ router.post(
         `
         SELECT
           (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date >= $1::date AS check_in_available,
+          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date = $1::date
+            AND (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::time < $6::time AS pre_check_in_available,
           EXISTS (
             SELECT 1
             FROM check_ins previous_check_in
@@ -1234,16 +1290,18 @@ router.post(
           allotment.room_id,
           allotment.bed_id,
           booking_id,
+          BOOKING_CHECK_IN_TIME,
         ]
       );
 
       const turnover = turnoverResult.rows[0];
 
-      if (!turnover.check_in_available) {
+      if (pre_check_in === true ? !turnover.pre_check_in_available : !turnover.check_in_available) {
         await client.query("ROLLBACK");
         res.status(409).json({
-          message:
-            "Check-in is available from the scheduled arrival date.",
+          message: pre_check_in === true
+            ? `Pre Check-in is available before ${BOOKING_CHECK_IN_TIME} IST on the scheduled arrival date.`
+            : "Check-in is available from the scheduled arrival date.",
         });
         return;
       }
@@ -1373,7 +1431,7 @@ router.post(
             $1,
             $2,
             $3,
-            CURRENT_TIMESTAMP,
+            CURRENT_TIMESTAMP AT TIME ZONE $6::text,
             $4,
             $5
           )
@@ -1384,6 +1442,7 @@ router.post(
             guest_id,
             allotment_id,
             check_in_time,
+            to_char(check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS actual_check_in_at,
             checked_in_by,
             remarks
           `,
@@ -1393,6 +1452,7 @@ router.post(
             allotment_id,
             checked_in_by,
             remarks ?? null,
+            BOOKING_TIME_ZONE,
           ]
         );
 

@@ -98,6 +98,7 @@ interface InvoiceProps {
   accommodations: InvoiceAccommodation[];
 
   generatedInvoice?: InvoiceData | null;
+  printOnly?: boolean;
 
   onBack: () => void;
 
@@ -217,6 +218,7 @@ function Invoice({
   checkOut,
   accommodations,
   generatedInvoice = null,
+  printOnly = false,
   onBack,
   onContinue,
   onContinueToRoomLock,
@@ -298,7 +300,8 @@ function Invoice({
         );
       }
       await window.electronAPI.saveInvoicePdf(
-        generatedInvoice.invoiceNumber
+        generatedInvoice.invoiceNumber,
+        generatedInvoice.bookingReference || bookingReference || bookingId
       );
       setSavedInvoiceNumber(generatedInvoice.invoiceNumber);
     };
@@ -537,6 +540,17 @@ function Invoice({
       </section>
     );
 
+    const printableInvoice = (
+      <article className="invoice-printable" aria-label="Printable invoice">
+        {renderInvoiceCopy("GUEST")}
+        {generatedInvoice.invoiceType === "CASH_MEMO" && renderInvoiceCopy("ESM")}
+      </article>
+    );
+
+    if (printOnly) {
+      return <div className="invoice-issued-screen receptionist-resume-invoice-print">{printableInvoice}</div>;
+    }
+
     return (
       <main className="invoice-issued-screen">
         <div className="invoice-issued-toolbar">
@@ -603,11 +617,7 @@ function Invoice({
           </p>
         )}
 
-        <article className="invoice-printable" aria-label="Printable invoice">
-          {renderInvoiceCopy("GUEST")}
-          {generatedInvoice.invoiceType === "CASH_MEMO" &&
-            renderInvoiceCopy("ESM")}
-        </article>
+        {printableInvoice}
       </main>
     );
   }

@@ -314,6 +314,7 @@ function AppContent() {
 
   const [initialCancellationBookingId, setInitialCancellationBookingId] =
     useState("");
+  const [receptionistResumeId, setReceptionistResumeId] = useState("");
 
   const [
     currentPage,
@@ -686,6 +687,7 @@ function AppContent() {
     clearAuthToken();
 
     setLoggedInUser(null);
+    setReceptionistResumeId("");
 
     setCurrentPage(
       "dashboard"
@@ -1340,49 +1342,14 @@ function AppContent() {
           throw new Error("Payment was recorded but its ID was not returned.");
         }
 
-        await requestJson("http://localhost:5000/api/invoices", "POST", {
-          booking_id: bookingId,
-          payment_id: paymentId,
-          invoice_type: "CASH_MEMO",
-          invoice_date: paymentDate,
-          amount,
-          generated_by: loggedInUser.id,
-        });
-
-        await requestJson("http://localhost:5000/api/allotments/bulk", "POST", {
-          booking_id: bookingId,
-          allotted_by: loggedInUser.id,
-          remarks: "Receptionist direct booking allotment.",
-          selections: guestIds.map((guestId: string, index: number) => ({
-            guest_id: guestId,
-            room_id: details.roomIdsByIndex?.[index] ?? details.roomId,
-            ...(details.roomType === "BED"
-              ? { bed_id: details.bedIds[String(index)] }
-              : {}),
-          })),
-        });
-
-        setWorkflow((current) => ({
-          ...current,
-          stage: "CHECK_IN",
-          booking: {
-            ...booking,
-            id: bookingId,
-            guests: booking.guests.map((guest, index) => ({
-              ...guest,
-              id: guestIds[index],
-            })),
-          },
-        }));
-        setModal({
-          type: localDocumentSaveError ? "error" : "success",
-          title: localDocumentSaveError
-            ? "Booking Completed, Local Documents Not Saved"
-            : "Booking Completed",
-          message: localDocumentSaveError
-            ? `Booking ${bookingData.booking?.booking_reference ?? bookingId} was completed, but the local document copy could not be saved: ${localDocumentSaveError}`
-            : `Booking ${bookingData.booking?.booking_reference ?? bookingId} was approved, paid, invoiced and allotted successfully.`,
-        });
+        await handleResumeBooking(bookingId);
+        if (localDocumentSaveError) {
+          setModal({
+            type: "warning",
+            title: "Local Document Copy Not Saved",
+            message: `Payment was recorded. The local document copy could not be saved: ${localDocumentSaveError}`,
+          });
+        }
       } catch (error) {
         console.error("Direct receptionist booking failed:", error);
         const failureMessage =
@@ -1859,6 +1826,12 @@ function AppContent() {
   );
 
   const handleResumeBooking = async (bookingId: string) => {
+    if (loggedInUser?.role === "RECEPTIONIST") {
+      sessionStorage.removeItem(receptionistMenuPageKey);
+      setReceptionistResumeId(bookingId);
+      setCurrentPage("dashboard");
+      return;
+    }
     try {
       const response = await apiFetch(
         `http://localhost:5000/api/bookings/${bookingId}/resume`
@@ -3564,6 +3537,7 @@ const handleRoomLockedContinue = async (
 
   const openReceptionistMenuPage = (page: ReceptionistMenuPage, bookingId = "") => {
     if (!loggedInUser || loggedInUser.role !== "RECEPTIONIST") return;
+    setReceptionistResumeId("");
     sessionStorage.setItem(receptionistMenuPageKey, JSON.stringify({
       userId: loggedInUser.id,
       page,
@@ -5602,6 +5576,8 @@ const handleRoomLockedContinue = async (
           onDailyReport={() => openReceptionistMenuPage("daily-report")}
           onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
           onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
+          resumeBookingId={receptionistResumeId}
+          onLeaveResume={() => setReceptionistResumeId("")}
           onDirectContinue={handleBookingContinue}
         />
         {renderModal()}

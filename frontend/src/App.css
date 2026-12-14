@@ -447,9 +447,15 @@
 }
 
 .receptionist-room-options button.booked {
-  border-left: 4px solid #9f2f28;
-  background: #c8463f;
-  color: #ffffff;
+  border-left: 4px solid #70499b;
+  background: #efe8f8;
+  color: #4e326d;
+}
+
+.receptionist-room-options button.reserved {
+  border-left: 4px solid #28719e;
+  background: #e6f2fb;
+  color: #244e71;
 }
 
 .receptionist-room-options button.needs-cleaning {
@@ -476,7 +482,12 @@
 
 .receptionist-room-options button.booked:hover:not(:disabled),
 .receptionist-room-options button.booked[aria-selected="true"] {
-  background: #b63a33;
+  background: #e5d6f5;
+}
+
+.receptionist-room-options button.reserved:hover:not(:disabled),
+.receptionist-room-options button.reserved[aria-selected="true"] {
+  background: #d6eaf9;
 }
 
 .receptionist-room-options button.needs-cleaning:hover:not(:disabled),
@@ -557,6 +568,17 @@
   overflow-wrap: anywhere;
 }
 
+.receptionist-expected-checkout-highlight {
+  padding: 5px 7px;
+  border-radius: 4px;
+  background: #fff0cf;
+}
+
+.receptionist-expected-checkout-highlight dd {
+  color: #653c15;
+  font-weight: 800;
+}
+
 .receptionist-room-legend {
   display: flex;
   gap: 10px;
@@ -604,6 +626,11 @@
   border-color: #67a06c;
   background: #edf7ed;
 }
+
+.receptionist-room-state.occupied { border-color: #bd554b; background: #fbe8e5; }
+.receptionist-room-state.booked { border-color: #9071ae; background: #efe8f8; }
+.receptionist-room-state.reserved { border-color: #6195b8; background: #e6f2fb; }
+.receptionist-room-state.needs-cleaning { border-color: #bd803d; background: #fff4e5; }
 
 .receptionist-room-state span {
   color: #59675a;
@@ -977,8 +1004,9 @@
 
 .receptionist-occupant-document {
   display: grid;
+  align-items: center;
   min-height: 0;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 3px;
   min-width: 0;
 }
@@ -988,8 +1016,13 @@
   min-width: 0;
 }
 
+.receptionist-document-field .receptionist-occupant-document {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
 .receptionist-occupant-document button {
   min-width: 30px;
+  min-height: 0;
   height: min(26px, 100%);
   padding: 2px 5px;
   border: 1px solid #355d3b;

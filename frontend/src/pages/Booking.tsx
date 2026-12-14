@@ -5,6 +5,7 @@ import {
 
 import "../App.css";
 import { apiFetch } from "../api";
+import BookingDocumentScan from "../components/BookingDocumentScan";
 import CheckIn from "./CheckIn";
 import CheckOut from "./CheckOut";
 
@@ -632,8 +633,6 @@ function Booking({
   const [checkInError, setCheckInError] = useState("");
   const [checkOutError, setCheckOutError] = useState("");
   const [validationMessage, setValidationMessage] = useState("");
-  const [scanningDocumentFor, setScanningDocumentFor] =
-    useState<string | null>(null);
 
   const showValidationMessage = (message: string) => {
     setValidationMessage(message);
@@ -972,70 +971,6 @@ function Booking({
       );
     }
   };
-
-  const scanDocument = async (target: "booking-person" | number) => {
-    const targetKey =
-      target === "booking-person" ? target : `occupant-${target}`;
-    if (!window.electronAPI?.scanBookingDocument) {
-      showValidationMessage(
-        tr(
-          "Scanning is available only in the Windows desktop app.",
-          "स्कॅन करण्याची सुविधा फक्त Windows desktop app मध्ये उपलब्ध आहे."
-        )
-      );
-      return;
-    }
-
-    setScanningDocumentFor(targetKey);
-    setValidationMessage("");
-    try {
-      const result = await window.electronAPI.scanBookingDocument();
-      if (!result) {
-        return;
-      }
-
-      const content = new Uint8Array(
-        new ArrayBuffer(result.content.byteLength)
-      );
-      content.set(result.content);
-      const file = new File([content.buffer], result.fileName, {
-        type: result.mimeType,
-      });
-      if (file.size > 5 * 1024 * 1024) {
-        throw new Error(
-          tr(
-            "The scanned document must be 5 MB or smaller. Try a lower scan resolution.",
-            "स्कॅन केलेला दस्तऐवज ५ MB किंवा त्यापेक्षा कमी असावा. कमी scan resolution वापरून पहा."
-          )
-        );
-      }
-
-      if (target === "booking-person") {
-        setServiceman((current) => ({ ...current, document: file }));
-      } else {
-        setGuests((current) =>
-          current.map((guest, index) =>
-            index === target
-              ? { ...guest, document: file }
-              : guest
-          )
-        );
-      }
-    } catch (error) {
-      console.error("Booking document scan failed:", error);
-      showValidationMessage(
-        error instanceof Error
-          ? error.message
-          : tr(
-              "Unable to scan the document. Check the scanner connection and try again.",
-              "दस्तऐवज स्कॅन करता आला नाही. स्कॅनरचे connection तपासून पुन्हा प्रयत्न करा."
-            )
-      );
-    } finally {
-      setScanningDocumentFor(null);
-    }
-  };
-
 
   /* =================================
      CATEGORY LABEL
@@ -3000,16 +2935,8 @@ function Booking({
                   }}
                 />
               </label>
-              <button
-                type="button"
-                className="secondary-action"
-                disabled={scanningDocumentFor !== null}
-                onClick={() => void scanDocument("booking-person")}
-              >
-                {scanningDocumentFor === "booking-person"
-                  ? tr("Scanning…", "स्कॅन होत आहे…")
-                  : tr("Scan document", "दस्तऐवज स्कॅन करा")}
-              </button>
+              <BookingDocumentScan target={tr("applicant ID", "अर्जदाराचे ओळखपत्र")} translate={tr}
+                onConfirm={(file) => setServiceman((current) => ({ ...current, document: file }))} />
             </div>
             <small className="booking-document-upload-note">
               {tr(
@@ -3017,14 +2944,6 @@ function Booking({
                 "बुकिंग सेव्ह केल्यावर दस्तऐवज अपलोड होईल."
               )}
             </small>
-            {scanningDocumentFor === "booking-person" && (
-              <small className="booking-document-scan-status">
-                {tr(
-                  "Complete the scan in the scanner window that opened.",
-                  "उघडलेल्या scanner window मध्ये scan पूर्ण करा."
-                )}
-              </small>
-            )}
             {serviceman.document && (
               <>
                 <small className="booking-document-name">
@@ -3596,16 +3515,9 @@ function Booking({
                         }}
                       />
                     </label>
-                    <button
-                      type="button"
-                      className="secondary-action"
-                      disabled={scanningDocumentFor !== null}
-                      onClick={() => void scanDocument(index)}
-                    >
-                      {scanningDocumentFor === `occupant-${index}`
-                        ? tr("Scanning…", "स्कॅन होत आहे…")
-                        : tr("Scan document", "दस्तऐवज स्कॅन करा")}
-                    </button>
+                    <BookingDocumentScan target={tr(`occupant ${index + 1} ID`, `अतिथी ${index + 1} चे ओळखपत्र`)} translate={tr}
+                      onConfirm={(file) => setGuests((current) => current.map((item, itemIndex) =>
+                        itemIndex === index ? { ...item, document: file } : item))} />
                   </div>
                   <small className="booking-document-upload-note">
                     {tr(
@@ -3613,14 +3525,6 @@ function Booking({
                       "बुकिंग सेव्ह केल्यावर दस्तऐवज अपलोड होईल."
                     )}
                   </small>
-                  {scanningDocumentFor === `occupant-${index}` && (
-                    <small className="booking-document-scan-status">
-                      {tr(
-                        "Complete the scan in the scanner window that opened.",
-                        "उघडलेल्या scanner window मध्ये scan पूर्ण करा."
-                      )}
-                    </small>
-                  )}
                   {guest.document && (
                     <>
                       <small className="booking-document-name">

@@ -12,6 +12,8 @@ const scheduled = {
 };
 const wholeRoom = {
   ...scheduled,
+  check_in_available: true,
+  pre_check_in_available: true,
   room_id: "ac",
   room_number: "AC 1",
   category_name: "AC",
@@ -30,20 +32,23 @@ const guests = [
   { ...wholeRoom, allotment_id: "ac1", guest_id: "guest1", guest_name: "First Room Guest" },
   { ...wholeRoom, allotment_id: "ac2", guest_id: "guest2", guest_name: "Second Room Guest" },
   { ...dorm, allotment_id: "dm1", guest_id: "guest3", guest_name: "First Bed Guest", bed_id: "bed1", bed_number: 1, booking_id: "bed-booking1", booking_reference: "BED-001" },
-  { ...dorm, allotment_id: "dm2", guest_id: "guest4", guest_name: "Second Bed Guest", bed_id: "bed2", bed_number: 2, booking_id: "bed-booking2", booking_reference: "BED-002" },
+  { ...dorm, allotment_id: "dm2", guest_id: "guest4", guest_name: "Second Bed Guest", bed_id: "bed2", bed_number: 2, booking_id: "bed-booking2", booking_reference: "BED-002", blocking_booking_reference: "PRIOR-002", pre_check_in_available: true,
+    blocking_reservation: { booking_reference: "PRIOR-002", guest_name: "Previous Guest", actual_check_in_at: "2026-01-01T05:46:23" } },
 ];
 const occupiedRoom = {
   id: "dm", room_number: "DM 1", category_name: "DORMITORY",
   room_status: "OCCUPIED", total_beds: 3, available_beds: 1,
   assignments: [{ guest_name: "Room Summary Guest" }],
 };
+const departingGuest = { booking_reference: "PRIOR-STAY", guest_name: "Departing Guest", actual_check_in_at: "2026-12-13T11:00:00", expected_check_out_date: "2026-12-14", expected_check_out_time: "13:00" };
 const occupiedBeds = [
   { id: "bed1", bed_number: 1, bed_status: "OCCUPIED", guest_name: "Bed One Occupant",
     check_in_date: "2026-12-11", actual_check_in_at: "2026-12-12T18:10:46" },
   { id: "bed2", bed_number: 2, bed_status: "RESERVED", guest_name: "Bed Two Occupant",
     check_in_date: "2026-12-12" },
   { id: "bed3", bed_number: 3, bed_status: "AVAILABLE" },
-  ...Array.from({ length: 14 }, (_, index) => ({ id: `bed${index + 4}`, bed_number: index + 4, bed_status: "AVAILABLE" })),
+  { id: "bed4", bed_number: 4, bed_status: "AVAILABLE", departing_on_arrival: true, ...departingGuest },
+  ...Array.from({ length: 13 }, (_, index) => ({ id: `bed${index + 5}`, bed_number: index + 5, bed_status: "AVAILABLE" })),
   { id: "bed18", bed_number: 18, bed_status: "BOOKED", guest_name: "Late Row Guest" },
 ];
 const hallBeds = Array.from({ length: 30 }, (_, index) => ({
@@ -79,7 +84,7 @@ tomorrow.setDate(tomorrow.getDate() + 1);
 const futureDate = tomorrow.toLocaleDateString("sv-SE");
 const checkInGuests = [
   ...guests.map((guest) => ({ ...guest, check_in_date: today, expected_check_out_date: futureDate })),
-  { ...guests[0], booking_id: "future", allotment_id: "future-ac", check_in_date: futureDate, check_in_available: false },
+  { ...guests[0], booking_id: "future", allotment_id: "future-ac", check_in_date: futureDate, check_in_available: false, pre_check_in_available: false },
 ];
 
 window.fetch = async (input, init) => {
@@ -106,8 +111,9 @@ window.fetch = async (input, init) => {
   }
   if (url.endsWith("/check-ins/room") && init?.method === "POST") {
     const body = JSON.parse(String(init.body));
-    return body.booking_id === "room-booking" && body.room_id === "ac"
-      ? Response.json({}) : Response.json({ message: "Wrong room booking" }, { status: 400 });
+    return body.booking_id === "room-booking" && body.room_id === "ac" && body.pre_check_in === true
+      ? Response.json({ checkIns: [{ actual_check_in_at: "2026-01-01T05:46:23" }] })
+      : Response.json({ message: "Wrong room booking or check-in type" }, { status: 400 });
   }
   if (url.includes("/api/rooms/") && url.includes("/beds")) {
     bedFetches++;
@@ -118,6 +124,8 @@ window.fetch = async (input, init) => {
     { id: "hall", room_number: "HALL", category_name: "HALL", room_status: "RESERVED", total_beds: 30, available_beds: 28 },
     { id: "ac", room_number: "AC 1", category_name: "AC", room_status: "BOOKED",
       assignments: [{ booking_reference: "ROOM-001", guest_name: "Booked Room Guest" }] },
+    { id: "ac2", room_number: "AC 2", category_name: "AC", room_status: "AVAILABLE", total_beds: 2,
+      departing_assignments: [departingGuest] },
   ] });
   return Response.json({});
 };
@@ -180,6 +188,13 @@ async function run() {
   await pause();
   if (!occupancyCard().includes("Booked Room Guest")) throw new Error("Missing booked room details");
   expectCardPlacement(bookedRoom, true);
+  const availableRoom = findButton("button[role='option']", "AC 2");
+  availableRoom.focus();
+  await pause();
+  if (availableRoom.getAttribute("aria-disabled") === "true" || !availableRoom.textContent?.includes("Available") ||
+    !occupancyCard().includes("Departing Guest") || !document.querySelector(".receptionist-expected-checkout-highlight")?.textContent?.includes("13:00")) {
+    throw new Error("The available room did not show its departing guest and checkout time");
+  }
   await click(".receptionist-room-picker:last-child button", "Select room");
   const room = findButton("button[role='option']", "DM 1");
   room.focus();
@@ -217,6 +232,13 @@ async function run() {
   findButton("button[role='option']", "Bed 3").focus();
   await pause();
   if (occupancyCard()) throw new Error("Vacant bed is showing an occupancy card");
+  const availableBed = findButton("button[role='option']", "Bed 4");
+  availableBed.focus();
+  await pause();
+  if (availableBed.getAttribute("aria-disabled") === "true" || !occupancyCard().includes("Departing Guest") ||
+    !document.querySelector(".receptionist-expected-checkout-highlight")?.textContent?.includes("13:00")) {
+    throw new Error("The available bed did not show its departing guest and checkout time");
+  }
   const lateRow = findButton("button[role='option']", "Bed 18");
   lateRow.focus({ preventScroll: true });
   await pause();
@@ -272,17 +294,30 @@ async function run() {
   await click("button[role='option']", "Bed 1");
   expectDetails(["BED-001", "First Bed Guest", "DM 1 · Bed 1"], ["Second Bed Guest"]);
   await click(".receptionist-bed-picker > button", "Bed 1");
+  const previousStayBed = findButton("button[role='option']", "Bed 2");
+  previousStayBed.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+  await pause();
+  if (!previousStayBed.classList.contains("occupied") || !occupancyCard().includes("Previous Guest")) {
+    throw new Error("An occupied bed must show the previous guest in the details card");
+  }
   await click("button[role='option']", "Bed 2");
   expectDetails(["BED-002", "Second Bed Guest", "DM 1 · Bed 2"], ["First Bed Guest"]);
+  const blockedActions = [...document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button")]
+    .filter((button) => ["Pre Check-in", "Check-in"].includes(button.textContent ?? ""));
+  if (!document.querySelector(".receptionist-static-actions")?.textContent?.includes("PRIOR-002") ||
+    blockedActions.length !== 2 || blockedActions.some((button) => !button.disabled)) {
+    throw new Error("The active occupant did not block check-in with their booking reference");
+  }
   await click(".receptionist-room-picker:first-child button", "Select room");
   await click("button[role='option']", "AC 1");
   expectDetails(["ROOM-001", "Room Applicant", "First Room Guest", "Second Room Guest"], ["BED-002"]);
-  if (checkIn.disabled || actions.textContent?.includes("Check-in opens")) {
-    throw new Error("The current arrival date must allow check-in without a time restriction");
-  }
-  await click(".receptionist-static-actions button", "Check-in");
-  if (!document.querySelector(".receptionist-static-status")?.textContent?.includes("completed successfully")) {
-    throw new Error("Whole-room check-in did not complete");
+  const scheduledCheckIn = [...document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button")]
+    .find((button) => button.textContent === "Check-in");
+  if (scheduledCheckIn?.disabled !== false) throw new Error("Check-in must be available on the scheduled arrival date");
+  await click(".receptionist-static-actions button", "Pre Check-in");
+  const checkInMessage = document.querySelector(".receptionist-static-status")?.textContent;
+  if (!checkInMessage?.includes("completed successfully") || !checkInMessage.includes("05:46:23 IST")) {
+    throw new Error("Whole-room Pre Check-in did not show the actual arrival time");
   }
   await click(".receptionist-room-picker:first-child button", "Select room");
   if (document.querySelector(".receptionist-room-options")?.textContent?.includes("AC 1")) {

@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { pool } from "../config/db.js";
+import { BOOKING_CHECK_OUT_TIME } from "../services/bookingSchedule.js";
 
 const router = Router();
 const AUTHORITY_ROLES = [
@@ -1717,12 +1718,13 @@ router.get("/", async (req, res) => {
               AND (
                 $2::date IS NULL
                 OR (
-                  b.check_in_date < $3::date
+                  COALESCE(ci.check_in_time::date, b.check_in_date) < $3::date
                   AND GREATEST(
                     b.expected_check_out_date,
                     b.check_in_date + 1
                   ) > $2::date
                 )
+                OR (ci.id IS NOT NULL AND b.expected_check_out_date = $2::date AND b.check_in_date < $2::date)
               )
             UNION ALL
             SELECT
@@ -1824,7 +1826,7 @@ router.get("/", async (req, res) => {
             AND (
               $2::date IS NULL
               OR (
-                b.check_in_date < $3::date
+                ci.check_in_time::date < $3::date
                 AND GREATEST(
                   b.expected_check_out_date,
                   b.check_in_date + 1
@@ -2013,14 +2015,13 @@ router.get("/", async (req, res) => {
 
       if (room.is_under_maintenance) {
         calculatedRoomStatus = "MAINTENANCE";
+      } else if (checkedInCount > 0) {
+        calculatedRoomStatus = "OCCUPIED";
       } else if (
         requestedDates.checkIn &&
         overlappingRoomBookingCount > 0
       ) {
         calculatedRoomStatus = hasPendingAuthorityHold ? "PENDING_APPROVAL" : "BOOKED";
-      } else if (checkedInCount > 0) {
-        calculatedRoomStatus =
-          "OCCUPIED";
       }
 
       else if (
@@ -2237,6 +2238,12 @@ router.get("/", async (req, res) => {
       -----------------------------------------------------
       */
 
+      const roomAssignments = assignmentsByRoom.get(room.id) ?? [];
+      const isDepartingOnArrival = (assignment: (typeof roomAssignments)[number]) =>
+        requestedDates.checkIn !== null && Boolean(assignment.actual_check_in_at) &&
+        assignment.expected_check_out_date === requestedDates.checkIn &&
+        assignment.check_in_date < requestedDates.checkIn;
+
       rooms.push({
         ...room,
 
@@ -2265,10 +2272,11 @@ router.get("/", async (req, res) => {
         active_allotment_count:
           activeAllotmentCount,
 
-        assignments:
-          assignmentsByRoom.get(
-            room.id
-          ) || [],
+        assignments: roomAssignments.filter((assignment) => !isDepartingOnArrival(assignment)),
+        departing_assignments: roomAssignments.filter(isDepartingOnArrival).map((assignment) => ({
+          ...assignment,
+          expected_check_out_time: BOOKING_CHECK_OUT_TIME,
+        })),
 
         current_status:
           room.room_status === "STORE"
@@ -2887,6 +2895,7 @@ router.get(
             assignment.check_in_time,
             assignment.actual_check_in_at,
             assignment.expected_check_out_time,
+            assignment.departing_on_arrival,
             b.is_active
 
           FROM beds b
@@ -2905,10 +2914,10 @@ router.get(
               bk.expected_check_out_date::text,
               ci.check_in_time,
               to_char(ci.check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS actual_check_in_at,
-              NULLIF(
-                wp.progress_data ->> 'expected_check_out_time',
-                ''
-              ) AS expected_check_out_time
+              CASE WHEN checkout.departing_on_arrival THEN '${BOOKING_CHECK_OUT_TIME}'
+                ELSE NULLIF(wp.progress_data ->> 'expected_check_out_time', '')
+              END AS expected_check_out_time,
+              checkout.departing_on_arrival
             FROM (
               SELECT a.id AS allotment_id, a.booking_id, a.guest_id, a.allotted_at AS selected_at
               FROM allotments a
@@ -2938,6 +2947,10 @@ router.get(
               ON wp.booking_id = bk.id
             LEFT JOIN check_ins ci
               ON ci.allotment_id = selection.allotment_id
+            CROSS JOIN LATERAL (
+              SELECT COALESCE(ci.id IS NOT NULL AND bk.expected_check_out_date = $2::date
+                AND bk.check_in_date < $2::date, FALSE) AS departing_on_arrival
+            ) checkout
             WHERE
               (
                 selection.allotment_id IS NOT NULL OR (
@@ -2945,13 +2958,14 @@ router.get(
                   AND bk.booking_status NOT IN ('CHECKED_OUT', 'CANCELLED', 'REJECTED')
                 )
               )
-              AND bk.check_in_date <
-                GREATEST($3::date, $2::date + 1)
-              AND GREATEST(
-                bk.expected_check_out_date,
-                bk.check_in_date + 1
-              ) > $2::date
-            ORDER BY ci.check_in_time DESC NULLS LAST, selection.selected_at DESC NULLS LAST, bk.booking_reference
+              AND (
+                checkout.departing_on_arrival OR (
+                  bk.check_in_date < GREATEST($3::date, $2::date + 1)
+                  AND GREATEST(bk.expected_check_out_date, bk.check_in_date + 1) > $2::date
+                )
+              )
+            ORDER BY checkout.departing_on_arrival, ci.check_in_time DESC NULLS LAST,
+              selection.selected_at DESC NULLS LAST, bk.booking_reference
             LIMIT 1
           ) assignment ON TRUE
 

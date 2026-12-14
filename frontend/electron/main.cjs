@@ -569,15 +569,15 @@ ipcMain.handle(
   }
 );
 
+let bookingScanInProgress = false;
 ipcMain.handle("booking-documents:scan", async () => {
   if (process.platform !== "win32") {
     throw new Error("Document scanning is available in the Windows desktop app.");
   }
 
-  const scanDirectory = await fs.mkdtemp(
-    path.join(os.tmpdir(), "esm-booking-scan-")
-  );
-  const outputPath = path.join(scanDirectory, "scanned-document.jpg");
+  if (bookingScanInProgress) throw new Error("Finish the current scan before starting another.");
+  bookingScanInProgress = true;
+  let scanDirectory;
   const scanScript = `
 $ErrorActionPreference = 'Stop'
 Add-Type -Namespace ESM -Name ConsoleWindow -MemberDefinition '
@@ -587,18 +587,25 @@ Add-Type -Namespace ESM -Name ConsoleWindow -MemberDefinition '
 [ESM.ConsoleWindow]::ShowWindow([ESM.ConsoleWindow]::GetConsoleWindow(), 0) | Out-Null
 try {
   $dialog = New-Object -ComObject WIA.CommonDialog
+  $jpegFormat = '{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}'
   $image = $dialog.ShowAcquireImage(
     1,
     1,
     0,
-    '{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}',
+    $jpegFormat,
     $true,
     $true,
-    $true
+    $false
   )
   if ($null -eq $image) {
     [Console]::Out.WriteLine('ESM_SCAN_CANCELLED')
     exit 0
+  }
+  if ($image.FormatID -ne $jpegFormat) {
+    $converter = New-Object -ComObject WIA.ImageProcess
+    $converter.Filters.Add($converter.FilterInfos.Item('Convert').FilterID)
+    $converter.Filters.Item(1).Properties.Item('FormatID').Value = $jpegFormat
+    $image = $converter.Apply($image)
   }
   $image.SaveFile($env:ESM_SCAN_OUTPUT_PATH)
 } catch {
@@ -612,6 +619,8 @@ try {
 }`;
 
   try {
+    scanDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "esm-booking-scan-"));
+    const outputPath = path.join(scanDirectory, "scanned-document.jpg");
     const result = await execFileAsync(
       "powershell.exe",
       ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", scanScript],
@@ -640,19 +649,17 @@ try {
       content: new Uint8Array(file),
     };
   } catch (error) {
-    if (error.code === 3 && error.stdout?.trim() === "ESM_SCAN_CANCELLED") {
-      return null;
-    }
     const detail = error.stderr?.trim() || error.message;
     throw new Error(
       `Unable to scan the document. Check that the scanner is connected and available, then try again. ${detail}`
     );
   } finally {
-    await fs.rm(scanDirectory, { recursive: true, force: true });
+    bookingScanInProgress = false;
+    if (scanDirectory) await fs.rm(scanDirectory, { recursive: true, force: true });
   }
 });
 
-ipcMain.handle("invoice:save-pdf", async (event, invoiceNumber) => {
+ipcMain.handle("invoice:save-pdf", async (event, invoiceNumber, bookingReference) => {
   if (typeof invoiceNumber !== "string" || !/^\d{8}$/.test(invoiceNumber)) {
     throw new Error("A valid invoice number is required to save the invoice PDF.");
   }
@@ -661,6 +668,13 @@ ipcMain.handle("invoice:save-pdf", async (event, invoiceNumber) => {
     "invoices",
     "C:\\ESM_INVOICE"
   );
+  if (bookingReference !== undefined) {
+    if (typeof bookingReference !== "string" || !/^[A-Z0-9_-]{1,80}$/i.test(bookingReference)) {
+      throw new Error("A valid booking reference is required to save the invoice PDF.");
+    }
+    const bookingDirectory = path.join(outputDirectory, sanitizePdfFileName(bookingReference));
+    return createPdf(event, path.join(bookingDirectory, `${invoiceNumber}.pdf`), "invoice");
+  }
   let outputPath = path.join(outputDirectory, `${invoiceNumber}.pdf`);
   try {
     await fs.access(outputPath);
