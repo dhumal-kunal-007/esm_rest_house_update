@@ -17,6 +17,9 @@ import { BOOKING_TIME_ZONE, isBookingTime } from "../services/bookingSchedule.js
 import { childSharingRoom } from "../services/roomOccupancy.js";
 import { effectiveRoomGenderRestriction, isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
 import {
+    acknowledgeOrClaimDirectStep, isRequestId, loadDirectBookingProgress, parseReceptionistBookingIntent,
+} from "../services/receptionistBookingRequests.js";
+import {
     decryptBookingDocument,
     encryptBookingDocument,
     getDocumentEncryptionKey,
@@ -177,10 +180,53 @@ const resumableSteps = new Set([
     "BOOKING_CONFIRMATION",
 ]);
 
+router.get("/direct/:identifier", async (req, res) => {
+    const userId = req.authUser?.id;
+    const { identifier } = req.params;
+    if (!userId || !isRequestId(identifier)) {
+        return res.status(400).json({ message: "Invalid booking request." });
+    }
+    try {
+        const progress = await loadDirectBookingProgress(pool, userId, identifier);
+        if (!progress) return res.status(404).json({ message: "Booking request not found." });
+        if (!progress.id) return res.status(409).json({ message: "This booking request was removed and cannot be reused." });
+        return res.json(progress);
+    } catch (error) {
+        console.error("Unable to load receptionist booking progress:", error);
+        return res.status(503).json({ message: "Unable to check booking progress. Retry with the same request." });
+    }
+});
+
 router.post("/", parseBookingFiles, async (req, res) => {
     const client = await pool.connect();
+    let directTransactionOpen = false;
 
     try {
+        const requestKey = req.get("Idempotency-Key");
+        if (requestKey !== undefined) {
+            if (!isRequestId(requestKey) || req.authUser?.role !== "RECEPTIONIST") {
+                return res.status(400).json({ message: "Invalid receptionist booking request key." });
+            }
+            await client.query("BEGIN");
+            directTransactionOpen = true;
+            await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))", [requestKey]);
+            const { rows: [existing] } = await client.query(
+                `SELECT r.created_by, r.booking_id AS id, r.guest_ids, b.booking_reference
+                 FROM receptionist_booking_requests r LEFT JOIN bookings b ON b.id = r.booking_id
+                 WHERE r.request_key = $1`, [requestKey],
+            );
+            if (existing) {
+                if (existing.created_by !== req.authUser.id || !existing.id) {
+                    return res.status(409).json({ message: "This booking request key is unavailable." });
+                }
+                return res.json({
+                    success: true,
+                    booking: { id: existing.id, booking_reference: existing.booking_reference },
+                    guests: existing.guest_ids.map((id: string) => ({ id })),
+                    replayed: true,
+                });
+            }
+        }
         let requestBody: Record<string, any> = req.body;
         const uploadedFiles = Array.isArray(req.files)
             ? req.files as Express.Multer.File[]
@@ -233,6 +279,12 @@ router.post("/", parseBookingFiles, async (req, res) => {
         let stayTimes;
         try { stayTimes = expectedStayFields(requestBody); }
         catch (error) { return res.status(400).json({ success: false, message: (error as Error).message }); }
+        const directIntent = requestKey === undefined ? null : parseReceptionistBookingIntent(
+            requestBody.direct_booking_intent, Array.isArray(guests) ? guests.length : 0,
+        );
+        if (requestKey !== undefined && !directIntent) {
+            return res.status(400).json({ message: "Invalid receptionist booking selections." });
+        }
 
         let structuredAddress;
         try { structuredAddress = parseStructuredAddress(service_member?.structured_address); }
@@ -740,9 +792,7 @@ router.post("/", parseBookingFiles, async (req, res) => {
            START TRANSACTION
         ========================================= */
 
-        await client.query(
-            "BEGIN"
-        );
+        if (requestKey === undefined) await client.query("BEGIN");
 
         /* =========================================
            GENERATE BOOKING REFERENCE
@@ -1322,9 +1372,17 @@ router.post("/", parseBookingFiles, async (req, res) => {
            COMMIT
         ========================================= */
 
+        if (requestKey !== undefined) {
+            await client.query(
+                `INSERT INTO receptionist_booking_requests (request_key, booking_id, created_by, intent, guest_ids)
+                 VALUES ($1, $2, $3, $4, $5)`,
+                [requestKey, booking.id, created_by, directIntent, savedGuests.map((guest) => guest.id)],
+            );
+        }
         await client.query(
             "COMMIT"
         );
+        directTransactionOpen = false;
 
         return res.status(201).json({
             success: true,
@@ -1344,6 +1402,7 @@ router.post("/", parseBookingFiles, async (req, res) => {
             "ROLLBACK"
         );
 
+        directTransactionOpen = false;
         console.error(
             "Booking creation error:",
             error
@@ -1381,7 +1440,13 @@ router.post("/", parseBookingFiles, async (req, res) => {
 
     } finally {
 
-        client.release();
+        // A keyed create opens its transaction before validation so replays can
+        // return the saved booking. Release the lock on every early return.
+        try {
+            if (directTransactionOpen) await client.query("ROLLBACK");
+        } finally {
+            client.release();
+        }
 
     }
 });
@@ -2902,6 +2967,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
 
     try {
         await client.query("BEGIN");
+        if (await acknowledgeOrClaimDirectStep(client, req, res, req.params.bookingId, "pricing")) return;
 
         const bookingResult = await client.query(
             `
@@ -3467,6 +3533,139 @@ router.post("/:bookingId/pricing", async (req, res) => {
     }
 });
 
+router.post(
+    "/family-profiles/applicant-draft",
+    bookingDocumentUpload.any(),
+    async (req, res) => {
+        if (!canManageFamilyProfiles(req)) {
+            return res.status(403).json({
+                success: false,
+                message: "Only an ADMIN or Receptionist can save applicant drafts.",
+            });
+        }
+
+        let payload: Record<string, unknown>;
+        try {
+            payload = typeof req.body?.applicant_profile === "string"
+                ? JSON.parse(req.body.applicant_profile)
+                : req.body ?? {};
+        } catch {
+            return res.status(400).json({
+                success: false,
+                message: "Applicant draft data is invalid.",
+            });
+        }
+
+        const applicantType = String(payload.applicant_type ?? "").trim().toUpperCase();
+        const serviceNumber = normalizeServiceNumber(payload.service_number);
+        const rank = String(payload.rank ?? "").trim();
+        const fullName = String(payload.full_name ?? "").trim();
+        const mobileNumber = String(payload.mobile_number ?? "").trim();
+        const aadhaarNumber = String(payload.aadhaar_number ?? "").trim();
+        const email = String(payload.email ?? "").trim();
+        const address = String(payload.address ?? "").trim();
+
+        const governmentApplicant = applicantType === "GOVT_EMPLOYEE";
+        if (
+            !["EX_SERVICEMAN", "WIDOW", "SERVING", "GOVT_EMPLOYEE", "CIVILIAN"].includes(applicantType) ||
+            (!governmentApplicant && (!serviceNumber || serviceNumber.length > 100)) ||
+            (!governmentApplicant && !rank) ||
+            !fullName ||
+            !/^\d{10}$/.test(mobileNumber) ||
+            !/^\d{12}$/.test(aadhaarNumber) ||
+            !address ||
+            (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Applicant details are incomplete or invalid.",
+            });
+        }
+
+        let structuredAddress: Record<string, string>;
+        try {
+            const parsedAddress = parseStructuredAddress(payload.structured_address);
+            if (!parsedAddress) throw new Error("Invalid structured address");
+            structuredAddress = parsedAddress;
+        } catch (error) {
+            return res.status(400).json({
+                success: false,
+                message: error instanceof Error ? error.message : "Invalid applicant address.",
+            });
+        }
+
+        const files = Array.isArray(req.files) ? req.files as Express.Multer.File[] : [];
+        if (files.length > 1) {
+            return res.status(400).json({
+                success: false,
+                message: "Only one applicant document may be uploaded.",
+            });
+        }
+        if (files.length === 1 && !isSupportedDocument(files[0])) {
+            return res.status(400).json({
+                success: false,
+                message: "Applicant document must be a valid PDF, JPEG, or PNG.",
+            });
+        }
+        if (files.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: "Applicant ID document is required.",
+            });
+        }
+
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            const identity = getApplicantIdentity({
+                applicant_type: applicantType,
+                service_number: governmentApplicant ? null : serviceNumber,
+                rank: governmentApplicant ? "" : rank,
+                aadhaar_number: aadhaarNumber,
+            }, true);
+            const file = files[0];
+            const document = file ? {
+                contentType: file.mimetype,
+                encrypted: encryptBookingDocument(file.buffer, getDocumentEncryptionKey()),
+            } : null;
+            const profileId = await saveApplicantProfile(
+                client,
+                identity,
+                {
+                    full_name: fullName,
+                    mobile_number: mobileNumber,
+                    address,
+                    aadhaar_number: aadhaarNumber,
+                    email,
+                },
+                document,
+                req.authUser!.id,
+            );
+            await client.query(
+                "UPDATE service_member_profiles SET structured_address = $2::jsonb WHERE id = $1",
+                [profileId, JSON.stringify(structuredAddress)],
+            );
+            await client.query("COMMIT");
+            return res.json({ success: true, profileId });
+        } catch (error) {
+            await client.query("ROLLBACK");
+            if (typeof error === "object" && error !== null && "code" in error && error.code === "23505") {
+                return res.status(409).json({
+                    success: false,
+                    message: "This applicant identity already exists or conflicts with another saved record.",
+                });
+            }
+            console.error("Applicant draft save error:", error);
+            return res.status(500).json({
+                success: false,
+                message: "Unable to save applicant draft.",
+            });
+        } finally {
+            client.release();
+        }
+    },
+);
+
 router.get("/family-profiles/suggestions", async (req, res) => {
     if (!canManageFamilyProfiles(req)) {
         return res.status(403).json({
@@ -3949,6 +4148,7 @@ router.get("/:bookingId/documents", async (req, res) => {
               AND (
                 b.created_by = $2
                 OR $3 = 'ADMIN'
+              OR $3 = 'RECEPTIONIST'
               )
             ORDER BY d.created_at, d.id
             `,
@@ -4024,7 +4224,8 @@ router.get("/:bookingId/documents/:documentId", async (req, res) => {
         const document = result.rows[0];
         if (
             document.created_by !== userId &&
-            req.authUser?.role !== "ADMIN"
+            req.authUser?.role !== "ADMIN" &&
+            req.authUser?.role !== "RECEPTIONIST"
         ) {
             return res.status(403).json({
                 success: false,

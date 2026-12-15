@@ -1,3 +1,4 @@
+import { acknowledgeOrClaimDirectStep } from "../services/receptionistBookingRequests.js";
 import {
   Router,
   Request,
@@ -191,6 +192,7 @@ router.post(
       await client.query(
         "BEGIN"
       );
+      if (await acknowledgeOrClaimDirectStep(client, req, res, booking_id, `invoice:${payment_id}`)) return;
 
       /* -----------------------------------------------------
          GET SUCCESSFUL PAYMENT STATUS

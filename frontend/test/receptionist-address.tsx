@@ -13,7 +13,10 @@ window.fetch = async (input) => {
   else if (url.includes("/api/rooms?")) body = { rooms };
   else if (url.includes("/address/pincode/411001")) {
     await new Promise((resolve) => setTimeout(resolve, 450));
-    body = { records: [{ id: "1", post_office_name: "Pune H.O", taluka: "Pune", district: "Pune", state: "MAHARASHTRA" }] };
+    body = { records: [
+      { id: "1", post_office_name: "Pune H.O", taluka: "Pune", district: "Pune", state: "MAHARASHTRA" },
+      { id: "2", post_office_name: "Baner S.O", taluka: "Mulshi", district: "Pune", state: "MAHARASHTRA" },
+    ] };
   } else if (url.includes("/address/pincode/110001")) {
     await new Promise((resolve) => setTimeout(resolve, 30));
     body = { records: [{ id: "2", post_office_name: "New Delhi H.O", taluka: null, district: "New Delhi", state: "DELHI" }] };
@@ -40,12 +43,37 @@ async function run() {
   await pause(60);
   checks.roomUnlocksPin = !pin.disabled && locality.disabled;
   change(pin, "411001");
-  await pause(80);
+  await pause(700);
+  const puneOption = Array.from(document.querySelectorAll<HTMLButtonElement>(".receptionist-locality-options button"))
+    .find((button) => button.textContent?.includes("Pune H.O"));
+  puneOption?.click();
+  await pause(40);
+  checks.firstLocationSelected = locality.value === "Pune H.O" &&
+    input("Applicant taluka or sub-district").value === "Pune";
+  locality.focus();
+  await pause(40);
+  const reopenOptions = Array.from(document.querySelectorAll<HTMLButtonElement>(".receptionist-locality-options button"))
+    .map((button) => button.textContent?.trim() ?? "");
+  checks.reopenShowsAllLocations = reopenOptions.some((label) => label.includes("Pune H.O")) &&
+    reopenOptions.some((label) => label.includes("Baner S.O"));
+  const banerOption = Array.from(document.querySelectorAll<HTMLButtonElement>(".receptionist-locality-options button"))
+    .find((button) => button.textContent?.includes("Baner S.O"));
+  banerOption?.click();
+  await pause(40);
+  checks.reselectUpdatesAddress = locality.value === "Baner S.O" &&
+    input("Applicant taluka or sub-district").value === "Mulshi" &&
+    input("Applicant district").value === "Pune" &&
+    input("Applicant state or union territory").value === "MAHARASHTRA";
   change(pin, "110001");
   await pause(700);
-  checks.raceAndDropdown = !locality.disabled && Boolean(document.querySelector('option[value*="New Delhi H.O"]')) && !document.querySelector('option[value*="Pune H.O"]');
-  const option = document.querySelector<HTMLOptionElement>('option[value*="New Delhi H.O"]')!;
-  change(locality, option.value);
+  locality.focus();
+  await pause(40);
+  const newDelhiOption = Array.from(document.querySelectorAll<HTMLButtonElement>(".receptionist-locality-options button"))
+    .find((button) => button.textContent?.includes("New Delhi H.O"));
+  checks.raceAndDropdown = !locality.disabled && Boolean(newDelhiOption) &&
+    !Array.from(document.querySelectorAll<HTMLButtonElement>(".receptionist-locality-options button"))
+      .some((button) => button.textContent?.includes("Pune H.O"));
+  newDelhiOption?.click();
   await pause(40);
   checks.autofill = input("Applicant district").value === "New Delhi" && input("Applicant state or union territory").value === "DELHI" && input("Applicant taluka or sub-district").value === "";
   change(pin, "999999");

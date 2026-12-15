@@ -129,14 +129,24 @@ router.get(
                     sm.mobile_number AS booking_person_mobile,
                     sm.address AS booking_person_address,
                     sm.structured_address AS booking_person_structured_address,
+                    sm.service_number,
+                    sm.rank,
+                    sm.applicant_type,
+                    sm.email,
+                    RIGHT(sm.aadhaar_number, 4) AS aadhaar_last4,
                     bp.guest_type,
                     bp.total_amount AS booking_total,
                     payments.amount_paid,
+                    payments.payment_method,
+                    payments.transaction_number,
 
                     ci.guest_id AS guest_id,
                     g.guest_name,
                     g.mobile_number,
                     g.relationship,
+                    g.age,
+                    g.gender,
+                    RIGHT(g.aadhaar_number, 4) AS guest_aadhaar_last4,
 
                     a.room_id,
                     r.room_number,
@@ -153,6 +163,8 @@ router.get(
 
                     b.check_in_date::text,
                     b.expected_check_out_date::text,
+                    b.booking_status,
+                    b.approval_status,
                     COALESCE(NULLIF(stay.progress_data ->> 'expected_check_out_time', ''), '${BOOKING_CHECK_OUT_TIME}') AS expected_check_out_time,
                     CURRENT_TIMESTAMP AS quoted_at,
 
@@ -213,7 +225,12 @@ router.get(
                     ON bp.booking_id = b.id
 
                 LEFT JOIN LATERAL (
-                    SELECT COALESCE(SUM(p.amount), 0) AS amount_paid
+                SELECT
+                    COALESCE(SUM(p.amount), 0) AS amount_paid,
+                    STRING_AGG(DISTINCT p.payment_method, ', ' ORDER BY p.payment_method) AS payment_method,
+                    STRING_AGG(DISTINCT p.transaction_number, ', ' ORDER BY p.transaction_number) FILTER (
+                        WHERE p.transaction_number IS NOT NULL
+                    ) AS transaction_number
                     FROM payments p
                     WHERE p.booking_id = b.id
                       AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
@@ -320,6 +337,13 @@ router.post(
         const client = await pool.connect();
         try {
             await client.query("BEGIN");
+            const idempotencyKey = req.get("Idempotency-Key");
+            if (idempotencyKey) {
+                await client.query(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                    [idempotencyKey],
+                );
+            }
 
             const allotmentsResult = await client.query(
                 `
@@ -344,6 +368,37 @@ router.post(
                 [booking_id, room_id]
             );
             if (allotmentsResult.rowCount === 0) {
+                const replayResult = await client.query(
+                    `SELECT co.id, co.booking_id, co.guest_id, co.allotment_id, co.check_out_time
+                     FROM check_outs co
+                     INNER JOIN allotments a ON a.id = co.allotment_id
+                     WHERE co.booking_id = $1 AND a.room_id = $2
+                     ORDER BY co.check_out_time DESC, co.id DESC LIMIT 1`,
+                    [booking_id, room_id],
+                );
+                if ((replayResult.rowCount ?? 0) > 0) {
+                    const replay = replayResult.rows[0];
+                    const remainingResult = await client.query(
+                        `SELECT COUNT(*)::INTEGER AS remaining_count
+                         FROM check_ins ci
+                         LEFT JOIN check_outs co ON co.allotment_id = ci.allotment_id
+                         WHERE ci.booking_id = $1 AND co.id IS NULL`,
+                        [booking_id],
+                    );
+                    await client.query("COMMIT");
+                    res.status(201).json({
+                        replayed: true,
+                        email_status: null,
+                        message: "This room group checkout was already completed.",
+                        checkout: replay,
+                        checkouts: [replay],
+                        checked_out_count: 1,
+                        booking_complete: Number(remainingResult.rows[0].remaining_count) === 0,
+                        room_status: "NEEDS_CLEANING",
+                        housekeeping_status: "NEEDS_CLEANING",
+                    });
+                    return;
+                }
                 await client.query("ROLLBACK");
                 res.status(404).json({
                     message: "No checked-in guests are eligible for check-out in this room.",
@@ -658,6 +713,13 @@ router.post(
 
         try {
             await client.query("BEGIN");
+            const idempotencyKey = req.get("Idempotency-Key");
+            if (idempotencyKey) {
+                await client.query(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                    [idempotencyKey],
+                );
+            }
 
             /*
              * LOCK ACTIVE ALLOTMENT
@@ -741,7 +803,7 @@ router.post(
 
             await client.query(
                 `
-                SELECT id
+                SELECT id, booking_id, guest_id, allotment_id, check_out_time
                 FROM rooms
                 WHERE id = $1
                 FOR UPDATE
@@ -836,13 +898,28 @@ router.post(
                 );
 
             if (existingCheckout.rows.length > 0) {
-                await client.query("ROLLBACK");
-
-                res.status(400).json({
-                    message:
-                        "This guest has already been checked out.",
+                const replay = existingCheckout.rows[0];
+                const remainingResult = await client.query(
+                    `SELECT COUNT(*)::INTEGER AS remaining_count
+                     FROM check_ins ci
+                     LEFT JOIN check_outs co ON co.allotment_id = ci.allotment_id
+                     WHERE ci.booking_id = $1 AND co.id IS NULL`,
+                    [booking_id],
+                );
+                const replayBookingComplete =
+                    Number(remainingResult.rows[0].remaining_count) === 0;
+                await client.query("COMMIT");
+                res.status(201).json({
+                    replayed: true,
+                    email_status: null,
+                    message: "This guest checkout was already completed.",
+                    checkout: replay,
+                    checkouts: [replay],
+                    checked_out_count: 1,
+                    booking_complete: replayBookingComplete,
+                    room_status: "AVAILABLE",
+                    housekeeping_status: "NEEDS_CLEANING",
                 });
-
                 return;
             }
 

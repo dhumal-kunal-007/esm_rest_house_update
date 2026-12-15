@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import "../App.css";
 import { apiFetch } from "../api";
+import { readBookingRequest } from "../receptionistBookingRequest";
 import { formatActualStay, formatExpectedStay } from "../stayTimes";
 import type { User } from "../App";
 
@@ -26,7 +27,8 @@ interface RecentBooking {
 interface RecentBookingsProps {
   user: User;
   onBack: () => void;
-  onContinue: (bookingId: string) => void;
+  onContinue: (bookingId?: string) => void;
+  pendingRequestScope?: string;
   onCancel: (bookingId: string) => void;
 }
 
@@ -43,6 +45,7 @@ function RecentBookings({
   onBack,
   onContinue,
   onCancel,
+  pendingRequestScope,
 }: RecentBookingsProps) {
   const [bookings, setBookings] = useState<RecentBooking[]>([]);
   const [loading, setLoading] = useState(true);
@@ -96,6 +99,11 @@ function RecentBookings({
         </div>
         <div>
           <strong>{user.name}</strong>
+          {pendingRequestScope && readBookingRequest(pendingRequestScope) && (
+            <button type="button" className="primary-action" onClick={() => onContinue()}>
+              Resume Pending Submission
+            </button>
+          )}
           <button type="button" className="secondary-action" disabled={loading} onClick={() => setRefresh((current) => current + 1)}>
             Refresh
           </button>

@@ -1,3 +1,4 @@
+import { acknowledgeOrClaimDirectStep } from "../services/receptionistBookingRequests.js";
 import {
   Router,
   Request,
@@ -2770,6 +2771,7 @@ router.post(
     try {
 
       await client.query("BEGIN");
+      if (await acknowledgeOrClaimDirectStep(client, req, res, booking_id, "allotment")) return;
 
       /* ===================================
          BOOKING

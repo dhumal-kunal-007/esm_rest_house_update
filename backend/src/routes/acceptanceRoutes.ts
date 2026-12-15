@@ -1,3 +1,4 @@
+import { acknowledgeOrClaimDirectStep } from "../services/receptionistBookingRequests.js";
 import { Router, Request, Response } from "express";
 import { pool } from "../config/db.js";
 import { childSharingRoom } from "../services/roomOccupancy.js";
@@ -114,6 +115,7 @@ router.post("/", async (req: Request, res: Response) => {
     }
 
     await client.query("BEGIN");
+    if (await acknowledgeOrClaimDirectStep(client, req, res, bookingId, "acceptance:" + guestId)) return;
 
     /*
      * ------------------------------------------------------------

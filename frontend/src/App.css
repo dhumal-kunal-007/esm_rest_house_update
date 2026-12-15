@@ -11,13 +11,13 @@
 }
 
 .receptionist-static-dashboard {
-  --receptionist-controls-height: 72px;
+  --receptionist-controls-height: 180px;
   width: 100vw;
   height: 100vh;
   min-height: 0;
   overflow: hidden;
   display: grid;
-  grid-template-rows: 64px 48px var(--receptionist-controls-height) 32px minmax(0, 1fr) 58px;
+  grid-template-rows: 64px var(--receptionist-controls-height) 32px minmax(0, 1fr) 58px;
   gap: 8px;
   padding: 10px 14px;
   background: #eef2ec;
@@ -152,7 +152,7 @@
 }
 
 .receptionist-static-tabs button {
-  flex: 1;
+  flex: 0 0 calc(50% - 5px);
   min-width: 0;
   overflow: hidden;
   padding: 0 12px;
@@ -169,9 +169,129 @@
   color: #ffffff;
 }
 
+.receptionist-dormitory-summary {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 10px;
+  align-items: center;
+  min-width: 280px;
+  font-size: 11px;
+}
+
+.receptionist-dormitory-bar {
+  grid-column: 1 / -1;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #dfe7dc;
+}
+
+.receptionist-dormitory-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #355d3b;
+}
+
 .receptionist-static-controls {
   position: relative;
   padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.receptionist-controls-top {
+  width: 100%;
+  height: 96px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.receptionist-controls-bottom {
+  width: 100%;
+  height: 72px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 430px;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.receptionist-tab-grid {
+  width: 100%;
+  height: 96px;
+  display: grid;
+  grid-template-columns: 1fr;
+  grid-template-rows: repeat(2, 44px);
+  gap: 6px;
+  padding-right: 8px;
+}
+
+.receptionist-tab-grid .receptionist-static-tabs {
+  width: 100%;
+  height: 44px;
+  gap: 6px;
+  padding: 2px;
+  border-radius: 6px;
+}
+
+.receptionist-tab-grid .receptionist-static-tabs button {
+  height: 36px;
+  flex: 1 1 50%;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.receptionist-controls-right {
+  width: 100%;
+  height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-left: 8px;
+}
+
+.receptionist-controls-right .receptionist-booking-date-time {
+  width: 50%;
+  align-items: flex-end;
+  min-width: 0;
+}
+
+.receptionist-controls-right .receptionist-booking-date-time label {
+  min-width: 0;
+}
+
+.receptionist-controls-right .receptionist-booking-date-time label:first-child {
+  width: 132px;
+}
+
+.receptionist-controls-right .receptionist-booking-date-time label:last-child {
+  width: 96px;
+}
+
+.receptionist-room-groups,
+.receptionist-bed-picker,
+.receptionist-room-state {
+  height: 72px;
+}
+
+.receptionist-room-groups {
+  width: 100%;
+  grid-column: 1;
+}
+
+.receptionist-bed-picker {
+  width: 150px;
+  grid-column: 2;
+}
+
+.receptionist-room-state {
+  width: 430px;
+  grid-column: 3;
 }
 
 .receptionist-date-mode {
@@ -242,12 +362,7 @@
 .receptionist-booking-date-time label:last-child { width: 102px; }
 
 @media (max-width: 1550px) {
-  .receptionist-static-dashboard:has(.receptionist-booking-date-time) { --receptionist-controls-height: auto; }
-  .receptionist-static-controls:has(.receptionist-booking-date-time) { flex-wrap: wrap; }
-  .receptionist-static-controls:has(.receptionist-booking-date-time) .receptionist-room-groups {
-    flex: 1 0 100%;
-    order: 1;
-  }
+  .receptionist-static-dashboard:has(.receptionist-booking-date-time) { --receptionist-controls-height: 180px; }
 }
 
 .receptionist-scheduled-range {
@@ -797,6 +912,44 @@
   white-space: normal;
 }
 
+.receptionist-locality-picker {
+  position: relative;
+  width: 100%;
+}
+
+.receptionist-locality-options {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 3px);
+  left: 0;
+  width: 100%;
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid #b9c7b6;
+  border-radius: 5px;
+  background: #ffffff;
+  box-shadow: 0 8px 18px rgba(31, 45, 34, 0.16);
+}
+
+.receptionist-locality-options button {
+  width: 100%;
+  min-height: 30px;
+  border: 0;
+  border-radius: 0;
+  background: #ffffff;
+  color: #263327;
+  padding: 5px 7px;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.receptionist-locality-options button:hover,
+.receptionist-locality-options button:focus {
+  background: #edf5eb;
+  outline: 0;
+}
+
 .receptionist-applicant-panel .applicant-grid input,
 .receptionist-applicant-panel .applicant-grid select {
   height: 30px;
@@ -809,6 +962,27 @@
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.receptionist-applicant-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.receptionist-applicant-actions button {
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.receptionist-applicant-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .receptionist-panel-heading {
@@ -1599,8 +1773,8 @@
 
 @media (max-height: 760px) {
   .receptionist-static-dashboard {
-    --receptionist-controls-height: 64px;
-    grid-template-rows: 56px 42px var(--receptionist-controls-height) 28px minmax(0, 1fr) 52px;
+    --receptionist-controls-height: 180px;
+    grid-template-rows: 56px var(--receptionist-controls-height) 28px minmax(0, 1fr) 52px;
     gap: 5px;
   }
 
@@ -1627,7 +1801,7 @@
   }
 
   .receptionist-static-controls {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
   }
 
   .receptionist-room-groups {

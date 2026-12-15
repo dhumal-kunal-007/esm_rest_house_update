@@ -1,3 +1,4 @@
+import { acknowledgeOrClaimDirectStep } from "../services/receptionistBookingRequests.js";
 import {
     Router,
     Request,
@@ -230,6 +231,8 @@ router.post(
             await client.query(
                 "BEGIN"
             );
+            const previousPaymentId = req.body.previous_payment_id ?? null;
+            if (await acknowledgeOrClaimDirectStep(client, req, res, booking_id, `payment:${previousPaymentId ?? "initial"}`)) return;
 
             /* =========================================
                GET VALID SUCCESS STATUS
@@ -310,6 +313,18 @@ router.post(
 
             const booking =
                 bookingResult.rows[0];
+
+            if (req.get("Idempotency-Key")) {
+                const { rows: [latest] } = await client.query(
+                    `SELECT id FROM payments WHERE booking_id = $1 AND payment_status = $2
+                     ORDER BY created_at DESC, id DESC LIMIT 1`,
+                    [booking_id, successfulPaymentStatus],
+                );
+                if ((latest?.id ?? null) !== previousPaymentId) {
+                    await client.query("ROLLBACK");
+                    return res.status(409).json({ message: "Payment progress changed. Refresh the saved booking before continuing." });
+                }
+            }
 
             /* =========================================
                APPROVAL CHECK

@@ -39,6 +39,8 @@ window.fetch = async (input, init) => {
   return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });
 };
 let submitted: { booking: BookingDraft; details: DirectBookingDetails } | undefined;
+let submissions = 0;
+let holdSubmission: Promise<void> | undefined;
 let scanCount = 0;
 Object.defineProperty(window, "electronAPI", { value: {
   scanBookingDocument: async () => {
@@ -48,7 +50,12 @@ Object.defineProperty(window, "electronAPI", { value: {
     return { fileName: `scan-${++scanCount}.jpg`, mimeType: "image/jpeg", content: Uint8Array.from(atob(jpeg), (byte) => byte.charCodeAt(0)) };
   },
 } });
-createRoot(document.getElementById("root")!).render(<ReceptionistDashboard user={{ id: "test", name: "Test", role: "RECEPTIONIST" } as User} onLogout={() => {}} onDirectContinue={(booking, details) => { submitted = { booking, details }; return false; }} />);
+createRoot(document.getElementById("root")!).render(<ReceptionistDashboard user={{ id: "test", name: "Test", role: "RECEPTIONIST" } as User} onLogout={() => {}} onDirectContinue={async (booking, details) => {
+  submissions += 1;
+  submitted = { booking, details };
+  await holdSubmission;
+  return false;
+}} />);
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const add = () => document.querySelector<HTMLButtonElement>(".receptionist-add-guest")!;
@@ -248,7 +255,15 @@ async function run() {
   value(field("Occupant 1 bed"), "dm-0");
   value(field("Occupant 2 bed"), "dm-1");
   await pause(50);
+  const beforeDoubleClick = submissions;
+  let releaseSubmission!: () => void;
+  holdSubmission = new Promise<void>((resolve) => { releaseSubmission = resolve; });
   invoiceAction().click();
+  invoiceAction().click();
+  await pause(30);
+  checks.doubleClickSubmitsOnce = submissions === beforeDoubleClick + 1 && invoiceAction().disabled;
+  releaseSubmission();
+  holdSubmission = undefined;
   await pause(80);
   checks.submittedBedCategories = submitted?.details.guestTypesByIndex?.join(",") === "SERVING,CIVILIAN";
   const assignedRooms = (guest: number) => [...(field(`Occupant ${guest} room`) as HTMLSelectElement).options]
@@ -327,10 +342,11 @@ async function run() {
   checks.resetRestoresLockedSingleRow = !add() && guestCount() === 1 && !field("Occupant 1 name").value && (field("Occupant 1 ID document") as HTMLInputElement).files?.length === 0;
   await selectRoom(0, "AC 1");
   await appendUntil(2);
-  document.querySelectorAll<HTMLButtonElement>(".receptionist-static-tabs button")[2].click(); await pause(80);
+  Array.from(document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button"))
+    .find((button) => button.textContent === "Check-in")!.click(); await pause(80);
   checks.readOnlyLocked = !add() && !field("Occupant 1 name") &&
     Boolean(document.querySelector(".receptionist-check-in"));
-  document.querySelectorAll<HTMLButtonElement>(".receptionist-static-tabs button")[0].click(); await pause(80);
+  document.querySelectorAll<HTMLButtonElement>("nav.receptionist-static-tabs:not(.receptionist-booking-view-tabs) button")[0].click(); await pause(80);
   await selectRoom(0, "AC 1");
   const applicantType = [...document.querySelectorAll(".applicant-grid > label")]
     .find((label) => label.textContent?.trim().startsWith("Applicant Type"))!.querySelector("select")!;
@@ -367,8 +383,13 @@ async function run() {
   savedSpouse.click(); await pause(35);
   checks.legacyWifeRestoresAsSpouse = relationship(1).value === "SPOUSE" && unavailable(2, "SPOUSE") === true;
   if (location.search.includes("showhall")) {
-    document.querySelectorAll<HTMLButtonElement>(".receptionist-static-tabs button")[0].click(); await pause(80);
-    await selectRoom(4, "HALL");
+    document.querySelectorAll<HTMLButtonElement>("nav.receptionist-static-tabs:not(.receptionist-booking-view-tabs) button")[0].click(); await pause(80);
+    document.querySelectorAll<HTMLButtonElement>(".receptionist-booking-view-tabs button")[1].click(); await pause(80);
+    const maleHallPicker = document.querySelectorAll<HTMLButtonElement>(".receptionist-room-picker button")[1];
+    maleHallPicker.click(); await pause(30);
+    const hallOption = Array.from(document.querySelectorAll<HTMLButtonElement>('.receptionist-room-options [role="option"]'))
+      .find((button) => button.textContent?.includes("HALL"));
+    hallOption?.click(); await pause(80);
     await appendUntil(35);
   }
   document.title = `GUEST_TEST:${JSON.stringify({ checks, fullDormCount, hallCount, compressedRowHeight, panelHeight, viewport: [innerWidth, innerHeight] })}`;

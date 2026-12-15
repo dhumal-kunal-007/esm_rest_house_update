@@ -72,8 +72,9 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return data as T;
 }
 
-const post = <T = unknown,>(path: string, body: Record<string, unknown>) => request<T>(path, {
-  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+const post = <T = unknown,>(path: string, body: Record<string, unknown>, key?: string) => request<T>(path, {
+  method: "POST", headers: { "Content-Type": "application/json", ...(key ? { "Idempotency-Key": key } : {}) },
+  body: JSON.stringify(body),
 });
 
 function SavedField({ label, value }: { label: string; value?: string | null }) {
@@ -81,9 +82,9 @@ function SavedField({ label, value }: { label: string; value?: string | null }) 
 }
 
 export default function ReceptionistBookingResume({
-  bookingId, userId, userName, onBack, onLoaded, onConfirmed,
+  bookingId, requestKey, userId, userName, onBack, onLoaded, onConfirmed,
 }: {
-  bookingId: string; userId: string; userName: string; onBack: () => void;
+  bookingId: string; requestKey?: string; userId: string; userName: string; onBack: () => void;
   onLoaded: (operation: "CURRENT" | "ADVANCE") => void;
   onConfirmed: (bookingReference: string) => void;
 }) {
@@ -181,7 +182,7 @@ export default function ReceptionistBookingResume({
     await post("/invoices", {
       booking_id: bookingId, payment_id: payment.id, invoice_type: invoiceType,
       invoice_date: invoiceDate, amount: Number(payment.amount), generated_by: userId,
-    });
+    }, requestKey);
     await load();
   };
 
@@ -230,13 +231,17 @@ export default function ReceptionistBookingResume({
         case "PAYMENT": {
           if (!paymentReady || (invoice && !pdf?.path)) return;
           try {
-            const saved = await post<{ payment: NonNullable<ResumeData["payment"]> }>("/payments", {
+            const saved = await post<{ payment?: NonNullable<ResumeData["payment"]> }>("/payments", {
               booking_id: bookingId, guest_id: booking.guests[0].id, amount: Number(amount ?? remaining),
               payment_method: method, transaction_number: transaction.trim() || null,
               cheque_date: method === "CHEQUE" ? chequeDate : null,
               payment_date: date, remarks: remarks.trim() || null, received_by: userId,
-            });
-            await generateInvoice(saved.payment, invoiceDate);
+              previous_payment_id: requestKey ? payment?.id ?? null : undefined,
+            }, requestKey);
+            const latest = saved.payment ? undefined : await load();
+            const savedPayment = saved.payment ?? latest?.payment;
+            if (!savedPayment) throw new Error("Unable to confirm the saved payment.");
+            if (!latest?.invoice) await generateInvoice(savedPayment, invoiceDate);
             setAmount(null);
             setTransaction("");
             setRemarks("");
@@ -262,7 +267,7 @@ export default function ReceptionistBookingResume({
           break;
         case "ROOM_LOCKED":
           if (!invoice || !pdf?.path) return;
-          await post("/allotments/lock", { booking_id: bookingId, allotted_by: userId, remarks: `Locked after invoice ${invoice.invoice_number}.` });
+          await post("/allotments/lock", { booking_id: bookingId, allotted_by: userId, remarks: `Locked after invoice ${invoice.invoice_number}.` }, requestKey);
           onConfirmed(booking.booking_reference);
           break;
       }

@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import App from "../src/App";
+import type { BookingProgress } from "../src/receptionistBookingRequest";
 import "../src/index.css";
 
 localStorage.setItem("esm-auth-token", "test-session");
@@ -34,12 +35,29 @@ const posts: { path: string; body: Record<string, unknown> }[] = [];
 const availabilityQueries: URLSearchParams[] = [];
 const direct = new Map<string, {
   type: string; checkInTime: string; checkOutTime: string;
+  key: string; intent: BookingProgress["intent"]; accepted?: boolean; priced?: boolean; approved?: boolean;
   payment?: typeof savedPayment; invoice?: typeof invoice;
 }>();
+let loseDirectPaymentReply = true;
+let failDirectLock = true;
 
 window.fetch = async (input, options) => {
   const url = new URL(String(input), location.href);
   const path = url.pathname;
+  if (path.includes("/bookings/direct/")) {
+    const identifier = path.split("/").at(-1)!;
+    const entry = [...direct].find(([id, booking]) => id === identifier || booking.key === identifier);
+    if (!entry) return Response.json({ message: "Not found" }, { status: 404 });
+    const [id, booking] = entry;
+    const progress: BookingProgress = {
+      key: booking.key, id, intent: booking.intent, booking_reference: id, booking_status: "PENDING_APPROVAL",
+      approval_status: booking.approved ? "APPROVED" : "PENDING", guest_ids: [guest.id],
+      accepted_guest_ids: booking.accepted ? [guest.id] : [], requires_authority_approval: false,
+      total_amount: booking.priced ? pricing.totalAmount : null, payment_id: booking.payment?.id ?? null,
+      payment_amount: booking.payment?.amount ?? null, invoice_id: booking.invoice?.invoice_number ?? null, allotted: false,
+    };
+    return Response.json(progress);
+  }
   if (path.endsWith("/auth/me")) return Response.json({ success: true, user: { id: "receptionist", full_name: "Receptionist", username: "test", role_name: "RECEPTIONIST" } });
   if (path.endsWith("/dashboard/summary")) return Response.json({ success: true, recentBookings: [
     { id: "authority-booking", booking_reference: "ESM-AUTH", guest_name: guest.guest_name, booking_status: "PENDING_APPROVAL", approval_status: "APPROVED", booking_type: "ADVANCE", room_number: "AC 22", resume_step: "PAYMENT", ...dates, expected_check_out_date: dates.check_out_date },
@@ -68,19 +86,38 @@ window.fetch = async (input, options) => {
     posts.push({ path, body });
     if (path.endsWith("/bookings")) {
       const id = `ESM-TEST-${body.booking_type}`;
-      direct.set(id, { type: body.booking_type, checkInTime: body.check_in_time, checkOutTime: body.expected_check_out_time });
+      const key = new Headers(options.headers).get("Idempotency-Key");
+      if (!key || direct.has(id)) throw new Error("Booking must be created once with an idempotency key.");
+      direct.set(id, { type: body.booking_type, checkInTime: body.check_in_time, checkOutTime: body.expected_check_out_time,
+        key, intent: body.direct_booking_intent });
       return Response.json({ booking: { id, booking_reference: id }, guests: [guest] });
     }
-    if (path.endsWith("/pricing")) return Response.json({ pricing });
-    const directBooking = direct.get(body.booking_id);
+    const directBooking = direct.get(body.booking_id ?? path.split("/").at(-2));
+    if (directBooking && new Headers(options.headers).get("Idempotency-Key") !== directBooking.key) {
+      throw new Error("A direct booking step used a different request key.");
+    }
+    if (directBooking && path.endsWith("/acceptances")) directBooking.accepted = true;
+    if (directBooking && path.endsWith("/approve")) directBooking.approved = true;
+    if (path.endsWith("/pricing")) {
+      if (directBooking) directBooking.priced = true;
+      return Response.json({ pricing });
+    }
     if (directBooking && path.endsWith("/payments")) {
       directBooking.payment = { ...savedPayment, id: `direct-payment-${posts.length}`, payment_method: "CASH", amount: body.amount,
         total_paid: (directBooking.payment?.total_paid ?? 0) + body.amount };
+      if (loseDirectPaymentReply) {
+        loseDirectPaymentReply = false;
+        throw new TypeError("Simulated LAN failure after payment commit");
+      }
       return Response.json({ payment: directBooking.payment });
     }
     if (directBooking && path.endsWith("/invoices")) {
       directBooking.invoice = { ...invoice, invoice_number: String(11110000 + posts.length), amount: body.amount };
       return Response.json({ invoice: directBooking.invoice });
+    }
+    if (directBooking && path.endsWith("/allotments/lock") && failDirectLock) {
+      failDirectLock = false;
+      return Response.json({ message: "Simulated allotment failure" }, { status: 500 });
     }
     if (path.endsWith("/payments")) {
       stage = "INVOICE";
@@ -177,7 +214,15 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
     .find((item) => item.textContent?.startsWith("Amount Received"))!.querySelector("input")!;
   enter(cash, partial ? "75" : "200");
   const firstPost = posts.length;
-  (await button("Generate Invoice")).click();
+  const generate = await button("Generate Invoice");
+  generate.click();
+  generate.click();
+  if (partial) {
+    (await button("OK")).click();
+    (await until(() => document.querySelector<HTMLButtonElement>('button[aria-label="More options"]'), "More options")).click();
+    (await button("Recent Bookings")).click();
+    (await button("Resume Pending Submission")).click();
+  }
   const closePopup = async () => {
     const popup = await until(() => document.querySelector<HTMLDialogElement>(".receptionist-invoice-saved[open]"), "direct invoice saved popup");
     assert(popup.textContent?.includes(`C:/test/ESM-TEST-${type}/`), "Direct invoice was not filed by booking reference");
@@ -195,6 +240,10 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
     await closePopup();
   }
   (await button("Book")).click();
+  if (partial) {
+    await until(() => document.body.textContent?.includes("Simulated allotment failure"), "allotment failure");
+    (await button("Book")).click();
+  }
   await until(() => document.querySelector(".receptionist-static-status")?.textContent?.includes(`Booking ESM-TEST-${type} confirmed.`), `${type} booking confirmation`);
 }
 
@@ -230,7 +279,7 @@ async function run() {
   await until(() => document.querySelector(".receptionist-static-status")?.textContent?.includes("Booking ESM-AUTH confirmed."), "confirmation on the main dashboard");
   assert(posts[3]?.body.booking_id === "authority-booking", "Room lock did not use the saved booking");
   assert(!document.querySelector(".receptionist-resume"), "The completed booking stayed open");
-  assert(document.querySelector(".receptionist-static-tabs .active")?.textContent === "Current Booking", "The dashboard did not start a Current Booking");
+  assert(document.querySelector("nav.receptionist-static-tabs:not(.receptionist-booking-view-tabs) .active")?.textContent === "Current Booking", "The dashboard did not start a Current Booking");
   assert(document.querySelector<HTMLInputElement>('.applicant-grid input')?.value === "", "The new applicant form is not empty");
   (await until(() => document.querySelector<HTMLButtonElement>('button[aria-label="More options"]'), "More options")).click();
   (await button("Recent Bookings")).click();

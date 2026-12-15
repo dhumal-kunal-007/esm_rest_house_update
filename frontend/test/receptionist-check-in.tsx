@@ -197,6 +197,36 @@ const expectDetails = (expected: string[], excluded: string[] = []) => {
 
 async function run() {
   await pause();
+  const operationTabs = [...document.querySelectorAll<HTMLButtonElement>("nav.receptionist-static-tabs:not(.receptionist-booking-view-tabs) button")];
+  if (operationTabs.length !== 2 ||
+      operationTabs.map((button) => button.textContent?.trim()).join("|") !== "Current Booking|Advance Booking") {
+    throw new Error("Dashboard top tabs must contain only Current Booking and Advance Booking");
+  }
+  const viewTabs = [...document.querySelectorAll<HTMLButtonElement>(".receptionist-booking-view-tabs button")];
+  if (viewTabs.length !== 2 ||
+      viewTabs.map((button) => button.textContent?.trim()).join("|") !== "Rooms|Dormitory" ||
+      viewTabs[0].getAttribute("class") !== "active") {
+    throw new Error("Dashboard view tabs must default to Rooms");
+  }
+  viewTabs[1].click(); await pause();
+  const dormitoryLabels = [...document.querySelectorAll(".receptionist-room-picker > span")].map((item) => item.textContent?.trim());
+  if (dormitoryLabels.join("|") !== "Female DM|Male DM / Hall") {
+    throw new Error("Dormitory view exposed room selections");
+  }
+  operationTabs[1].click(); await pause();
+  if (!operationTabs[1].classList.contains("active") ||
+      !viewTabs[1].classList.contains("active")) {
+    throw new Error("Advance + Dormitory combination was not retained");
+  }
+  viewTabs[0].click(); await pause();
+  const roomLabels = [...document.querySelectorAll(".receptionist-room-picker > span")].map((item) => item.textContent?.trim());
+  if (roomLabels.join("|") !== "AC Rooms|VIP Rooms|Non-AC Rooms") {
+    throw new Error("Rooms view exposed dormitory selections");
+  }
+  operationTabs[0].click(); await pause();
+  if (!operationTabs[0].classList.contains("active") || !viewTabs[0].classList.contains("active")) {
+    throw new Error("Current + Rooms combination was not retained");
+  }
   const outside = document.querySelector<HTMLElement>(".receptionist-static-header h1")!;
   const escape = () => document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   const more = document.querySelector<HTMLButtonElement>('button[aria-label="More options"]')!;
@@ -308,7 +338,7 @@ async function run() {
     throw new Error("Hall bed 30 could not be reached");
   }
   if (bedFetches !== 2) throw new Error("Expected a Hall inventory request");
-  await click(".receptionist-static-tabs button", "Check-in");
+  await click(".receptionist-static-actions button", "Check-in");
   await click(".receptionist-date-mode button", "SELECT DATE");
   const date = document.querySelector<HTMLInputElement>(".receptionist-date-field input")!;
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(date, futureDate);
@@ -358,7 +388,7 @@ async function run() {
     throw new Error("Checked-in room still appears in the eligible list");
   }
   if (bedFetches !== 2) throw new Error("Check-in should use eligible allotments to list beds");
-  await click(".receptionist-static-tabs button", "Check-out");
+  await click(".receptionist-static-actions button", "Check-out");
   await click(".receptionist-room-picker:first-child button", "Select room");
   await click("button[role='option']", "AC 1");
   expectDetails(["ROOM-001", "First Room Guest", "Second Room Guest", "18:10:46", "14:15", "₹50.00"]);

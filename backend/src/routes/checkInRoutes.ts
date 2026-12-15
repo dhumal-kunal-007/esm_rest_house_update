@@ -96,11 +96,19 @@ router.get(
           sm.mobile_number AS booking_person_mobile,
           sm.address AS booking_person_address,
           sm.structured_address AS booking_person_structured_address,
+          sm.service_number,
+          sm.rank,
+          sm.applicant_type,
+          sm.email,
+          RIGHT(sm.aadhaar_number, 4) AS aadhaar_last4,
 
           a.guest_id,
           g.guest_name,
           g.mobile_number,
           g.relationship,
+          g.age,
+          g.gender,
+          RIGHT(g.aadhaar_number, 4) AS guest_aadhaar_last4,
 
           a.room_id,
           r.room_number,
@@ -113,6 +121,8 @@ router.get(
 
           b.check_in_date::text AS check_in_date,
           b.expected_check_out_date::text AS expected_check_out_date,
+          b.booking_status,
+          b.approval_status,
           stay.progress_data ->> 'check_in_time' AS expected_check_in_time,
           stay.progress_data ->> 'expected_check_out_time' AS expected_check_out_time,
 

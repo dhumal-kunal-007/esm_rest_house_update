@@ -1,4 +1,8 @@
 import {
+  beginBookingRequest, bookingIntent, clearBookingRequest, continueBookingRequest, readBookingRequest,
+  saveBookingRequest, type BookingProgress,
+} from "./receptionistBookingRequest";
+import {
   useCallback,
   useEffect,
   lazy,
@@ -8,6 +12,7 @@ import {
 
 import "./App.css";
 import {
+  API_BASE_URL,
   apiFetch,
   clearAuthToken,
   getAuthToken,
@@ -315,6 +320,8 @@ function AppContent() {
   const [initialCancellationBookingId, setInitialCancellationBookingId] =
     useState("");
   const [receptionistResumeId, setReceptionistResumeId] = useState("");
+  const [receptionistResumeKey, setReceptionistResumeKey] = useState<string>();
+  const directSubmission = useRef(false);
 
   const [
     currentPage,
@@ -1073,6 +1080,74 @@ function AppContent() {
      BOOKING → DATABASE
   ========================================= */
 
+  const directRequestScope = (userId: string) => API_BASE_URL + ":" + userId;
+
+  const readDirectBookingProgress = async (identifier: string): Promise<BookingProgress | null> => {
+    const response = await apiFetch("http://localhost:5000/api/bookings/direct/" + encodeURIComponent(identifier), {
+      cache: "no-store", signal: AbortSignal.timeout(30_000),
+    });
+    const data = await response.json();
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(data.message || "Unable to check booking progress.");
+    return data as BookingProgress;
+  };
+
+  const postDirectBookingStep = async (path: string, key: string, body: Record<string, unknown>) => {
+    const response = await apiFetch("http://localhost:5000/api" + path, {
+      method: "POST", signal: AbortSignal.timeout(30_000),
+      headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || data.error || "Unable to continue booking.");
+  };
+
+  const showDirectBookingRetry = (error: unknown) => {
+    setModal({ type: "error", title: "Continue Booking",
+      message: (error instanceof Error ? error.message : "Unable to confirm the booking.") +
+        " Open Recent Bookings to resume the saved request, or retry Book for the same application.",
+    });
+  };
+
+  const finishDirectBooking = async (saved: BookingProgress, userId: string, documentWarning: string | null = null) => {
+    if (["CANCELLED", "REJECTED"].includes(saved.booking_status) || saved.approval_status === "REJECTED") {
+      clearBookingRequest(directRequestScope(userId), saved.key);
+      setModal({ type: "info", title: "Booking Closed", message: saved.booking_reference + " can no longer be continued." });
+      return;
+    }
+    const { state, next } = await continueBookingRequest(saved, userId, readDirectBookingProgress, postDirectBookingStep);
+    clearBookingRequest(directRequestScope(userId), state.key);
+    if (next === "RESUME") await handleResumeBooking(state.id, state.key);
+    if (next === "APPROVAL") {
+      setModal({ type: "info", title: "Approval Required",
+        message: "Booking " + state.booking_reference + " was sent for approval. Continue from Recent Bookings after approval." +
+          (documentWarning ? " Local document copy: " + documentWarning : ""),
+      });
+    } else if (documentWarning) {
+      setModal({ type: "warning", title: "Local Document Copy Not Saved", message: documentWarning });
+    } else if (next === "COMPLETE") {
+      setModal({ type: "success", title: "Booking Completed", message: state.booking_reference + " was already completed." });
+    }
+  };
+
+  const resumeRecentBooking = async (bookingId?: string) => {
+    if (!loggedInUser || directSubmission.current) return;
+    directSubmission.current = true;
+    try {
+      const pending = readBookingRequest(directRequestScope(loggedInUser.id));
+      const identifier = bookingId ?? pending?.key;
+      if (!identifier) return;
+      const saved = await readDirectBookingProgress(identifier);
+      if (saved) await finishDirectBooking(saved, loggedInUser.id);
+      else if (bookingId) await handleResumeBooking(bookingId);
+      else throw new Error("No booking has been received yet. Return to the dashboard and retry the same application.");
+    } catch (error) {
+      showDirectBookingRetry(error);
+    } finally {
+      directSubmission.current = false;
+    }
+  };
+
   const handleBookingContinue = async (
     booking: BookingDraft,
     details?: DirectBookingDetails
@@ -1100,307 +1175,136 @@ function AppContent() {
     };
 
     if (details) {
-      const requestJson = async (
-        url: string,
-        method: "POST" | "PUT" | "DELETE",
-        body: Record<string, unknown>
-      ) => {
-        const response = await apiFetch(url, {
-          method,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        const data = await response.json();
-        if (!response.ok) {
-          throw new Error(data.message || data.error || "The request could not be completed.");
-        }
-        return data;
-      };
-
-      let createdBookingId: string | null = null;
-      let createdBookingReference: string | null = null;
-      let paymentAttempted = false;
-
+      if (directSubmission.current) return false;
+      directSubmission.current = true;
+      const scope = directRequestScope(loggedInUser.id);
+      let localDocumentSaveError: string | null = null;
       try {
-        const bookingPayload = {
-            booking_type: booking.bookingType,
-            check_in_date: booking.checkIn.split("T")[0],
-            expected_check_out_date: booking.checkOut.split("T")[0],
-            check_in_time: booking.checkIn.slice(11, 16),
-            expected_check_out_time: booking.checkOut.slice(11, 16),
-            number_of_guests: booking.guests.length,
-            purpose_of_visit: null,
-            special_requirements: null,
-            is_emergency: false,
-            created_by: loggedInUser.id,
-            service_member: {
-              service_number: booking.serviceman.number,
-              rank: booking.serviceman.rank,
-              full_name: booking.serviceman.name,
-              mobile_number: booking.serviceman.mobile,
-              address: booking.serviceman.address,
-              structured_address: booking.serviceman.structuredAddress,
-              aadhaar_number: booking.serviceman.aadhaar,
-              applicant_type: booking.serviceman.applicantType,
-              email: booking.serviceman.email || null,
-            },
-            guests: booking.guests.map((guest) => ({
-              name: guest.name,
-              gender: guest.gender,
-              actualGender: guest.actualGender,
-              relationship: guest.relationship,
-              mobile: guest.mobile,
-              address: guest.address,
-              aadhaar: guest.aadhaar,
-              age: guest.age,
-              email: guest.email || null,
-              relationshipProofType: guest.relationshipProofType,
-              relationshipProofNumber: guest.relationshipProofNumber,
-              family_profile_id: guest.familyProfileId,
-            })),
-          };
-          const hasDocuments = Boolean(
-            booking.serviceman.document ||
-              booking.guests.some((guest) => guest.document)
-          );
-          let bookingData;
-          if (hasDocuments) {
-            const formData = new FormData();
-            formData.append("booking_payload", JSON.stringify(bookingPayload));
-            if (booking.serviceman.document) {
-              formData.append("booking_person_document", booking.serviceman.document);
-            }
-            booking.guests.forEach((guest, index) => {
-              if (guest.document) {
-                formData.append(`occupant_document_${index}`, guest.document);
-              }
-            });
-            const response = await apiFetch(
-              "http://localhost:5000/api/bookings",
-              { method: "POST", body: formData }
-            );
-            bookingData = await response.json();
-            if (!response.ok) {
-              throw new Error(
-                bookingData.message || bookingData.error || "Unable to create the booking."
-              );
-            }
-          } else {
-            bookingData = await requestJson(
-              "http://localhost:5000/api/bookings",
-              "POST",
-              bookingPayload
-            );
-          }
-
-        const bookingId = bookingData.booking?.id;
-        createdBookingId =
-          typeof bookingId === "string" ? bookingId : null;
-        createdBookingReference = bookingData.booking?.booking_reference ?? null;
-        const guestIds = (bookingData.guests ?? []).map(
-          (guest: { id?: string }) => guest.id
-        );
-        if (!bookingId || guestIds.length !== booking.guests.length || guestIds.some((id: string | undefined) => !id)) {
-          throw new Error("The booking was created but guest IDs were not returned.");
-        }
-
-        let localDocumentSaveError: string | null = null;
-        const bookingDocuments = [
-          ...(booking.serviceman.document
-            ? [{
-                personType: "BOOKING_PERSON" as const,
-                personName: booking.serviceman.name,
-                documentIndex: 0,
-                file: booking.serviceman.document,
-              }]
-            : []),
-          ...booking.guests.flatMap((guest, index) =>
-            guest.document
+        const pending = beginBookingRequest(scope);
+        let saved = await readDirectBookingProgress(pending.key);
+        if (!saved) {
+          if (pending.bookingId) throw new Error("Unable to confirm the existing booking. Retry from Recent Bookings.");
+          const bookingPayload = {
+              direct_booking_intent: bookingIntent(details, booking.guests.length),
+              booking_type: booking.bookingType,
+              check_in_date: booking.checkIn.split("T")[0],
+              expected_check_out_date: booking.checkOut.split("T")[0],
+              check_in_time: booking.checkIn.slice(11, 16),
+              expected_check_out_time: booking.checkOut.slice(11, 16),
+              number_of_guests: booking.guests.length,
+              purpose_of_visit: null,
+              special_requirements: null,
+              is_emergency: false,
+              created_by: loggedInUser.id,
+              service_member: {
+                service_number: booking.serviceman.number,
+                rank: booking.serviceman.rank,
+                full_name: booking.serviceman.name,
+                mobile_number: booking.serviceman.mobile,
+                address: booking.serviceman.address,
+                structured_address: booking.serviceman.structuredAddress,
+                aadhaar_number: booking.serviceman.aadhaar,
+                applicant_type: booking.serviceman.applicantType,
+                email: booking.serviceman.email || null,
+              },
+              guests: booking.guests.map((guest) => ({
+                name: guest.name,
+                gender: guest.gender,
+                actualGender: guest.actualGender,
+                relationship: guest.relationship,
+                mobile: guest.mobile,
+                address: guest.address,
+                aadhaar: guest.aadhaar,
+                age: guest.age,
+                email: guest.email || null,
+                relationshipProofType: guest.relationshipProofType,
+                relationshipProofNumber: guest.relationshipProofNumber,
+                family_profile_id: guest.familyProfileId,
+              })),
+            };
+          const documents = new FormData();
+          if (booking.serviceman.document) documents.append("booking_person_document", booking.serviceman.document);
+          booking.guests.forEach((guest, index) => {
+            if (guest.document) documents.append("occupant_document_" + index, guest.document);
+          });
+          const hasDocuments = Array.from(documents.keys()).length > 0;
+          documents.append("booking_payload", JSON.stringify(bookingPayload));
+          const response = await apiFetch("http://localhost:5000/api/bookings", {
+            method: "POST", signal: AbortSignal.timeout(120_000),
+            headers: { "Idempotency-Key": pending.key, ...(hasDocuments ? {} : { "Content-Type": "application/json" }) },
+            body: hasDocuments ? documents : JSON.stringify(bookingPayload),
+          });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.message || "Unable to create the booking.");
+          const bookingId = data.booking?.id;
+          if (typeof bookingId !== "string") throw new Error("Unable to confirm the booking ID.");
+          saveBookingRequest(scope, { key: pending.key, bookingId });
+          const bookingDocuments = data.replayed ? [] : [
+            ...(booking.serviceman.document
               ? [{
-                  personType: "OCCUPANT" as const,
-                  personName: guest.name,
-                  documentIndex: index + 1,
-                  file: guest.document,
+                  personType: "BOOKING_PERSON" as const,
+                  personName: booking.serviceman.name,
+                  documentIndex: 0,
+                  file: booking.serviceman.document,
                 }]
-              : []
-          ),
-        ];
-        if (bookingDocuments.length > 0) {
-          try {
-            if (!window.electronAPI?.saveBookingDocuments) {
-              throw new Error(
-                "Local document copies can only be saved from the desktop app."
+              : []),
+            ...booking.guests.flatMap((guest, index) =>
+              guest.document
+                ? [{
+                    personType: "OCCUPANT" as const,
+                    personName: guest.name,
+                    documentIndex: index + 1,
+                    file: guest.document,
+                  }]
+                : []
+            ),
+          ];
+          if (bookingDocuments.length > 0) {
+            try {
+              if (!window.electronAPI?.saveBookingDocuments) {
+                throw new Error(
+                  "Local document copies can only be saved from the desktop app."
+                );
+              }
+              const localDocuments = await Promise.all(
+                bookingDocuments.map(async ({
+                  personType,
+                  personName,
+                  documentIndex,
+                  file,
+                }) => ({
+                  personType,
+                  personName,
+                  documentIndex,
+                  mimeType: file.type,
+                  content: new Uint8Array(await file.arrayBuffer()),
+                }))
               );
+              await window.electronAPI.saveBookingDocuments(
+                data.booking.booking_reference ?? bookingId,
+                localDocuments
+              );
+            } catch (error) {
+              console.error("Unable to save direct booking documents locally:", error);
+              localDocumentSaveError =
+                error instanceof Error
+                  ? error.message
+                  : "Unable to save booking documents locally.";
             }
-            const localDocuments = await Promise.all(
-              bookingDocuments.map(async ({
-                personType,
-                personName,
-                documentIndex,
-                file,
-              }) => ({
-                personType,
-                personName,
-                documentIndex,
-                mimeType: file.type,
-                content: new Uint8Array(await file.arrayBuffer()),
-              }))
-            );
-            await window.electronAPI.saveBookingDocuments(
-              bookingData.booking?.booking_reference ?? String(bookingId),
-              localDocuments
-            );
-          } catch (error) {
-            console.error("Unable to save direct booking documents locally:", error);
-            localDocumentSaveError =
-              error instanceof Error
-                ? error.message
-                : "Unable to save booking documents locally.";
           }
+          saved = await readDirectBookingProgress(pending.key);
+          if (!saved || saved.id !== bookingId) throw new Error("Unable to confirm the saved booking.");
+        } else {
+          saveBookingRequest(scope, { key: pending.key, bookingId: saved.id });
         }
-
-        const bedGuestTypes = details.roomType === "BED"
-          ? guestIds.map((_: string, index: number) => details.guestTypesByIndex?.[index] ?? details.guestType)
-          : [];
-        let requiresAuthorityApproval = details.requiresAuthorityApproval ?? false;
-        for (let index = 0; index < guestIds.length; index += 1) {
-          const saved = await requestJson("http://localhost:5000/api/acceptances", "POST", {
-            booking_id: bookingId,
-            guest_id: guestIds[index],
-            room_id: details.roomIdsByIndex?.[index] ?? details.roomId,
-            ...(details.roomType === "BED"
-              ? { bed_id: details.bedIds[String(index)] }
-              : {}),
-            guest_type: bedGuestTypes[index] ?? details.guestType,
-            remarks: "Receptionist direct booking accommodation.",
-          });
-          const authorityRole = saved.acceptance?.approval_authority_role;
-          requiresAuthorityApproval ||= Boolean(authorityRole && authorityRole !== "RECEPTIONIST");
-        }
-
-        const normalizedCategory = details.roomCategory
-          .trim()
-          .toUpperCase()
-          .replace(/[\s-]+/g, "_");
-        const accommodationCategory =
-          ["DORMITORY", "HALL", "VIP", "AC"].includes(normalizedCategory)
-            ? normalizedCategory
-            : "NON_AC";
-        const pricingData = await requestJson(
-          `http://localhost:5000/api/bookings/${bookingId}/pricing`,
-          "POST",
-          {
-            guest_type: details.guestType,
-            accommodation_category: accommodationCategory,
-            ...(details.roomType === "BED"
-              ? { guest_types_by_guest: Object.fromEntries(
-                  guestIds.map((guestId: string, index: number) => [guestId, bedGuestTypes[index]])
-                ) }
-              : {}),
-          }
-        );
-        const amount = Number(pricingData.pricing?.totalAmount);
-        if (!Number.isFinite(amount) || amount <= 0) {
-          throw new Error("The server did not return a valid booking amount.");
-        }
-
-        if (requiresAuthorityApproval) {
-          setModal({
-            type: "info",
-            title: "Approval Required",
-            message: `Booking ${createdBookingReference ?? bookingId} was sent for approval. The room is held for these dates. After approval, open Recent Bookings and select Continue to Payment.${localDocumentSaveError ? ` Local document copy: ${localDocumentSaveError}` : ""}`,
-          });
-          return true;
-        }
-
-        await requestJson(
-          `http://localhost:5000/api/approvals/${bookingId}/approve`,
-          "POST",
-          {
-            approver_id: loggedInUser.id,
-            remarks: "Approved by Receptionist direct booking.",
-          }
-        );
-
-        const paymentDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", dateStyle: "short" }).format(new Date());
-        // Keep the booking if the payment response is lost after the server commits it.
-        paymentAttempted = true;
-        const paymentData = await requestJson(
-          "http://localhost:5000/api/payments",
-          "POST",
-          {
-            booking_id: bookingId,
-            guest_id: guestIds[0],
-            amount: details.paymentMethod === "CASH" ? details.cashAmountReceived ?? amount : amount,
-            payment_method: details.paymentMethod,
-            transaction_number: details.transactionNumber || null,
-            payment_date: paymentDate,
-            cheque_date: details.chequeDate || null,
-            remarks: "Receptionist direct booking payment.",
-            received_by: loggedInUser.id,
-          }
-        );
-        const paymentId =
-          paymentData.payment?.id || paymentData.payment_id || paymentData.id;
-        if (!paymentId) {
-          throw new Error("Payment was recorded but its ID was not returned.");
-        }
-
-        await requestJson("http://localhost:5000/api/invoices", "POST", {
-          booking_id: bookingId,
-          payment_id: paymentId,
-          invoice_type: details.invoiceType ?? "CASH_MEMO",
-          invoice_date: details.invoiceDate || paymentDate,
-          amount: Number(paymentData.payment.amount),
-          generated_by: loggedInUser.id,
-        });
-
-        await handleResumeBooking(bookingId);
-        if (localDocumentSaveError) {
-          setModal({
-            type: "warning",
-            title: "Local Document Copy Not Saved",
-            message: `Payment was recorded. The local document copy could not be saved: ${localDocumentSaveError}`,
-          });
-        }
+        await finishDirectBooking(saved, loggedInUser.id, localDocumentSaveError);
+        return true;
       } catch (error) {
-        console.error("Direct receptionist booking failed:", error);
-        const failureMessage =
-          error instanceof Error
-            ? error.message
-            : "The direct booking could not be completed.";
-        if (paymentAttempted && createdBookingId) {
-          const bookingId = createdBookingId;
-          setModal({
-            type: "error",
-            title: "Continue Booking",
-            message: `Booking ${createdBookingReference ?? bookingId} is saved. Select OK to resume from its latest payment or invoice step. ${failureMessage}`,
-            onCloseAction: () => void handleResumeBooking(bookingId),
-          });
-          return false;
-        }
-        if (createdBookingId) {
-          try {
-            await requestJson(
-              `http://localhost:5000/api/bookings/${createdBookingId}`,
-              "DELETE",
-              {}
-            );
-          } catch (cleanupError) {
-            console.error(
-              "Unable to remove the failed direct booking:",
-              cleanupError
-            );
-          }
-        }
-        setModal({
-          type: "error",
-          title: "Direct Booking Failed",
-          message: failureMessage,
-        });
+        showDirectBookingRetry(error);
         return false;
+      } finally {
+        directSubmission.current = false;
       }
-      return true;
     }
 
     try {
@@ -1836,10 +1740,11 @@ function AppContent() {
     [workflow.booking?.id]
   );
 
-  const handleResumeBooking = async (bookingId: string) => {
+  const handleResumeBooking = async (bookingId: string, requestKey?: string) => {
     if (loggedInUser?.role === "RECEPTIONIST") {
       sessionStorage.removeItem(receptionistMenuPageKey);
       setReceptionistResumeId(bookingId);
+      setReceptionistResumeKey(requestKey);
       setCurrentPage("dashboard");
       return;
     }
@@ -3801,6 +3706,7 @@ const handleRoomLockedContinue = async (
             onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
             onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
             resumeBookingId={receptionistResumeId}
+          resumeBookingKey={receptionistResumeKey}
             onLeaveResume={() => setReceptionistResumeId("")}
             onDirectContinue={handleBookingContinue}
           />
@@ -5427,7 +5333,8 @@ const handleRoomLockedContinue = async (
         <RecentBookings
           user={loggedInUser}
           onBack={handleBackToDashboard}
-          onContinue={handleResumeBooking}
+          onContinue={resumeRecentBooking}
+          pendingRequestScope={directRequestScope(loggedInUser.id)}
           onCancel={(bookingId) => openReceptionistMenuPage("booking-cancellation", bookingId)}
         />
         {renderModal()}
@@ -5593,6 +5500,7 @@ const handleRoomLockedContinue = async (
           onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
           onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
           resumeBookingId={receptionistResumeId}
+          resumeBookingKey={receptionistResumeKey}
           onLeaveResume={() => setReceptionistResumeId("")}
           onDirectContinue={handleBookingContinue}
         />

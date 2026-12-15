@@ -1,3 +1,4 @@
+import { acknowledgeOrClaimDirectStep } from "../services/receptionistBookingRequests.js";
 import {
     Router,
     Request,
@@ -582,6 +583,7 @@ router.post(
             await client.query(
                 "BEGIN"
             );
+            if (await acknowledgeOrClaimDirectStep(client, req, res, bookingId, "approval")) return;
 
             /* =========================================
                VERIFY APPROVER
