@@ -4115,6 +4115,7 @@ router.get("/:bookingId/documents", async (req, res) => {
             SELECT
                 d.id,
                 d.person_type,
+                d.guest_id,
                 d.content_type,
                 d.created_at,
                 COALESCE(g.guest_name, sm.full_name) AS person_name

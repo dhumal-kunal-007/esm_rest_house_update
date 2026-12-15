@@ -134,19 +134,38 @@ router.get(
                     sm.applicant_type,
                     sm.email,
                     RIGHT(sm.aadhaar_number, 4) AS aadhaar_last4,
+                    EXISTS (
+                        SELECT 1
+                        FROM booking_documents document
+                        WHERE document.booking_id = b.id
+                          AND document.person_type = 'BOOKING_PERSON'
+                    ) AS applicant_has_document,
                     bp.guest_type,
                     bp.total_amount AS booking_total,
                     payments.amount_paid,
                     payments.payment_method,
                     payments.transaction_number,
+                    invoice.invoice_number,
+                    invoice.invoice_type,
+                    invoice.invoice_date,
+                    invoice.invoice_amount,
 
                     ci.guest_id AS guest_id,
                     g.guest_name,
                     g.mobile_number,
+                    g.email AS guest_email,
+                    g.address AS guest_address,
+                    g.guest_category,
                     g.relationship,
                     g.age,
                     g.gender,
                     RIGHT(g.aadhaar_number, 4) AS guest_aadhaar_last4,
+                    EXISTS (
+                        SELECT 1
+                        FROM booking_documents document
+                        WHERE document.booking_id = b.id
+                          AND document.guest_id = g.id
+                    ) AS guest_has_document,
 
                     a.room_id,
                     r.room_number,
@@ -165,6 +184,7 @@ router.get(
                     b.expected_check_out_date::text,
                     b.booking_status,
                     b.approval_status,
+                    b.acceptance_status,
                     COALESCE(NULLIF(stay.progress_data ->> 'expected_check_out_time', ''), '${BOOKING_CHECK_OUT_TIME}') AS expected_check_out_time,
                     CURRENT_TIMESTAMP AS quoted_at,
 
@@ -235,6 +255,17 @@ router.get(
                     WHERE p.booking_id = b.id
                       AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
                 ) payments ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT
+                        bi.invoice_number,
+                        bi.invoice_type,
+                        bi.invoice_date::text AS invoice_date,
+                        bi.amount AS invoice_amount
+                    FROM booking_invoices bi
+                    WHERE bi.booking_id = b.id
+                    ORDER BY bi.created_at DESC, bi.invoice_date DESC
+                    LIMIT 1
+                ) invoice ON TRUE
                 INNER JOIN check_ins ci
                     ON ci.allotment_id = a.id
 

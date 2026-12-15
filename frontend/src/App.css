@@ -169,30 +169,6 @@
   color: #ffffff;
 }
 
-.receptionist-dormitory-summary {
-  display: grid;
-  grid-template-columns: repeat(3, auto);
-  gap: 10px;
-  align-items: center;
-  min-width: 280px;
-  font-size: 11px;
-}
-
-.receptionist-dormitory-bar {
-  grid-column: 1 / -1;
-  height: 6px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: #dfe7dc;
-}
-
-.receptionist-dormitory-bar i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: #355d3b;
-}
-
 .receptionist-static-controls {
   position: relative;
   padding: 7px 10px;
@@ -214,9 +190,695 @@
   width: 100%;
   height: 72px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px 430px;
+  grid-template-columns: 220px minmax(0, 1fr) 430px;
   align-items: stretch;
   gap: 8px;
+}
+
+.receptionist-dormitory-controls-content {
+  width: 100%;
+  height: 138px;
+  display: grid;
+  grid-template-columns: minmax(190px, 22%) minmax(0, 1fr) minmax(220px, 28%);
+  align-items: stretch;
+  gap: 8px;
+}
+
+.receptionist-dormitory-controls-content .receptionist-room-groups {
+  height: 138px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 6px;
+  order: 0;
+}
+
+.receptionist-dormitory-controls-content .receptionist-room-picker {
+  gap: 3px;
+  font-size: 12px;
+}
+
+.receptionist-dormitory-controls-content .receptionist-room-picker > button {
+  height: 30px;
+  padding: 4px;
+  font-size: 11px;
+}
+
+.receptionist-dormitory-bed-layout,
+.receptionist-dormitory-overview-card {
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 8px;
+  border: 1px solid #d5ddd2;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.receptionist-dormitory-bed-layout {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 5px;
+}
+
+.receptionist-dormitory-beds-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #59675a;
+  font-size: 12px;
+  line-height: 15px;
+}
+
+.receptionist-dormitory-bed-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  grid-auto-rows: 31px;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  max-height: 100%;
+  overflow: auto;
+}
+
+.receptionist-dormitory-bed-card {
+  min-width: 0;
+  min-height: 31px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 1px 5px;
+  border: 1px solid #2f7d3a;
+  border-radius: 5px;
+  background: #2f7d3a;
+  color: #ffffff;
+  text-align: center;
+  cursor: pointer;
+}
+
+.receptionist-dormitory-bed-card strong {
+  font-size: 12px;
+  line-height: 14px;
+}
+
+.receptionist-dormitory-bed-card small {
+  font-size: 10px;
+  line-height: 11px;
+}
+
+.receptionist-dormitory-bed-card.available {
+  border-color: #2f7d3a;
+  background: #2f7d3a;
+  color: #ffffff;
+}
+
+.receptionist-dormitory-bed-card.reserved,
+.receptionist-dormitory-bed-card.booked,
+.receptionist-dormitory-bed-card.pending-approval {
+  border-color: #70499b;
+  background: #70499b;
+  color: #ffffff;
+}
+
+.receptionist-dormitory-bed-card.occupied {
+  border-color: #a52e28;
+  background: #b33a32;
+  color: #ffffff;
+}
+
+.receptionist-dormitory-bed-card.needs-cleaning,
+.receptionist-dormitory-bed-card.cleaning,
+.receptionist-dormitory-bed-card.maintenance,
+.receptionist-dormitory-bed-card.blocked,
+.receptionist-dormitory-bed-card.store,
+.receptionist-dormitory-bed-card.out-of-service,
+.receptionist-dormitory-bed-card.out {
+  border-color: #858b83;
+  background: #858b83;
+  color: #ffffff;
+}
+
+.receptionist-dormitory-bed-card.selected {
+  outline: 3px solid #173f25;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px #ffffff inset;
+}
+
+.receptionist-dormitory-bed-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.78;
+}
+
+.receptionist-dormitory-empty {
+  align-self: center;
+  margin: 0;
+  color: #657063;
+  font-size: 12px;
+  text-align: center;
+}
+
+.receptionist-dormitory-overview-card {
+  display: grid;
+  grid-template-rows: auto auto 6px minmax(0, 1fr);
+  gap: 5px;
+  padding: 7px 9px;
+}
+
+.receptionist-dormitory-capacity-heading,
+.receptionist-dormitory-counts span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.receptionist-dormitory-capacity-heading {
+  justify-content: space-between;
+}
+
+.receptionist-dormitory-capacity-heading strong {
+  min-width: 0;
+  overflow: hidden;
+  color: #263327;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.receptionist-dormitory-capacity-heading span {
+  color: #657063;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.receptionist-dormitory-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 6px;
+  color: #59675a;
+  font-size: 12px;
+}
+
+.receptionist-dormitory-counts span {
+  white-space: nowrap;
+}
+
+.receptionist-dormitory-counts strong {
+  color: #263327;
+}
+
+.receptionist-dormitory-counts i {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 9px;
+  border-radius: 2px;
+  background: #2f7d3a;
+}
+
+.receptionist-dormitory-counts i.reserved { background: #70499b; }
+.receptionist-dormitory-counts i.occupied { background: #b33a32; }
+.receptionist-dormitory-counts i.blocked { background: #858b83; }
+
+.receptionist-dormitory-bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #dfe7dc;
+}
+
+.receptionist-dormitory-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #355d3b;
+}
+
+.receptionist-dormitory-selected-bed {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  overflow: hidden;
+  color: #59675a;
+  font-size: 12px;
+}
+
+.receptionist-dormitory-selected-bed > strong {
+  color: #263327;
+  font-size: 12px;
+}
+
+.receptionist-dormitory-bed-details {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.receptionist-dormitory-bed-details > span {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.receptionist-dormitory-bed-details small,
+.receptionist-dormitory-bed-allocation small {
+  color: #657063;
+  font-size: 10px;
+}
+
+.receptionist-dormitory-bed-details b {
+  overflow: hidden;
+  color: #263327;
+  font-size: 11px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.receptionist-dormitory-bed-allocation {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.receptionist-dormitory-bed-allocation span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.receptionist-dormitory-selected-bed.active {
+  color: #263327;
+}
+
+.receptionist-dormitory-selected-bed strong {
+  color: #263327;
+}
+
+.receptionist-dormitory-availability-message {
+  overflow: hidden;
+  color: #657063;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) {
+  --receptionist-controls-height: 210px;
+  width: 100%;
+  grid-template-rows: 56px var(--receptionist-controls-height) 26px minmax(0, 1fr) auto;
+  gap: 6px;
+  padding: 8px 12px;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-static-controls {
+  padding: 4px 10px;
+  gap: 4px;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-controls-top,
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-tab-grid,
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-controls-right {
+  height: 60px;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-tab-grid {
+  grid-template-rows: repeat(2, 28px);
+  gap: 4px;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-tab-grid .receptionist-static-tabs {
+  height: 28px;
+  gap: 4px;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-tab-grid .receptionist-static-tabs button {
+  height: 24px;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-controls-bottom {
+  display: block;
+  height: 138px;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-controls-right .receptionist-booking-date-time label:first-child {
+  width: 122px;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-controls-right .receptionist-booking-date-time label:last-child {
+  width: 92px;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-dormitory-controls-content .receptionist-room-groups {
+  flex: 1;
+  grid-column: auto;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-tab-grid .receptionist-static-tabs button {
+  font-size: 12px;
+}
+
+.receptionist-static-workspace.receptionist-dormitory-workspace {
+  grid-template-columns: minmax(320px, 31%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas:
+    "applicant occupants";
+  gap: 8px;
+  overflow: hidden;
+}
+
+.receptionist-static-workspace.receptionist-dormitory-stay-workspace {
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "applicant occupants";
+  align-items: start;
+}
+
+.receptionist-dormitory-stay-workspace:has(.receptionist-dormitory-stay-checkout-controls) {
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "applicant occupants"
+    "checkout checkout";
+}
+
+.receptionist-dormitory-stay-workspace .receptionist-applicant-panel,
+.receptionist-dormitory-stay-workspace .receptionist-occupants-panel {
+  width: 100%;
+  max-width: 100%;
+  height: max-content;
+  max-height: 100%;
+  align-self: start;
+  overflow: auto;
+}
+
+.receptionist-dormitory-stay-workspace .receptionist-applicant-panel {
+  padding: 8px 10px;
+}
+
+.receptionist-dormitory-stay-workspace .receptionist-occupants-panel {
+  padding: 8px 10px;
+}
+
+.receptionist-dormitory-booking-details,
+.receptionist-dormitory-guest-card dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px 12px;
+  margin: 0;
+}
+
+.receptionist-dormitory-booking-details > div,
+.receptionist-dormitory-guest-card dl > div {
+  display: grid;
+  grid-template-columns: minmax(105px, 0.42fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+  min-width: 0;
+  padding-bottom: 3px;
+  border-bottom: 1px solid #e8eee8;
+}
+
+.receptionist-dormitory-booking-details dt,
+.receptionist-dormitory-guest-card dt {
+  color: #647064;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.receptionist-dormitory-booking-details dd,
+.receptionist-dormitory-guest-card dd {
+  min-width: 0;
+  margin: 0;
+  color: #263327;
+  font-size: 12px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.receptionist-dormitory-document-value {
+  min-height: 24px;
+}
+
+.receptionist-dormitory-allocation-list {
+  display: grid;
+  gap: 3px;
+  margin-top: 8px;
+  padding: 7px 8px;
+  border: 1px solid #dfe9df;
+  border-radius: 6px;
+  background: #f7faf7;
+  color: #344135;
+  font-size: 11px;
+}
+
+.receptionist-dormitory-allocation-list small {
+  color: #647064;
+}
+
+.receptionist-dormitory-guest-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 8px;
+  max-height: min(100%, 360px);
+  overflow: auto;
+  padding: 1px 2px 1px 0;
+}
+
+.receptionist-dormitory-guest-card {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #e0e9e0;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.receptionist-dormitory-guest-card dl {
+  gap: 4px;
+}
+
+.receptionist-dormitory-guest-card dl > div {
+  grid-template-columns: minmax(85px, 0.38fr) minmax(0, 1fr);
+}
+
+.receptionist-dormitory-stay-empty {
+  margin: 8px 0;
+  color: #657063;
+  font-size: 12px;
+}
+
+.receptionist-dormitory-stay-checkout-controls {
+  grid-area: checkout;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 12px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid #dce7dc;
+  border-radius: 6px;
+  background: #f8faf8;
+  color: #344135;
+  font-size: 12px;
+}
+
+.receptionist-dormitory-stay-checkout-controls h2 {
+  margin: 0;
+  color: #263327;
+  font-size: 13px;
+}
+
+.receptionist-dormitory-stay-checkout-controls > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.receptionist-dormitory-stay-checkout-controls label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.receptionist-dormitory-stay-checkout-controls select {
+  height: 28px;
+}
+
+.receptionist-dormitory-stay-checkout-controls .receptionist-checkout-estimate-note {
+  flex: 1 1 100%;
+}
+
+.receptionist-dormitory-workspace .receptionist-applicant-panel {
+  grid-area: applicant;
+  min-width: 0;
+  min-height: 0;
+  height: max-content;
+  max-height: 100%;
+  align-self: start;
+  padding: 6px 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.receptionist-dormitory-workspace .receptionist-applicant-panel h2 {
+  margin-bottom: 3px;
+}
+
+.receptionist-dormitory-workspace .applicant-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 7px;
+}
+
+.receptionist-dormitory-workspace .applicant-grid label {
+  gap: 2px;
+  font-size: 12px;
+}
+
+.receptionist-dormitory-workspace .applicant-grid input,
+.receptionist-dormitory-workspace .applicant-grid select {
+  height: 30px;
+}
+
+.receptionist-dormitory-workspace .receptionist-applicant-address,
+.receptionist-dormitory-workspace .receptionist-applicant-address-fields {
+  display: contents;
+}
+
+.receptionist-dormitory-workspace .receptionist-applicant-address-fields label {
+  min-width: 0;
+  font-size: 12px;
+}
+
+.receptionist-dormitory-workspace .receptionist-locality-picker input {
+  width: 100%;
+}
+
+.receptionist-static-workspace.receptionist-dormitory-workspace .receptionist-applicant-actions {
+  align-self: end;
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  padding: 4px 0;
+  background: #ffffff;
+}
+
+.receptionist-dormitory-workspace .receptionist-occupants-panel {
+  grid-area: occupants;
+  min-width: 0;
+  min-height: 0;
+  height: max-content;
+  max-height: 100%;
+  align-self: start;
+  padding: 5px 7px;
+  overflow: hidden;
+}
+
+.receptionist-dormitory-workspace .receptionist-panel-heading {
+  min-height: 24px;
+  margin-bottom: 4px;
+}
+
+.receptionist-dormitory-workspace .receptionist-panel-heading h2 {
+  margin: 0;
+}
+
+.receptionist-dormitory-workspace .receptionist-occupant-table {
+  max-height: 220px;
+  overflow: auto;
+}
+
+.receptionist-dormitory-workspace .receptionist-occupant-table.has-saved-guests {
+  max-height: 220px;
+}
+
+.receptionist-dormitory-workspace .receptionist-payment-panel {
+  grid-area: checkout;
+  min-width: 0;
+  min-height: 0;
+}
+
+.receptionist-dormitory-workspace:has(.receptionist-checkout-summary) {
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "applicant occupants"
+    "checkout checkout";
+}
+
+.receptionist-dormitory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 5px 8px;
+}
+
+.receptionist-dormitory-actions .receptionist-payment-panel {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  align-items: center;
+  flex: 0 0 100%;
+  min-height: 0;
+  gap: 5px 8px;
+  padding: 6px 8px;
+}
+
+.receptionist-dormitory-actions .receptionist-payment-panel h2 {
+  margin: 0;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.receptionist-dormitory-actions .receptionist-payment-summary {
+  grid-column: span 2;
+  min-width: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 5px 6px;
+}
+
+.receptionist-dormitory-actions .receptionist-payment-summary span {
+  font-size: 10px;
+  line-height: 1.15;
+  white-space: normal;
+}
+
+.receptionist-dormitory-actions .receptionist-payment-summary strong {
+  font-size: 13px;
+}
+
+.receptionist-dormitory-actions .receptionist-dormitory-stay-payment .receptionist-dormitory-invoice-summary {
+  grid-column: span 4;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  min-width: 0;
+  color: #526052;
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.receptionist-dormitory-actions .receptionist-payment-panel label {
+  min-width: 0;
+  margin: 0;
+  font-size: 12px;
+}
+
+.receptionist-dormitory-actions .receptionist-payment-panel input,
+.receptionist-dormitory-actions .receptionist-payment-panel select {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+}
+
+.receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) .receptionist-static-actions > span {
+  flex: 1 1 auto;
+  margin-right: auto;
 }
 
 .receptionist-tab-grid {
@@ -363,6 +1025,7 @@
 
 @media (max-width: 1550px) {
   .receptionist-static-dashboard:has(.receptionist-booking-date-time) { --receptionist-controls-height: 180px; }
+  .receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) { --receptionist-controls-height: 210px; }
 }
 
 .receptionist-scheduled-range {
@@ -1800,8 +2463,43 @@
     --receptionist-controls-height: auto;
   }
 
+  @media (min-width: 1201px) {
+    .receptionist-dormitory-workspace .applicant-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .receptionist-dormitory-bed-grid {
+      grid-auto-rows: 46px;
+    }
+
+    .receptionist-dormitory-bed-card {
+      min-height: 46px;
+      gap: 2px;
+    }
+
+    .receptionist-dormitory-bed-card strong {
+      line-height: 16px;
+    }
+
+    .receptionist-dormitory-bed-card small {
+      line-height: 13px;
+    }
+  }
+
   .receptionist-static-controls {
     flex-wrap: nowrap;
+  }
+
+  .receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) {
+    --receptionist-controls-height: 210px;
+  }
+
+  .receptionist-static-workspace.receptionist-dormitory-workspace {
+    grid-template-columns: minmax(300px, 31%) minmax(0, 1fr);
+  }
+
+  .receptionist-dormitory-controls-content {
+    grid-template-columns: minmax(180px, 22%) minmax(0, 1fr) minmax(200px, 28%);
   }
 
   .receptionist-room-groups {
@@ -1809,6 +2507,15 @@
     order: 1;
   }
 }
+
+@media (max-height: 760px) {
+  .receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace) {
+    --receptionist-controls-height: 210px;
+  }
+
+  .receptionist-dormitory-bed-grid { grid-auto-rows: 31px; }
+}
+
 
 .receptionist-booking-screen {
   max-width: 1440px;

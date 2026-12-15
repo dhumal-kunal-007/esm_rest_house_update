@@ -101,14 +101,39 @@ router.get(
           sm.applicant_type,
           sm.email,
           RIGHT(sm.aadhaar_number, 4) AS aadhaar_last4,
+          EXISTS (
+            SELECT 1
+            FROM booking_documents document
+            WHERE document.booking_id = b.id
+              AND document.person_type = 'BOOKING_PERSON'
+          ) AS applicant_has_document,
 
           a.guest_id,
           g.guest_name,
           g.mobile_number,
+          g.email AS guest_email,
+          g.address AS guest_address,
+          g.guest_category,
           g.relationship,
           g.age,
           g.gender,
           RIGHT(g.aadhaar_number, 4) AS guest_aadhaar_last4,
+          EXISTS (
+            SELECT 1
+            FROM booking_documents document
+            WHERE document.booking_id = b.id
+              AND document.guest_id = g.id
+          ) AS guest_has_document,
+
+          bp.guest_type,
+          bp.total_amount AS booking_total,
+          payments.amount_paid,
+          payments.payment_method,
+          payments.transaction_number,
+          invoice.invoice_number,
+          invoice.invoice_type,
+          invoice.invoice_date,
+          invoice.invoice_amount,
 
           a.room_id,
           r.room_number,
@@ -163,6 +188,7 @@ router.get(
           ON sm.booking_id = b.id
 
         LEFT JOIN booking_workflow_progress stay ON stay.booking_id = b.id
+        LEFT JOIN booking_pricing bp ON bp.booking_id = b.id
 
         INNER JOIN guests g
           ON g.id = a.guest_id
@@ -175,6 +201,29 @@ router.get(
 
         LEFT JOIN beds bd
           ON bd.id = a.bed_id
+
+        LEFT JOIN LATERAL (
+          SELECT
+            COALESCE(SUM(p.amount), 0) AS amount_paid,
+            STRING_AGG(DISTINCT p.payment_method, ', ' ORDER BY p.payment_method) AS payment_method,
+            STRING_AGG(DISTINCT p.transaction_number, ', ' ORDER BY p.transaction_number)
+              FILTER (WHERE p.transaction_number IS NOT NULL) AS transaction_number
+          FROM payments p
+          WHERE p.booking_id = b.id
+            AND p.payment_status = $1
+        ) payments ON TRUE
+
+        LEFT JOIN LATERAL (
+          SELECT
+            bi.invoice_number,
+            bi.invoice_type,
+            bi.invoice_date::text AS invoice_date,
+            bi.amount AS invoice_amount
+          FROM booking_invoices bi
+          WHERE bi.booking_id = b.id
+          ORDER BY bi.created_at DESC, bi.invoice_date DESC
+          LIMIT 1
+        ) invoice ON TRUE
 
         LEFT JOIN check_ins ci
           ON ci.allotment_id = a.id
