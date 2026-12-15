@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { flushSync } from "react-dom";
 
 import "../App.css";
 import RefundMemoDocument from "../components/RefundMemoDocument";
@@ -64,6 +65,7 @@ export interface RefundMemoData {
 }
 
 export interface RefundMemoDraft {
+  generatedAt?: string;
   memoType: RefundMemoType;
   memoNumber: string;
   memoDate: string;
@@ -213,7 +215,8 @@ function RefundMemo({
 
   const [
     memoNumber,
-  ] = useState(() => draft?.memoNumber ?? createMemoNumber(bookingId));
+  ] = useState(() => bookingReference && /^ESM-\d{12,}$/.test(bookingReference)
+    ? bookingReference : draft?.memoNumber ?? createMemoNumber(bookingId));
 
   const [
     memoDate,
@@ -244,6 +247,7 @@ function RefundMemo({
     confirmed,
     setConfirmed,
   ] = useState(draft?.confirmed ?? false);
+  const [generatedAt, setGeneratedAt] = useState(draft?.generatedAt);
   const [savingPdf, setSavingPdf] = useState(false);
   const [pdfSaveError, setPdfSaveError] = useState("");
 
@@ -252,6 +256,7 @@ function RefundMemo({
       memoType,
       memoNumber,
       memoDate,
+      generatedAt,
       remarks,
       bankDetails: {
         accountHolder: bankAccountHolder,
@@ -273,6 +278,8 @@ function RefundMemo({
           "Refund memo PDF auto-save is available only in the ESM Rest House desktop app."
         );
       }
+      // Commit the issuance time before Electron captures the printable document.
+      flushSync(() => setGeneratedAt(generatedAt ?? new Date().toISOString()));
       await window.electronAPI.saveRefundMemoPdf(memoNumber);
       return true;
     } catch (error) {
@@ -282,6 +289,7 @@ function RefundMemo({
           ? error.message
           : "Unable to save the refund memo PDF."
       );
+      setGeneratedAt(generatedAt);
       return false;
     } finally {
       setSavingPdf(false);
@@ -1543,6 +1551,7 @@ function RefundMemo({
           title={memoTypeLabel}
           memoNumber={memoNumber}
           memoDate={memoDate}
+          generatedAt={generatedAt}
           bookingPersonName={bookingPersonName}
           bookingPersonAddress={bookingPersonAddress}
           officerName={officerName}

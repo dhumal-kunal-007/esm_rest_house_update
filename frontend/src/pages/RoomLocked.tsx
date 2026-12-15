@@ -500,7 +500,7 @@ function RoomLocked({
             </small>
 
             <strong>
-              {bookingReference || "-"}
+              {bookingReference && !bookingReference.startsWith("DRAFT-") ? bookingReference : "Pending confirmation"}
             </strong>
           </div>
 
@@ -539,7 +539,7 @@ function RoomLocked({
             </small>
 
             <strong>
-              {bookingId || "-"}
+              {bookingReference && !bookingReference.startsWith("DRAFT-") ? bookingReference : "Pending confirmation"}
             </strong>
           </div>
 

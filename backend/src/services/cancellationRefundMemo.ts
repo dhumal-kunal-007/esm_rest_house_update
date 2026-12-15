@@ -31,14 +31,15 @@ export async function createCancellationRefundMemo(
          $1, $2, $3, 0, $4, $5, $6, 'CALCULATED', $7,
          $8::timestamptz AT TIME ZONE 'Asia/Kolkata'
        )
-       RETURNING id, refund_amount, calculated_by, calculated_at
+       RETURNING id, booking_id, refund_amount, calculated_by, calculated_at
      )
      INSERT INTO refund_memos (
        refund_id, memo_number, memo_date, amount, generated_by, remarks, created_at
      )
-     SELECT id, 'RM-C-' || UPPER(id::text), calculated_at::date, refund_amount,
-            calculated_by, $9, calculated_at
-     FROM calculation
+     SELECT c.id, CASE WHEN b.booking_reference ~ '^ESM-[0-9]{12,}$'
+              THEN b.booking_reference ELSE 'RM-C-' || UPPER(c.id::text) END,
+            calculated_at::date, refund_amount, calculated_by, $9, calculated_at
+     FROM calculation c JOIN bookings b ON b.id = c.booking_id
      RETURNING refund_id, memo_number`,
     [
       data.bookingId, data.paymentId, data.amountPaid, data.cancellationCharge,

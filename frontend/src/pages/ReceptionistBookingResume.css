@@ -1,5 +1,5 @@
 .receptionist-static-dashboard.receptionist-dashboard-resuming {
-  grid-template-rows: 64px 48px minmax(0, 1fr);
+  grid-template-rows: 64px minmax(0, 1fr);
 }
 
 .receptionist-resume {
@@ -45,7 +45,11 @@
 .receptionist-resume-invoice-print { display: none; }
 .receptionist-invoice-saved { width: min(36rem, calc(100vw - 32px)); }
 .receptionist-invoice-saved p { overflow-wrap: anywhere; user-select: text; }
+.receptionist-invoice-preview { width: min(60rem, 90vw); max-height: 85vh; border: 1px solid #b9cbb4; border-radius: 8px; }
+.receptionist-invoice-preview > header { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.receptionist-invoice-preview .receptionist-resume-invoice-print { display: block; }
 
 @media print {
   .receptionist-resume-invoice-print { display: block !important; }
+  .receptionist-invoice-preview { display: none !important; }
 }

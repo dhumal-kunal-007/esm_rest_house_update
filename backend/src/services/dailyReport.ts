@@ -7,31 +7,35 @@ type ReportDbConnection = Pick<PoolClient, "query">;
 export type DailyReportType = "DAILY" | "WEEKLY" | "MONTHLY";
 export const FIRST_FINANCIAL_YEAR_START = 2026;
 
+export const dailyRelationshipColumns = [
+  ["self", "Self"], ["spouse", "Spouse"], ["mother", "Mother"],
+  ["father", "Father"], ["child", "Child"], ["guest", "Guest"],
+] as const;
+type RelationshipCounts = Record<(typeof dailyRelationshipColumns)[number][0], number>;
+
+interface OccupancyTotals {
+  male: number;
+  female: number;
+  children: number;
+  otherGuests: number;
+  guests: number;
+  amount: number;
+  relationships?: RelationshipCounts;
+}
+
 export interface DailyReportSnapshot {
   reportType: DailyReportType;
   reportDate: string;
   periodStart: string;
   periodEnd: string;
   generatedAt: string;
-  rooms: Array<{
+  rooms: Array<OccupancyTotals & {
     roomId: string;
     roomNumber: string;
     category: string;
-    male: number;
-    female: number;
-    children: number;
-    otherGuests: number;
-    guests: number;
-    amount: number;
   }>;
-  totals: {
-    male: number;
-    female: number;
-    children: number;
-    otherGuests: number;
-    guests: number;
-    amount: number;
-  };
+  totals: OccupancyTotals;
+  genderTotals?: { male: number; female: number };
   summaries: {
     acVacantRooms: number;
     nonAcVacantRooms: number;
@@ -84,6 +88,9 @@ interface RoomReportRow extends QueryResultRow {
   female: number | string;
   children: number | string;
   other_guests: number | string;
+  relationships: RelationshipCounts;
+  gender_male: number;
+  gender_female: number;
   guests: number | string;
   amount: number | string;
 }
@@ -257,6 +264,196 @@ export const getUpcomingAdvanceBookings = async (
   }));
 };
 
+const queryReportRooms = (
+  db: ReportDbConnection, reportDate: string, periodEnd: string, roomIds?: string[]
+) =>
+  db.query<RoomReportRow>(
+    `
+    WITH report_period AS (
+      SELECT
+        $1::DATE AS report_date,
+        $2::TIMESTAMPTZ AS period_end
+    ),
+    checked_in_guests AS (
+      SELECT
+        a.room_id,
+        a.booking_id,
+        CASE UPPER(TRIM(g.relationship))
+          WHEN 'SELF' THEN 'self'
+          WHEN 'SPOUSE' THEN 'spouse'
+          WHEN 'WIFE' THEN 'spouse'
+          WHEN 'HUSBAND' THEN 'spouse'
+          WHEN 'MOTHER' THEN 'mother'
+          WHEN 'FATHER' THEN 'father'
+          WHEN 'CHILD' THEN 'child'
+          WHEN 'SON' THEN 'child'
+          WHEN 'DAUGHTER' THEN 'child'
+          ELSE 'guest'
+        END AS relationship,
+        g.gender,
+        g.guest_category,
+        g.date_of_birth,
+        COALESCE(bp.total_amount, 0)::NUMERIC AS booking_amount,
+        COUNT(*) OVER (PARTITION BY a.booking_id) AS booking_guest_count
+      FROM check_ins ci
+      INNER JOIN allotments a ON a.id = ci.allotment_id
+      INNER JOIN bookings b ON b.id = a.booking_id
+      INNER JOIN guests g ON g.id = ci.guest_id
+      CROSS JOIN report_period rp
+      LEFT JOIN booking_pricing bp ON bp.booking_id = a.booking_id
+      WHERE
+        b.approval_status = 'APPROVED'
+        AND b.acceptance_status = 'ACCEPTED'
+        AND ci.check_in_time <= rp.period_end
+        AND NOT EXISTS (
+          SELECT 1
+          FROM check_outs co
+          WHERE
+            co.allotment_id = a.id
+            AND co.check_out_time <= rp.period_end
+        )
+    ),
+    room_totals AS (
+      SELECT
+        room_id,
+        COUNT(*)::INTEGER AS guests,
+        jsonb_build_object(
+          ${dailyRelationshipColumns.map(([key]) =>
+            `'${key}', COUNT(*) FILTER (WHERE relationship = '${key}')::INTEGER`
+          ).join(", ")}
+        ) AS relationships,
+        COUNT(*) FILTER (WHERE UPPER(TRIM(gender)) = 'MALE')::INTEGER AS gender_male,
+        COUNT(*) FILTER (WHERE UPPER(TRIM(gender)) = 'FEMALE')::INTEGER AS gender_female,
+        COUNT(*) FILTER (
+          WHERE guest_category = 'CHILD'
+             OR (
+               COALESCE(guest_category, '') NOT IN ('CHILD', 'GUEST')
+               AND date_of_birth IS NOT NULL
+               AND date_of_birth > (
+                 (SELECT report_date FROM report_period) - INTERVAL '12 years'
+               )
+               AND date_of_birth <= (SELECT report_date FROM report_period)
+             )
+        )::INTEGER AS children,
+        COUNT(*) FILTER (
+          WHERE
+            UPPER(COALESCE(gender, '')) = 'MALE'
+            AND COALESCE(guest_category, '') NOT IN ('CHILD', 'GUEST')
+            AND (date_of_birth IS NULL OR date_of_birth <= (
+              (SELECT report_date FROM report_period) - INTERVAL '12 years'
+            ))
+        )::INTEGER AS male,
+        COUNT(*) FILTER (
+          WHERE
+            UPPER(COALESCE(gender, '')) = 'FEMALE'
+            AND COALESCE(guest_category, '') NOT IN ('CHILD', 'GUEST')
+            AND (date_of_birth IS NULL OR date_of_birth <= (
+              (SELECT report_date FROM report_period) - INTERVAL '12 years'
+            ))
+        )::INTEGER AS female,
+        COUNT(*) FILTER (
+          WHERE guest_category = 'GUEST'
+        )::INTEGER AS other_guests,
+        ROUND(
+          SUM(booking_amount / NULLIF(booking_guest_count, 0)),
+          2
+        )::NUMERIC(12, 2) AS amount
+      FROM checked_in_guests
+      GROUP BY room_id
+    )
+    SELECT
+      r.id AS room_id,
+      r.room_number,
+      rc.category_name,
+      COALESCE(rt.male, 0)::INTEGER AS male,
+      COALESCE(rt.female, 0)::INTEGER AS female,
+      COALESCE(rt.children, 0)::INTEGER AS children,
+      COALESCE(rt.other_guests, 0)::INTEGER AS other_guests,
+      COALESCE(rt.relationships, '${JSON.stringify(sumRelationships([]))}'::JSONB) AS relationships,
+      COALESCE(rt.gender_male, 0) AS gender_male,
+      COALESCE(rt.gender_female, 0) AS gender_female,
+      COALESCE(rt.guests, 0)::INTEGER AS guests,
+      COALESCE(rt.amount, 0)::NUMERIC(12, 2) AS amount
+    FROM rooms r
+    INNER JOIN room_categories rc ON rc.id = r.category_id
+    LEFT JOIN room_totals rt ON rt.room_id = r.id
+    WHERE
+      CASE WHEN $3::UUID[] IS NULL THEN
+        r.is_active = TRUE AND UPPER(COALESCE(r.room_status, '')) <> 'STORE'
+      ELSE r.id = ANY($3::UUID[]) END
+    ORDER BY
+      CASE
+        WHEN LOWER(REPLACE(REPLACE(TRIM(rc.category_name), '-', ''), ' ', ''))
+          IN ('ac', 'vip', 'acvip') THEN 1
+        WHEN LOWER(REPLACE(REPLACE(TRIM(rc.category_name), '-', ''), ' ', ''))
+          IN ('nac', 'nonac', 'nonairconditioned') THEN 2
+        WHEN LOWER(REPLACE(REPLACE(TRIM(rc.category_name), '-', ''), ' ', ''))
+          IN ('dorm', 'dormitory', 'dormitories', 'dm') THEN 3
+        WHEN LOWER(TRIM(rc.category_name)) = 'hall' THEN 4
+        ELSE 5
+      END,
+      NULLIF(regexp_replace(r.room_number, '[^0-9]', '', 'g'), '')::INTEGER
+        NULLS LAST,
+      r.room_number
+    `,
+    [reportDate, periodEnd, roomIds ?? null]
+  );
+
+// Resolve counts missing from saved reports using the stays active at their cutoff.
+export async function withDailyOccupancyCounts(
+  snapshot: DailyReportSnapshot, db: ReportDbConnection = pool
+): Promise<DailyReportSnapshot> {
+  if (snapshot.reportType !== "DAILY" || (snapshot.totals.relationships && snapshot.genderTotals)) {
+    return snapshot;
+  }
+  const result = await queryReportRooms(db, snapshot.reportDate, snapshot.periodEnd, snapshot.rooms.map((room) => room.roomId));
+  const genderTotals = snapshot.genderTotals ?? sumGenderCounts(result.rows);
+  if (snapshot.totals.relationships) return { ...snapshot, genderTotals };
+  const countsByRoom = new Map(result.rows.map((row) => [String(row.room_id), row.relationships]));
+  const rooms = snapshot.rooms.map((room) => ({
+    ...room,
+    relationships: countsByRoom.get(room.roomId),
+  }));
+  return {
+    ...snapshot,
+    genderTotals,
+    rooms,
+    totals: { ...snapshot.totals, relationships: sumRelationships(rooms) },
+    summaries: {
+      ...snapshot.summaries,
+      acOccupancy: {
+        ...snapshot.summaries.acOccupancy,
+        relationships: summarizeRooms(rooms, isAcCategory).relationships,
+      },
+      dormitoryOccupancy: {
+        ...snapshot.summaries.dormitoryOccupancy,
+        relationships: summarizeRooms(rooms, isDormitoryCategory).relationships,
+      },
+    },
+  };
+}
+
+const sumGenderCounts = (rooms: RoomReportRow[]) => rooms.reduce(
+  (counts, room) => ({
+    male: counts.male + room.gender_male,
+    female: counts.female + room.gender_female,
+  }),
+  { male: 0, female: 0 }
+);
+
+const isAcCategory = (category: string) => ["AC", "VIP", "ACVIP"].includes(category);
+const isDormitoryCategory = (category: string) =>
+  ["DM", "DORM", "DORMITORY", "DORMITORIES"].includes(category);
+
+const sumRelationships = (rooms: DailyReportSnapshot["rooms"]): RelationshipCounts => ({
+  self: rooms.reduce((sum, room) => sum + (room.relationships?.self ?? 0), 0),
+  spouse: rooms.reduce((sum, room) => sum + (room.relationships?.spouse ?? 0), 0),
+  mother: rooms.reduce((sum, room) => sum + (room.relationships?.mother ?? 0), 0),
+  father: rooms.reduce((sum, room) => sum + (room.relationships?.father ?? 0), 0),
+  child: rooms.reduce((sum, room) => sum + (room.relationships?.child ?? 0), 0),
+  guest: rooms.reduce((sum, room) => sum + (room.relationships?.guest ?? 0), 0),
+});
+
 const emptyTotals = () => ({
   male: 0,
   female: 0,
@@ -268,21 +465,22 @@ const emptyTotals = () => ({
 
 const summarizeRooms = (
   rooms: DailyReportSnapshot["rooms"],
-  predicate: (category: string) => boolean
-) =>
-  rooms
-    .filter((room) => predicate(normalizeCategory(room.category)))
-    .reduce(
-      (totals, room) => ({
-        male: totals.male + room.male,
-        female: totals.female + room.female,
-        children: totals.children + room.children,
-        otherGuests: totals.otherGuests + (room.otherGuests ?? 0),
-        guests: totals.guests + room.guests,
-        amount: totals.amount + room.amount,
-      }),
-      emptyTotals()
-    );
+  predicate: (category: string) => boolean = () => true
+): OccupancyTotals => {
+  const selectedRooms = rooms.filter((room) => predicate(normalizeCategory(room.category)));
+  const totals = selectedRooms.reduce(
+    (totals, room) => ({
+      male: totals.male + room.male,
+      female: totals.female + room.female,
+      children: totals.children + room.children,
+      otherGuests: totals.otherGuests + (room.otherGuests ?? 0),
+      guests: totals.guests + room.guests,
+      amount: totals.amount + room.amount,
+    }),
+    emptyTotals()
+  );
+  return { ...totals, relationships: sumRelationships(selectedRooms) };
+};
 
 export const buildDailyReportSnapshot = async (
   reportDate: string,
@@ -333,114 +531,7 @@ export const buildDailyReportSnapshot = async (
   const periodStart = toIsoString(period.period_start);
   const periodEnd = toIsoString(period.period_end);
 
-  const roomsResult = await db.query<RoomReportRow>(
-    `
-    WITH report_period AS (
-      SELECT
-        $1::DATE AS report_date,
-        $2::TIMESTAMPTZ AS period_end
-    ),
-    checked_in_guests AS (
-      SELECT
-        a.room_id,
-        a.booking_id,
-        g.gender,
-        g.guest_category,
-        g.date_of_birth,
-        COALESCE(bp.total_amount, 0)::NUMERIC AS booking_amount,
-        COUNT(*) OVER (PARTITION BY a.booking_id) AS booking_guest_count
-      FROM check_ins ci
-      INNER JOIN allotments a ON a.id = ci.allotment_id
-      INNER JOIN bookings b ON b.id = a.booking_id
-      INNER JOIN guests g ON g.id = ci.guest_id
-      CROSS JOIN report_period rp
-      LEFT JOIN booking_pricing bp ON bp.booking_id = a.booking_id
-      WHERE
-        b.approval_status = 'APPROVED'
-        AND b.acceptance_status = 'ACCEPTED'
-        AND ci.check_in_time <= rp.period_end
-        AND NOT EXISTS (
-          SELECT 1
-          FROM check_outs co
-          WHERE
-            co.allotment_id = a.id
-            AND co.check_out_time <= rp.period_end
-        )
-    ),
-    room_totals AS (
-      SELECT
-        room_id,
-        COUNT(*)::INTEGER AS guests,
-        COUNT(*) FILTER (
-          WHERE guest_category = 'CHILD'
-             OR (
-               COALESCE(guest_category, '') NOT IN ('CHILD', 'GUEST')
-               AND date_of_birth IS NOT NULL
-               AND date_of_birth > (
-                 (SELECT report_date FROM report_period) - INTERVAL '12 years'
-               )
-               AND date_of_birth <= (SELECT report_date FROM report_period)
-             )
-        )::INTEGER AS children,
-        COUNT(*) FILTER (
-          WHERE
-            UPPER(COALESCE(gender, '')) = 'MALE'
-            AND COALESCE(guest_category, '') NOT IN ('CHILD', 'GUEST')
-            AND (date_of_birth IS NULL OR date_of_birth <= (
-              (SELECT report_date FROM report_period) - INTERVAL '12 years'
-            ))
-        )::INTEGER AS male,
-        COUNT(*) FILTER (
-          WHERE
-            UPPER(COALESCE(gender, '')) = 'FEMALE'
-            AND COALESCE(guest_category, '') NOT IN ('CHILD', 'GUEST')
-            AND (date_of_birth IS NULL OR date_of_birth <= (
-              (SELECT report_date FROM report_period) - INTERVAL '12 years'
-            ))
-        )::INTEGER AS female,
-        COUNT(*) FILTER (
-          WHERE guest_category = 'GUEST'
-        )::INTEGER AS other_guests,
-        ROUND(
-          SUM(booking_amount / NULLIF(booking_guest_count, 0)),
-          2
-        )::NUMERIC(12, 2) AS amount
-      FROM checked_in_guests
-      GROUP BY room_id
-    )
-    SELECT
-      r.id AS room_id,
-      r.room_number,
-      rc.category_name,
-      COALESCE(rt.male, 0)::INTEGER AS male,
-      COALESCE(rt.female, 0)::INTEGER AS female,
-      COALESCE(rt.children, 0)::INTEGER AS children,
-      COALESCE(rt.other_guests, 0)::INTEGER AS other_guests,
-      COALESCE(rt.guests, 0)::INTEGER AS guests,
-      COALESCE(rt.amount, 0)::NUMERIC(12, 2) AS amount
-    FROM rooms r
-    INNER JOIN room_categories rc ON rc.id = r.category_id
-    LEFT JOIN room_totals rt ON rt.room_id = r.id
-    WHERE
-      r.is_active = TRUE
-      AND UPPER(COALESCE(r.room_status, '')) <> 'STORE'
-    ORDER BY
-      CASE
-        WHEN LOWER(REPLACE(REPLACE(TRIM(rc.category_name), '-', ''), ' ', ''))
-          IN ('ac', 'vip', 'acvip') THEN 1
-        WHEN LOWER(REPLACE(REPLACE(TRIM(rc.category_name), '-', ''), ' ', ''))
-          IN ('nac', 'nonac', 'nonairconditioned') THEN 2
-        WHEN LOWER(REPLACE(REPLACE(TRIM(rc.category_name), '-', ''), ' ', ''))
-          IN ('dorm', 'dormitory', 'dormitories', 'dm') THEN 3
-        WHEN LOWER(TRIM(rc.category_name)) = 'hall' THEN 4
-        ELSE 5
-      END,
-      NULLIF(regexp_replace(r.room_number, '[^0-9]', '', 'g'), '')::INTEGER
-        NULLS LAST,
-      r.room_number
-    `,
-    [period.report_date, periodEnd]
-  );
+  const roomsResult = await queryReportRooms(db, period.report_date, periodEnd);
 
   const activityResult = await db.query<ActivityReportRow>(
     `
@@ -569,21 +660,10 @@ export const buildDailyReportSnapshot = async (
     female: Number(row.female),
     children: Number(row.children),
     otherGuests: Number(row.other_guests),
+    relationships: row.relationships,
     guests: Number(row.guests),
     amount: Number(row.amount),
   }));
-  const totals = rooms.reduce(
-    (sum, room) => ({
-      male: sum.male + room.male,
-      female: sum.female + room.female,
-      children: sum.children + room.children,
-      otherGuests: sum.otherGuests + room.otherGuests,
-      guests: sum.guests + room.guests,
-      amount: sum.amount + room.amount,
-    }),
-    emptyTotals()
-  );
-
   return {
     reportType,
     reportDate: period.report_date,
@@ -591,7 +671,8 @@ export const buildDailyReportSnapshot = async (
     periodEnd,
     generatedAt: new Date().toISOString(),
     rooms,
-    totals,
+    totals: summarizeRooms(rooms),
+    genderTotals: sumGenderCounts(roomsResult.rows),
     summaries: {
       acVacantRooms: rooms.filter(
         (room) =>
@@ -604,12 +685,8 @@ export const buildDailyReportSnapshot = async (
             normalizeCategory(room.category)
           ) && room.guests === 0
       ).length,
-      acOccupancy: summarizeRooms(rooms, (category) =>
-        ["AC", "VIP", "ACVIP"].includes(category)
-      ),
-      dormitoryOccupancy: summarizeRooms(rooms, (category) =>
-        ["DM", "DORM", "DORMITORY", "DORMITORIES"].includes(category)
-      ),
+      acOccupancy: summarizeRooms(rooms, isAcCategory),
+      dormitoryOccupancy: summarizeRooms(rooms, isDormitoryCategory),
     },
     activity: activityResult.rows.map((row) => ({
       eventType: row.event_type,
@@ -677,8 +754,9 @@ export const persistDailyReportSnapshot = async (
         `Daily report snapshot for ${reportDate} could not be saved or retrieved.`
       );
     }
+    const report = await withDailyOccupancyCounts(savedSnapshot, client);
     await client.query("COMMIT");
-    return savedSnapshot;
+    return report;
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

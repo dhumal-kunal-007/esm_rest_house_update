@@ -50,7 +50,8 @@ interface Window {
     } | null>;
     saveInvoicePdf: (
       invoiceNumber: string,
-      bookingReference?: string
+      bookingReference?: string,
+      copyId?: string
     ) => Promise<{ filePath: string }>;
     saveBillPdf: (
       billNumber: string,

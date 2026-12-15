@@ -1,3 +1,4 @@
+import { formatTime } from "../components/cancellationFormat";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../api";
 import { formatActualStay, formatExpectedStay } from "../stayTimes";
@@ -94,6 +95,7 @@ interface BillDetails {
   id: string;
   booking_id: string;
   bill_date?: string;
+  generated_at?: string | null;
   bill_number: string;
   room_charges: number;
   food_charges: number;
@@ -3566,6 +3568,9 @@ const CheckOut: React.FC<CheckOutProps> = ({
                         Bill Date:{" "}
                         {formatBillDate(generatedBill.bill_date)}
                       </div>
+                      {generatedBill.generated_at && (
+                        <div>Generated at: {formatTime(generatedBill.generated_at)}</div>
+                      )}
                     </div>
                   </header>
 

@@ -781,7 +781,7 @@ function RefundCalculation({
             </small>
 
             <strong>
-              {bookingId ||
+              {bookingReference ||
                 "-"}
             </strong>
 

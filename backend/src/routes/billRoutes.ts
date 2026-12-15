@@ -1,6 +1,7 @@
 import express, { Request, Response } from "express";
 import type { PoolClient } from "pg";
 import { pool } from "../config/db.js";
+import { isBillNumber, isFinalBookingReference } from "../services/bookingReference.js";
 import { calculateDelayedCheckoutFine } from "../services/delayedCheckoutFine.js";
 import { BOOKING_CHECK_OUT_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 import { validateLegacyBillRateOverride } from "../services/legacyBillRateValidation.js";
@@ -16,7 +17,7 @@ router.route("/:id/email-pdf")
     const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
     if (!uuid.test(req.params.id) || typeof req.query.booking_id !== "string" ||
         !uuid.test(req.query.booking_id) || typeof req.query.bill_number !== "string" ||
-        !/^\d{8}$/.test(req.query.bill_number)) {
+        !isBillNumber(req.query.bill_number)) {
       return res.sendStatus(400);
     }
     res.set("Cache-Control", "no-store");
@@ -291,7 +292,8 @@ router.post(
             total_amount,
             payment_status,
             payment_method,
-            created_at
+            created_at,
+            created_at AT TIME ZONE 'Asia/Kolkata' AS generated_at
 
           FROM bills
 
@@ -842,7 +844,9 @@ router.post(
       =====================================================
       */
 
-      const billNumberResult =
+      const billNumberResult = isFinalBookingReference(checkout.booking_reference)
+        ? { rows: [{ bill_number: checkout.booking_reference }] }
+        :
         await client.query(
           `
           SELECT
@@ -915,7 +919,8 @@ router.post(
             payment_status,
             payment_method,
             generated_by,
-            created_at
+            created_at,
+            created_at AT TIME ZONE 'Asia/Kolkata' AS generated_at
           `,
           [
             booking_id,
@@ -1162,6 +1167,7 @@ router.get(
             bl.payment_method,
             bl.generated_by,
             bl.created_at,
+            bl.created_at AT TIME ZONE 'Asia/Kolkata' AS generated_at,
 
             b.booking_reference,
             b.check_in_date,
@@ -1256,6 +1262,7 @@ router.get(
             bl.payment_status,
             bl.payment_method,
             bl.created_at,
+            bl.created_at AT TIME ZONE 'Asia/Kolkata' AS generated_at,
 
             b.booking_reference,
 

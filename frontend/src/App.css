@@ -1502,7 +1502,7 @@
   font-weight: 700;
 }
 
-.booking-cancellation-form textarea,
+.booking-cancellation-form select,
 .booking-cancellation-form input {
   min-height: 36px;
   padding: 8px 10px;
@@ -20642,6 +20642,18 @@ input[type="datetime-local"] {
   width: 18%;
 }
 
+.daily-report-relationships th:first-child {
+  width: 16%;
+}
+
+.daily-report-relationships th:last-child {
+  width: 14%;
+}
+
+.daily-report-relationships thead th {
+  overflow-wrap: anywhere;
+}
+
 .daily-report-column tbody th {
   font-weight: 650;
 }
@@ -20768,6 +20780,63 @@ input[type="datetime-local"] {
 .daily-report-payment-summary span {
   font-size: 13px;
   font-weight: 800;
+}
+
+.room-financial-table-wrap {
+  overflow-x: auto;
+}
+
+.room-financial-table {
+  width: 100%;
+  min-width: 980px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.room-financial-room-col { width: 14%; }
+.room-financial-days-col { width: 10%; }
+.room-financial-online-col { width: 9%; }
+.room-financial-cash-col { width: 9%; }
+.room-financial-cheque-col { width: 9%; }
+.room-financial-other-col { width: 9%; }
+.room-financial-total-col { width: 11%; }
+.room-financial-refund-col { width: 14%; }
+.room-financial-net-col { width: 15%; }
+
+.room-financial-table th,
+.room-financial-table td {
+  padding: 6px 5px;
+  border: 1px solid #667085;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.room-financial-table thead th {
+  background: #edf2f7;
+  font-weight: 800;
+}
+
+.room-financial-table tfoot {
+  background: #edf2f7;
+  font-weight: 800;
+}
+
+.room-financial-relationships {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid #667085;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow-x: auto;
+}
+
+.room-financial-relationships span {
+  font-weight: 700;
 }
 
 .annual-report-section {
@@ -20949,6 +21018,11 @@ input[type="datetime-local"] {
     margin: 10mm;
   }
 
+  @page roomFinancialReportPage {
+    size: A4 portrait;
+    margin: 5mm;
+  }
+
   @page {
     size: A4 portrait;
     margin: 10mm;
@@ -20973,6 +21047,45 @@ input[type="datetime-local"] {
     visibility: visible !important;
   }
 
+  .room-financial-table {
+    min-width: 0;
+    font-size: 9px;
+    line-height: 1.05;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .room-financial-table th,
+  .room-financial-table td {
+    padding: 2px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    vertical-align: middle;
+  }
+
+  .room-financial-table tbody tr,
+  .room-financial-table tfoot tr {
+    height: 4.7mm;
+  }
+
+  .room-financial-table tbody td:nth-child(2),
+  .room-financial-table tbody td:nth-child(n + 3),
+  .room-financial-table tfoot td {
+    white-space: nowrap;
+  }
+
+  .room-financial-table-wrap {
+    overflow: visible;
+  }
+
+  .room-financial-relationships {
+    gap: 5px;
+    margin-top: 5px;
+    padding: 3px 4px;
+    font-size: 10px;
+    overflow: visible;
+  }
+
   .daily-report-toolbar,
   .daily-report-error,
   .daily-report-loading {
@@ -20990,6 +21103,15 @@ input[type="datetime-local"] {
     box-shadow: none !important;
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
+  }
+
+  .room-financial-printable {
+    page: roomFinancialReportPage;
+    box-sizing: border-box !important;
+    width: 200mm !important;
+    max-width: 200mm !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 
   .daily-report-payment-printable {
@@ -21653,4 +21775,7 @@ input[type="datetime-local"] {
   .authority-management-card {
     padding: 16px;
   }
+}
+@media print {
+  .invoice-draft-screen { display: none !important; }
 }

@@ -5,16 +5,20 @@ import BrandLogo from "../components/BrandLogo";
 import { useLanguage } from "../i18n/LanguageContext";
 import type { User } from "../App";
 
-interface DailyReportRoom {
+const relationshipColumns = [
+  ["self", "Self", "स्वतः"],
+  ["spouse", "Spouse", "जोडीदार"],
+  ["mother", "Mother", "आई"],
+  ["father", "Father", "वडील"],
+  ["child", "Child", "बालक"],
+  ["guest", "Guest", "अतिथी"],
+] as const;
+type RelationshipCounts = Record<(typeof relationshipColumns)[number][0], number>;
+
+interface DailyReportRoom extends OccupancyTotals {
   roomId: string;
   roomNumber: string;
   category: string;
-  male: number;
-  female: number;
-  children: number;
-  otherGuests: number;
-  guests: number;
-  amount: number;
 }
 
 interface UpcomingAdvanceBooking {
@@ -34,6 +38,7 @@ interface UpcomingAdvanceBooking {
 }
 
 interface OccupancyTotals {
+  relationships?: RelationshipCounts;
   male: number;
   female: number;
   children: number;
@@ -53,6 +58,7 @@ interface DailyReportData {
   upcomingAdvanceBookings?: UpcomingAdvanceBooking[];
   rooms: DailyReportRoom[];
   totals: OccupancyTotals;
+  genderTotals?: { male: number; female: number };
   activity: {
     eventType: "CHECK_IN" | "CHECK_OUT";
     eventTime: string;
@@ -115,6 +121,40 @@ interface AnnualReportData {
   };
 }
 
+interface RoomFinancialAmounts {
+  online: number;
+  cash: number;
+  cheque: number;
+  other: number;
+  totalReceipts: number;
+  cancellationRefunds: number;
+  netReceipts: number;
+}
+
+interface RoomFinancialReportData {
+  success: boolean;
+  periodType: "WEEKLY" | "MONTHLY" | "ANNUAL";
+  periodStart: string;
+  periodEnd: string;
+  periodDays: number;
+  financialYearStart?: number;
+  rooms: Array<RoomFinancialAmounts & {
+    roomId: string;
+    roomNumber: string;
+    categoryName: string;
+    occupiedDays: number;
+    periodDays: number;
+  }>;
+  unallocated: RoomFinancialAmounts;
+  relationshipTotals: RelationshipCounts;
+  currentOccupantTotals?: RelationshipCounts;
+  totals: RoomFinancialAmounts & {
+    occupiedDays: number;
+    availableRoomDays: number;
+  };
+  notes: string[];
+}
+
 interface CheckoutFeedbackReportRow {
   booking_id: string;
   booking_reference: string;
@@ -148,6 +188,7 @@ interface MonthlyPaymentPrintData {
 interface DailyReportProps {
   user: User;
   onBack: () => void;
+  onFinancialReport: () => void;
 }
 
 const getLocalDateValue = (): string => {
@@ -173,7 +214,7 @@ const getCurrentFinancialYearStart = (): number => {
 const normalizeCategory = (value: string): string =>
   value.toUpperCase().replace(/[\s_-]/g, "");
 
-function DailyReport({ user, onBack }: DailyReportProps) {
+function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
   const { language } = useLanguage();
   const today = getLocalDateValue();
   const currentFinancialYearStart = getCurrentFinancialYearStart();
@@ -184,6 +225,8 @@ function DailyReport({ user, onBack }: DailyReportProps) {
   const [report, setReport] = useState<DailyReportData | null>(null);
   const [annualReport, setAnnualReport] =
     useState<AnnualReportData | null>(null);
+  const [roomFinancialReport, setRoomFinancialReport] =
+    useState<RoomFinancialReportData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshCounter, setRefreshCounter] = useState(0);
@@ -215,20 +258,29 @@ function DailyReport({ user, onBack }: DailyReportProps) {
       }
       setError("");
       try {
-        const endpoint = reportType === "ANNUAL"
-          ? `http://localhost:5000/api/dashboard/annual-report?start_year=${financialYearStart}`
-          : `http://localhost:5000/api/dashboard/daily-report?date=${encodeURIComponent(date)}&period=${reportType.toLowerCase()}`;
+        const endpoint = reportType === "DAILY"
+          ? `http://localhost:5000/api/dashboard/daily-report?date=${encodeURIComponent(date)}&period=daily`
+          : reportType === "ANNUAL"
+            ? `http://localhost:5000/api/dashboard/room-financial-report?period=annual&start_year=${financialYearStart}`
+            : `http://localhost:5000/api/dashboard/room-financial-report?date=${encodeURIComponent(date)}&period=${reportType.toLowerCase()}`;
         const response = await apiFetch(endpoint, { cache: "no-store" });
         const data = await response.json();
         if (!response.ok || !data.success) {
-          throw new Error(data.message || "Unable to load the daily report.");
+          throw new Error(
+            data.message ||
+              (reportType === "DAILY"
+                ? "Unable to load the daily report."
+                : "Unable to load the report.")
+          );
         }
         if (!cancelled) {
-          if (reportType === "ANNUAL") {
-            setAnnualReport(data as AnnualReportData);
-            setReport(null);
-          } else {
+          if (reportType === "DAILY") {
             setReport(data as DailyReportData);
+            setRoomFinancialReport(null);
+            setAnnualReport(null);
+          } else {
+            setRoomFinancialReport(data as RoomFinancialReportData);
+            setReport(null);
             setAnnualReport(null);
           }
           hasReport.current = true;
@@ -238,11 +290,14 @@ function DailyReport({ user, onBack }: DailyReportProps) {
         if (!cancelled) {
           setReport(null);
           setAnnualReport(null);
+          setRoomFinancialReport(null);
           hasReport.current = false;
           setError(
             loadError instanceof Error
               ? loadError.message
-              : "Unable to load the daily report."
+              : reportType === "DAILY"
+                ? "Unable to load the daily report."
+                : "Unable to load the report."
           );
         }
       } finally {
@@ -422,32 +477,35 @@ function DailyReport({ user, onBack }: DailyReportProps) {
     });
   };
 
-  const sumRooms = (rooms: DailyReportRoom[]): OccupancyTotals =>
-    rooms.reduce(
-      (sum, room) => ({
-        male: sum.male + room.male,
-        female: sum.female + room.female,
-        children: sum.children + room.children,
-        otherGuests: sum.otherGuests + (room.otherGuests ?? 0),
-        guests: sum.guests + room.guests,
-        amount: sum.amount + room.amount,
-      }),
-      { male: 0, female: 0, children: 0, otherGuests: 0, guests: 0, amount: 0 }
-    );
+  const showRelationships = report?.reportType === "DAILY";
+  const displayColumn = (english: string, marathi: string) => language === "mr" ? marathi : english;
+  const columns = showRelationships
+    ? relationshipColumns.map(([key, english, marathi]) => ({
+        label: displayColumn(english, marathi),
+        count: (totals: OccupancyTotals) => totals.relationships?.[key] ?? 0,
+      }))
+    : [
+        { label: displayColumn("Male", "पुरुष"), count: (row: OccupancyTotals) => row.male },
+        { label: displayColumn("Female", "महिला"), count: (row: OccupancyTotals) => row.female },
+        { label: displayColumn("Child", "बालक"), count: (row: OccupancyTotals) => row.children },
+        { label: displayColumn("Guest (Other)", "इतर अतिथी"), count: (row: OccupancyTotals) => row.otherGuests ?? 0 },
+      ];
+  const columnLabels = showRelationships
+    ? columns.map(({ label }) => label).join(" / ")
+    : "M / F / CH / G";
+  const countSummary = (totals: OccupancyTotals) => columns.map(({ count }) => count(totals)).join(" / ");
 
   const renderRoomTable = (rooms: DailyReportRoom[], title: string) => {
-    const totals = sumRooms(rooms);
+    const guestTotal = rooms.reduce((total, room) => total + room.guests, 0);
+    const amountTotal = rooms.reduce((total, room) => total + room.amount, 0);
     return (
-      <section className="daily-report-column">
+      <section className={showRelationships ? "daily-report-column daily-report-relationships" : "daily-report-column"}>
         <h2>{title}</h2>
         <table>
           <thead>
             <tr>
               <th>{language === "mr" ? "खोली क्र." : "Room No"}</th>
-              <th>{language === "mr" ? "पुरुष" : "Male"}</th>
-              <th>{language === "mr" ? "महिला" : "Female"}</th>
-              <th>{language === "mr" ? "बालक" : "Child"}</th>
-              <th>{language === "mr" ? "इतर अतिथी" : "Guest (Other)"}</th>
+              {columns.map(({ label }) => <th key={label}>{label}</th>)}
               <th>{language === "mr" ? "एकूण" : "Total"}</th>
               <th>{language === "mr" ? "रक्कम" : "Amt"}</th>
             </tr>
@@ -456,29 +514,25 @@ function DailyReport({ user, onBack }: DailyReportProps) {
             {rooms.map((room) => (
               <tr key={room.roomId}>
                 <th scope="row">{room.roomNumber}</th>
-                <td>{room.male}</td>
-                <td>{room.female}</td>
-                <td>{room.children}</td>
-                <td>{room.otherGuests ?? 0}</td>
+                {columns.map(({ label, count }) => <td key={label}>{count(room)}</td>)}
                 <td>{room.guests}</td>
                 <td>{formatAmount(room.amount)}</td>
               </tr>
             ))}
             {rooms.length === 0 && (
               <tr>
-                <td colSpan={7} className="daily-report-empty">
+                <td colSpan={columns.length + 3} className="daily-report-empty">
                   {language === "mr" ? "खोल्या उपलब्ध नाहीत" : "No rooms configured"}
                 </td>
               </tr>
             )}
             <tr className="daily-report-total-row">
               <th scope="row">{language === "mr" ? "एकूण" : "Total"}</th>
-              <td>{totals.male}</td>
-              <td>{totals.female}</td>
-              <td>{totals.children}</td>
-              <td>{totals.otherGuests}</td>
-              <td>{totals.guests}</td>
-              <td>{formatAmount(totals.amount)}</td>
+              {columns.map(({ label, count }) => (
+                <td key={label}>{rooms.reduce((total, room) => total + count(room), 0)}</td>
+              ))}
+              <td>{guestTotal}</td>
+              <td>{formatAmount(amountTotal)}</td>
             </tr>
           </tbody>
         </table>
@@ -557,7 +611,6 @@ function DailyReport({ user, onBack }: DailyReportProps) {
         : reportType === "MONTHLY"
           ? "मासिक"
           : "वार्षिक";
-
   const printReport = async () => {
     try {
       if (window.electronAPI) {
@@ -629,8 +682,13 @@ function DailyReport({ user, onBack }: DailyReportProps) {
             <select
               value={reportType}
               onChange={(event) => {
+                if (event.target.value === "FINANCIAL_REPORT") {
+                  onFinancialReport();
+                  return;
+                }
                 hasReport.current = false;
                 setReport(null);
+                setRoomFinancialReport(null);
                 setSelectedFinancialYear(null);
                 setReportType(event.target.value as ReportType);
               }}
@@ -639,6 +697,7 @@ function DailyReport({ user, onBack }: DailyReportProps) {
               <option value="WEEKLY">{language === "mr" ? "साप्ताहिक" : "Weekly"}</option>
               <option value="MONTHLY">{language === "mr" ? "मासिक" : "Monthly"}</option>
               <option value="ANNUAL">{language === "mr" ? "वार्षिक" : "Annual"}</option>
+              <option value="FINANCIAL_REPORT">{language === "mr" ? "आर्थिक अहवाल" : "Financial Report"}</option>
             </select>
           </label>
           {reportType === "ANNUAL" ? (
@@ -649,6 +708,7 @@ function DailyReport({ user, onBack }: DailyReportProps) {
                 onChange={(event) => {
                   hasReport.current = false;
                   setAnnualReport(null);
+                  setRoomFinancialReport(null);
                   setSelectedFinancialYear(Number(event.target.value));
                 }}
               >
@@ -676,6 +736,7 @@ function DailyReport({ user, onBack }: DailyReportProps) {
                 onChange={(event) => {
                   hasReport.current = false;
                   setReport(null);
+                  setRoomFinancialReport(null);
                   setDate(event.target.value);
                 }}
               />
@@ -688,7 +749,7 @@ function DailyReport({ user, onBack }: DailyReportProps) {
             type="button"
             className="daily-report-primary"
             onClick={() => void printReport()}
-            disabled={(!report && !annualReport) || loading}
+            disabled={(!report && !annualReport && !roomFinancialReport) || loading}
           >
             {language === "mr" ? "प्रिंट / PDF जतन करा" : "Print / Save as PDF"}
           </button>
@@ -721,17 +782,28 @@ function DailyReport({ user, onBack }: DailyReportProps) {
                   ? " · live preview"
                   : " · Live preview"}
             </p>
-            <small>
+            {!showRelationships && <small>
               {language === "mr"
                 ? "बालक: निवडलेला Child प्रकार किंवा पूर्वीच्या नोंदीनुसार १२ वर्षांखालील; Guest (Other) स्वतंत्र मोजला जातो."
                 : "Children include the selected Child category and legacy guests under 12; Guest (Other) is counted separately."}
-            </small>
+            </small>}
           </header>
 
           <div className="daily-report-tables">
             {renderRoomTable(leftRooms, language === "mr" ? "AC / NAC कक्ष" : "AC / NAC ROOMS")}
             {renderRoomTable(rightRooms, language === "mr" ? "वसतिगृह / हॉल" : "B&B / DORMITORY / HALL")}
           </div>
+
+          {showRelationships && report.genderTotals && (
+            <section className="daily-report-grand-total">
+              <strong>{displayColumn("Total by Gender", "लिंगानुसार एकूण")}</strong>
+              <span>
+                {displayColumn("Male", "पुरुष")}: {report.genderTotals.male}
+                {" · "}
+                {displayColumn("Female", "महिला")}: {report.genderTotals.female}
+              </span>
+            </section>
+          )}
 
           <section className="daily-report-summary">
             <div>
@@ -743,18 +815,12 @@ function DailyReport({ user, onBack }: DailyReportProps) {
               <span>{report.summaries.nonAcVacantRooms}</span>
             </div>
             <div>
-              <strong>{language === "mr" ? "AC STR · M / F / CH / G" : "AC STR · M / F / CH / G"}</strong>
-              <span>
-                {report.summaries.acOccupancy.male} / {report.summaries.acOccupancy.female} /{" "}
-                {report.summaries.acOccupancy.children} / {report.summaries.acOccupancy.otherGuests ?? 0}
-              </span>
+              <strong>AC STR · {columnLabels}</strong>
+              <span>{countSummary(report.summaries.acOccupancy)}</span>
             </div>
             <div>
-              <strong>{language === "mr" ? "DM STR · M / F / CH / G" : "DM STR · M / F / CH / G"}</strong>
-              <span>
-                {report.summaries.dormitoryOccupancy.male} / {report.summaries.dormitoryOccupancy.female} /{" "}
-                {report.summaries.dormitoryOccupancy.children} / {report.summaries.dormitoryOccupancy.otherGuests ?? 0}
-              </span>
+              <strong>DM STR · {columnLabels}</strong>
+              <span>{countSummary(report.summaries.dormitoryOccupancy)}</span>
             </div>
             <div>
               <strong>{language === "mr" ? "एकूण अतिथी" : "TOTAL GUESTS"}</strong>
@@ -909,10 +975,11 @@ function DailyReport({ user, onBack }: DailyReportProps) {
             </section>
           )}
           <div className="daily-report-grand-total">
-            <strong>{language === "mr" ? "एकत्रित एकूण · पु / म / बा / अतिथी / एकूण / रक्कम" : "GRAND TOTAL · M / F / CH / GUEST / TOTAL / AMT"}</strong>
+            <strong>
+              {displayColumn("GRAND TOTAL", "एकत्रित एकूण")} · {columnLabels} / {displayColumn("TOTAL / AMT", "एकूण / रक्कम")}
+            </strong>
             <span>
-              {report.totals.male} / {report.totals.female} / {report.totals.children} /{" "}
-              {report.totals.otherGuests ?? 0} / {report.totals.guests} · ₹{formatAmount(report.totals.amount)}
+              {countSummary(report.totals)} / {report.totals.guests} · ₹{formatAmount(report.totals.amount)}
             </span>
           </div>
           <div className="daily-report-signoff">
@@ -1028,6 +1095,123 @@ function DailyReport({ user, onBack }: DailyReportProps) {
             </table>
           </section>
           {renderUpcomingAdvanceBookings()}
+          <footer className="daily-report-sheet-footer">
+            {language === "mr" ? "अहवाल तयार केला:" : "Report generated"}{" "}
+            {formatDateTime(new Date().toISOString())}
+          </footer>
+        </article>
+      )}
+      {roomFinancialReport && reportType !== "DAILY" && !loading && (
+        <article className="daily-report-printable room-financial-printable">
+          <header className="daily-report-sheet-header">
+            <BrandLogo className="daily-report-sheet-logo" />
+            <h1>
+              {language === "mr"
+                ? `ESM विश्रामगृह ${reportTypeMarathi} कक्ष / आर्थिक अहवाल`
+                : `${reportTypeLabel} ROOM OCCUPANCY & FINANCIAL REPORT`}
+            </h1>
+            <p>
+              {reportType === "ANNUAL"
+                ? language === "mr" ? "आर्थिक वर्ष:" : "FINANCIAL YEAR:"
+                : language === "mr" ? "कालावधी:" : "PERIOD:"}{" "}
+              {reportType === "ANNUAL" && roomFinancialReport.financialYearStart
+                ? `${roomFinancialReport.financialYearStart}–${roomFinancialReport.financialYearStart + 1}`
+                : `${formatDate(roomFinancialReport.periodStart)} – ${formatDate(roomFinancialReport.periodEnd)}`}
+            </p>
+            <p className="daily-report-period">
+              {roomFinancialReport.periodDays} {language === "mr" ? "दिवस" : "days"}
+              {" · "}
+              {language === "mr"
+                ? "प्रति खोलीचे व्यापलेले दिवस / कालावधीतील दिवस"
+                : "Occupied days / period days per room"}
+            </p>
+          </header>
+
+          <div className="room-financial-table-wrap">
+            <table className="room-financial-table">
+              <colgroup>
+                <col className="room-financial-room-col" />
+                <col className="room-financial-days-col" />
+                <col className="room-financial-online-col" />
+                <col className="room-financial-cash-col" />
+                <col className="room-financial-cheque-col" />
+                <col className="room-financial-other-col" />
+                <col className="room-financial-total-col" />
+                <col className="room-financial-refund-col" />
+                <col className="room-financial-net-col" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th rowSpan={2}>{language === "mr" ? "खोली" : "Room"}</th>
+                  <th rowSpan={2}>Occupancy</th>
+                  <th colSpan={5}>{language === "mr" ? "प्राप्ती" : "Receipts"}</th>
+                  <th rowSpan={2}>{language === "mr" ? "रद्द परतावा" : "Cancellation refunds"}</th>
+                  <th rowSpan={2}>{language === "mr" ? "निव्वळ प्राप्ती" : "Net receipts"}</th>
+                </tr>
+                <tr>
+                  <th>{language === "mr" ? "ऑनलाइन" : "Online"}</th>
+                  <th>{language === "mr" ? "रोख" : "Cash"}</th>
+                  <th>{language === "mr" ? "धनादेश" : "Cheque"}</th>
+                  <th>{language === "mr" ? "इतर" : "Other"}</th>
+                  <th>{language === "mr" ? "एकूण" : "Total"}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {roomFinancialReport.rooms.map((room) => (
+                  <tr key={room.roomId}>
+                    <th scope="row">
+                      {room.roomNumber}
+                    </th>
+                    <td>{room.occupiedDays} / {room.periodDays}</td>
+                    <td>₹{formatAmount(room.online)}</td>
+                    <td>₹{formatAmount(room.cash)}</td>
+                    <td>₹{formatAmount(room.cheque)}</td>
+                    <td>₹{formatAmount(room.other)}</td>
+                    <td>₹{formatAmount(room.totalReceipts)}</td>
+                    <td>₹{formatAmount(room.cancellationRefunds)}</td>
+                    <td>₹{formatAmount(room.netReceipts)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th scope="row">{language === "mr" ? "एकूण" : "TOTAL"}</th>
+                  <td>
+                    {roomFinancialReport.totals.occupiedDays} / {roomFinancialReport.totals.availableRoomDays}
+                  </td>
+                  <td>₹{formatAmount(roomFinancialReport.totals.online)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.totals.cash)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.totals.cheque)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.totals.other)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.totals.totalReceipts)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.totals.cancellationRefunds)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.totals.netReceipts)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          <section className="room-financial-relationships">
+            <strong>
+              {language === "mr" ? "नात्यानुसार चेक-इन अतिथी" : "Checked-in guests by relationship"}
+            </strong>
+            {relationshipColumns.map(([key, english, marathi]) => (
+              <span key={key}>
+                {language === "mr" ? marathi : english}: {roomFinancialReport.relationshipTotals[key]}
+              </span>
+            ))}
+          </section>
+          {roomFinancialReport.periodType === "WEEKLY" && roomFinancialReport.currentOccupantTotals && (
+            <section className="room-financial-relationships">
+              <strong>
+                {language === "mr" ? "सध्या वास्तव्यास असलेले अतिथी" : "Currently staying"}
+              </strong>
+              {relationshipColumns.map(([key, english, marathi]) => (
+                <span key={key}>
+                  {language === "mr" ? marathi : english}: {roomFinancialReport.currentOccupantTotals?.[key]}
+                </span>
+              ))}
+            </section>
+          )}
           <footer className="daily-report-sheet-footer">
             {language === "mr" ? "अहवाल तयार केला:" : "Report generated"}{" "}
             {formatDateTime(new Date().toISOString())}

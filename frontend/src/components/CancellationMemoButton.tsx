@@ -11,6 +11,7 @@ export interface CancellationRecord {
   room_details: string | null;
   scheduled_check_in_at: string | null;
   cancelled_at: string;
+  memo_generated_at?: string | null;
   cancellation_reason: string;
   cancellation_rule: string | null;
   rule_code: "PERCENT_25" | "ONE_DAY" | null;
@@ -40,11 +41,11 @@ export default function CancellationMemoButton({ cancellation }: { cancellation:
           <RefundMemoDocument
             title={hasMemo ? "Cancellation Refund Memo" : "Cancellation Statement"}
             memoNumber={record.memo_number}
-            memoDate={cancelledAt}
+            memoDate={hasMemo ? null : cancelledAt}
+            generatedAt={hasMemo ? record.memo_generated_at ?? record.cancelled_at : null}
             bookingPersonName={record.booking_person_name}
           >
             <section className="refund-memo-print-details">
-              <div><span>Booking ID</span><strong>{record.booking_id}</strong></div>
               <div><span>Booking reference</span><strong>{record.booking_reference}</strong></div>
               <div><span>Room / bed</span><strong>{record.room_details || "Not recorded"}</strong></div>
               <div><span>Refund status</span><strong>{record.refund_status.replaceAll("_", " ")}</strong></div>

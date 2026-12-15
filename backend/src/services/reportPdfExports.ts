@@ -11,6 +11,7 @@ import {
   FIRST_FINANCIAL_YEAR_START,
   getUpcomingAdvanceBookings,
   buildLiveDailyReportSnapshot,
+  dailyRelationshipColumns,
   persistDailyReportSnapshot,
   type DailyReportSnapshot,
   type DailyReportType,
@@ -131,16 +132,27 @@ const dailyHtml = (
   generationNote = "Generated automatically at 9:00 PM · ESM Rest House"
 ): string => {
   const typeLabel = snapshot.reportType[0] + snapshot.reportType.slice(1).toLowerCase();
+  const occupancyColumns = snapshot.reportType === "DAILY"
+    ? dailyRelationshipColumns.map(([key, label]) => ({
+        label,
+        count: (row: DailyReportSnapshot["totals"]) => row.relationships?.[key] ?? 0,
+      }))
+    : [
+        { label: "Male", count: (row: DailyReportSnapshot["totals"]) => row.male },
+        { label: "Female", count: (row: DailyReportSnapshot["totals"]) => row.female },
+        { label: "Child", count: (row: DailyReportSnapshot["totals"]) => row.children },
+        { label: "Guest (Other)", count: (row: DailyReportSnapshot["totals"]) => row.otherGuests ?? 0 },
+      ];
   const roomRows = snapshot.rooms.map((room) => [
     escapeHtml(room.roomNumber),
     escapeHtml(room.category),
-    String(room.male),
-    String(room.female),
-    String(room.children),
-    String(room.otherGuests ?? 0),
+    ...occupancyColumns.map(({ count }) => String(count(room))),
     String(room.guests),
     money(room.amount),
   ]);
+  const genderTotals = snapshot.reportType === "DAILY" && snapshot.genderTotals
+    ? `<div class="summary"><span>Total Male: ${snapshot.genderTotals.male}</span><span>Total Female: ${snapshot.genderTotals.female}</span></div>`
+    : "";
   const activityRows = snapshot.activity.map((event) => [
     escapeHtml(dateTimeLabel(event.eventTime)),
     event.eventType === "CHECK_IN" ? "Check-in" : "Check-out",
@@ -162,7 +174,7 @@ const dailyHtml = (
   ]);
   const sections = [
     `<header class="header"><h1>${escapeHtml(typeLabel.toUpperCase())} REPORT · ESM REST HOUSE</h1><p>AS ON: ${escapeHtml(dateLabel(snapshot.reportDate))}</p><p class="meta">REPORTING PERIOD: ${escapeHtml(dateTimeLabel(snapshot.periodStart))} – ${escapeHtml(dateTimeLabel(snapshot.periodEnd))}</p></header>`,
-    `<h2>ROOM-WISE OCCUPANCY</h2>${table(["Room", "Category", "Male", "Female", "Child", "Guest (Other)", "Total Guests", "Amount"], roomRows)}<div class="summary"><span>Total guests: ${snapshot.totals.guests}</span><span>Male: ${snapshot.totals.male}</span><span>Female: ${snapshot.totals.female}</span><span>Children: ${snapshot.totals.children}</span><span>Other guests: ${snapshot.totals.otherGuests ?? 0}</span><span>Amount: ${money(snapshot.totals.amount)}</span></div>`,
+    `<h2>ROOM-WISE OCCUPANCY</h2>${table(["Room", "Category", ...occupancyColumns.map(({ label }) => label), "Total Guests", "Amount"], roomRows)}<div class="summary">${occupancyColumns.map(({ label, count }) => `<span>${label}: ${count(snapshot.totals)}</span>`).join("")}<span>Total guests: ${snapshot.totals.guests}</span><span>Amount: ${money(snapshot.totals.amount)}</span></div>${genderTotals}`,
     `<h2>CHECK-IN / CHECK-OUT ACTIVITY</h2>${table(["Time", "Action", "Booking", "Guest", "Room / Bed", "Handled by", "Remarks"], activityRows)}`,
     `<h2>UPCOMING / ADVANCE BOOKINGS</h2>${upcomingTable(upcomingBookings)}`,
   ];

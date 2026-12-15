@@ -23,6 +23,7 @@ import AppModal from "./components/AppModal";
 import BrandLogo from "./components/BrandLogo";
 import BookingCancellation from "./pages/BookingCancellation";
 import DailyReport from "./pages/DailyReport";
+import FinancialReport from "./pages/FinancialReport";
 import Housekeeping from "./pages/Housekeeping";
 import LostAndFound from "./pages/LostAndFound";
 import RecentBookings from "./pages/RecentBookings";
@@ -180,7 +181,7 @@ export interface User {
 }
 
 const receptionistMenuPages = [
-  "housekeeping", "lost-and-found", "daily-report", "booking-cancellation", "recent-bookings",
+  "housekeeping", "lost-and-found", "daily-report", "financial-report", "booking-cancellation", "recent-bookings",
 ] as const;
 type ReceptionistMenuPage = (typeof receptionistMenuPages)[number];
 const receptionistMenuPageKey = "esm-receptionist-menu-page";
@@ -321,6 +322,7 @@ function AppContent() {
     useState("");
   const [receptionistResumeId, setReceptionistResumeId] = useState("");
   const [receptionistResumeKey, setReceptionistResumeKey] = useState<string>();
+  const [receptionistResumeActionsOnly, setReceptionistResumeActionsOnly] = useState(false);
   const directSubmission = useRef(false);
 
   const [
@@ -329,6 +331,7 @@ function AppContent() {
   ] = useState<
     | "dashboard"
     | "daily-report"
+    | "financial-report"
     | "booking"
     | "availability"
     | "customize-rates"
@@ -695,6 +698,7 @@ function AppContent() {
 
     setLoggedInUser(null);
     setReceptionistResumeId("");
+    setReceptionistResumeActionsOnly(false);
 
     setCurrentPage(
       "dashboard"
@@ -1109,7 +1113,12 @@ function AppContent() {
     });
   };
 
-  const finishDirectBooking = async (saved: BookingProgress, userId: string, documentWarning: string | null = null) => {
+  const finishDirectBooking = async (
+    saved: BookingProgress,
+    userId: string,
+    documentWarning: string | null = null,
+    keepDashboardOpen = false,
+  ): Promise<boolean | void> => {
     if (["CANCELLED", "REJECTED"].includes(saved.booking_status) || saved.approval_status === "REJECTED") {
       clearBookingRequest(directRequestScope(userId), saved.key);
       setModal({ type: "info", title: "Booking Closed", message: saved.booking_reference + " can no longer be continued." });
@@ -1117,7 +1126,10 @@ function AppContent() {
     }
     const { state, next } = await continueBookingRequest(saved, userId, readDirectBookingProgress, postDirectBookingStep);
     clearBookingRequest(directRequestScope(userId), state.key);
-    if (next === "RESUME") await handleResumeBooking(state.id, state.key);
+    if (next === "RESUME") {
+      await handleResumeBooking(state.id, state.key, keepDashboardOpen);
+      return true;
+    }
     if (next === "APPROVAL") {
       setModal({ type: "info", title: "Approval Required",
         message: "Booking " + state.booking_reference + " was sent for approval. Continue from Recent Bookings after approval." +
@@ -1281,7 +1293,9 @@ function AppContent() {
                 }))
               );
               await window.electronAPI.saveBookingDocuments(
-                data.booking.booking_reference ?? bookingId,
+                data.booking.booking_reference?.startsWith("DRAFT-")
+                  ? bookingId
+                  : data.booking.booking_reference ?? bookingId,
                 localDocuments
               );
             } catch (error) {
@@ -1297,8 +1311,7 @@ function AppContent() {
         } else {
           saveBookingRequest(scope, { key: pending.key, bookingId: saved.id });
         }
-        await finishDirectBooking(saved, loggedInUser.id, localDocumentSaveError);
-        return true;
+        return await finishDirectBooking(saved, loggedInUser.id, localDocumentSaveError, true);
       } catch (error) {
         showDirectBookingRetry(error);
         return false;
@@ -1566,7 +1579,7 @@ function AppContent() {
             }))
           );
           await window.electronAPI.saveBookingDocuments(
-            data.booking?.booking_reference ?? String(bookingId),
+            data.booking?.booking_reference?.startsWith("DRAFT-") ? String(bookingId) : data.booking?.booking_reference ?? String(bookingId),
             localDocuments
           );
         } catch (error) {
@@ -1740,12 +1753,13 @@ function AppContent() {
     [workflow.booking?.id]
   );
 
-  const handleResumeBooking = async (bookingId: string, requestKey?: string) => {
+  const handleResumeBooking = async (bookingId: string, requestKey?: string, keepDashboardOpen = false) => {
     if (loggedInUser?.role === "RECEPTIONIST") {
-      sessionStorage.removeItem(receptionistMenuPageKey);
+      if (!keepDashboardOpen) sessionStorage.removeItem(receptionistMenuPageKey);
       setReceptionistResumeId(bookingId);
       setReceptionistResumeKey(requestKey);
-      setCurrentPage("dashboard");
+      setReceptionistResumeActionsOnly(keepDashboardOpen);
+      if (!keepDashboardOpen) setCurrentPage("dashboard");
       return;
     }
     try {
@@ -2020,6 +2034,7 @@ function AppContent() {
                 invoiceDate: String(
                   savedInvoice.invoice_date ?? ""
                 ).slice(0, 10),
+                generatedAt: typeof savedInvoice.generated_at === "string" ? savedInvoice.generated_at : null,
                 guestName:
                   booking.guests[0]?.name ||
                   booking.serviceman.name,
@@ -3124,7 +3139,7 @@ console.log(
         data.invoice?.invoice_number;
       if (
         typeof generatedInvoiceNumber !== "string" ||
-        !/^\d{8}$/.test(generatedInvoiceNumber)
+        !/^(?:\d{8}|DRAFT-[a-f0-9-]{36}|ESM-\d{12,})$/i.test(generatedInvoiceNumber)
       ) {
         throw new Error(
           "The invoice was created, but the server did not return its generated invoice number."
@@ -3134,6 +3149,7 @@ console.log(
       const savedInvoice: InvoiceData = {
         ...invoice,
         invoiceNumber: generatedInvoiceNumber,
+        generatedAt: data.invoice.generated_at,
         bookingReference:
           data.booking?.booking_reference ??
           invoice.bookingReference,
@@ -3151,7 +3167,7 @@ console.log(
         type: "success",
         title: "Invoice Generated",
         message:
-          "Invoice generated. Print or save the guest copy, then continue to room locking.",
+          "Invoice preview ready. Confirm the booking to generate the final invoice.",
         onCloseAction: () => {
           setCurrentPage(
             "workflow"
@@ -3278,24 +3294,10 @@ const handleRoomLockedContinue = async (
         roomLocked:
           data,
 
-        stage:
-          "CHECK_IN",
+        invoice: current.invoice && { ...current.invoice, invoiceNumber: result.invoice.invoice_number, generatedAt: result.invoice.generated_at, bookingReference: result.booking.booking_reference },
+        stage: "INVOICE",
       })
     );
-
-    setModal({
-      type: "success",
-      title:
-        "Room Locked Successfully",
-      message:
-        result.message ||
-        "The selected room/bed has been physically locked successfully. Proceed to Check-In.",
-      onCloseAction: () => {
-        setCurrentPage(
-          "check-in"
-        );
-      },
-    });
 
   } catch (error) {
     console.error(
@@ -3457,6 +3459,7 @@ const handleRoomLockedContinue = async (
   const openReceptionistMenuPage = (page: ReceptionistMenuPage, bookingId = "") => {
     if (!loggedInUser || loggedInUser.role !== "RECEPTIONIST") return;
     setReceptionistResumeId("");
+    setReceptionistResumeActionsOnly(false);
     sessionStorage.setItem(receptionistMenuPageKey, JSON.stringify({
       userId: loggedInUser.id,
       page,
@@ -3706,8 +3709,9 @@ const handleRoomLockedContinue = async (
             onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
             onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
             resumeBookingId={receptionistResumeId}
+            resumeBookingActionsOnly={receptionistResumeActionsOnly}
           resumeBookingKey={receptionistResumeKey}
-            onLeaveResume={() => setReceptionistResumeId("")}
+            onLeaveResume={() => { setReceptionistResumeId(""); setReceptionistResumeActionsOnly(false); }}
             onDirectContinue={handleBookingContinue}
           />
           {renderModal()}
@@ -4422,9 +4426,7 @@ const handleRoomLockedContinue = async (
             workflow.booking.id
           }
 
-          bookingReference={
-            undefined
-          }
+          bookingReference={workflow.invoice?.bookingReference}
 
           guestName={
             primaryGuest?.name ||
@@ -4488,6 +4490,7 @@ const handleRoomLockedContinue = async (
           generatedInvoice={
             workflow.invoice
           }
+          confirmed={Boolean(workflow.roomLocked)}
 
           onBack={() => {
             setWorkflow(
@@ -4504,6 +4507,10 @@ const handleRoomLockedContinue = async (
           }
 
           onContinueToRoomLock={() => {
+            if (workflow.roomLocked) {
+              setCurrentPage("check-in");
+              return;
+            }
             setWorkflow((current) => ({
               ...current,
               stage: "ROOM_LOCKED",
@@ -4580,9 +4587,7 @@ const handleRoomLockedContinue = async (
             workflow.booking.id
           }
 
-          bookingReference={
-            undefined
-          }
+          bookingReference={workflow.invoice?.bookingReference}
 
           guestName={
             primaryGuest?.name ||
@@ -4701,9 +4706,7 @@ const handleRoomLockedContinue = async (
             workflow.booking.id
           }
 
-          bookingReference={
-            undefined
-          }
+          bookingReference={workflow.invoice?.bookingReference}
 
           guestId={
             primaryGuest?.id
@@ -4817,9 +4820,7 @@ const handleRoomLockedContinue = async (
             workflow.booking.id
           }
 
-          bookingReference={
-            undefined
-          }
+          bookingReference={workflow.invoice?.bookingReference}
 
           guestId={
             primaryGuest?.id
@@ -4944,9 +4945,7 @@ const handleRoomLockedContinue = async (
             workflow.booking.id
           }
 
-          bookingReference={
-            undefined
-          }
+          bookingReference={workflow.invoice?.bookingReference}
 
           guestId={
             primaryGuest?.id
@@ -5075,9 +5074,7 @@ const handleRoomLockedContinue = async (
             workflow.booking.id
           }
 
-          bookingReference={
-            undefined
-          }
+          bookingReference={workflow.invoice?.bookingReference}
 
           guestId={
             primaryGuest?.id
@@ -5478,6 +5475,21 @@ const handleRoomLockedContinue = async (
         <DailyReport
           user={loggedInUser}
           onBack={handleBackToDashboard}
+          onFinancialReport={() => loggedInUser.role === "RECEPTIONIST"
+            ? openReceptionistMenuPage("financial-report")
+            : setCurrentPage("financial-report")}
+        />
+        {renderModal()}
+      </>
+    );
+  }
+
+  if (currentPage === "financial-report") {
+    return (
+      <>
+        <FinancialReport
+          user={loggedInUser}
+          onBack={handleBackToDashboard}
         />
         {renderModal()}
       </>
@@ -5500,8 +5512,9 @@ const handleRoomLockedContinue = async (
           onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
           onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
           resumeBookingId={receptionistResumeId}
+          resumeBookingActionsOnly={receptionistResumeActionsOnly}
           resumeBookingKey={receptionistResumeKey}
-          onLeaveResume={() => setReceptionistResumeId("")}
+          onLeaveResume={() => { setReceptionistResumeId(""); setReceptionistResumeActionsOnly(false); }}
           onDirectContinue={handleBookingContinue}
         />
         {renderModal()}
@@ -5574,6 +5587,10 @@ const handleRoomLockedContinue = async (
 
         onDailyReport={() => {
           setCurrentPage("daily-report");
+        }}
+
+        onFinancialReport={() => {
+          setCurrentPage("financial-report");
         }}
       />
 

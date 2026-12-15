@@ -132,7 +132,7 @@ function RecentBookings({
               <div className="recent-booking-heading">
                 <div>
                   <span>{booking.booking_type} Booking</span>
-                  <h2>{booking.booking_reference}</h2>
+                  <h2>{booking.booking_reference.startsWith("DRAFT-") ? "Pending confirmation" : booking.booking_reference}</h2>
                 </div>
                 <strong>
                   {booking.booking_status.replaceAll("_", " ")}
@@ -179,6 +179,7 @@ function RecentBookings({
                   {booking.resume_step === "PAYMENT" ? "Continue to Payment"
                     : booking.resume_step === "INVOICE" ? "Continue to Invoice"
                     : booking.resume_step === "ROOM_LOCKED" ? "Continue to Room Lock"
+                    : booking.resume_step === "CONFIRMED" ? "View Invoice"
                     : "Continue"}
                 </button>
                 <button

@@ -114,7 +114,7 @@
 
 .booking-cancellation-summary strong,
 .booking-cancellation-form input,
-.booking-cancellation-form textarea {
+.booking-cancellation-form select {
   font-size: 13px;
 }
 
@@ -130,11 +130,7 @@
   font-size: 12px;
 }
 
-.booking-cancellation-form textarea {
-  resize: none;
-}
-
-.booking-cancellation-form :is(input, label) {
+.booking-cancellation-form :is(input, select, label) {
   min-width: 0;
 }
 
@@ -148,6 +144,24 @@
 
 .booking-cancellation-bank {
   grid-template-columns: 1.2fr 1fr 1fr 0.9fr 1.2fr;
+}
+
+.cancellation-bank-proof {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cancellation-bank-proof-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+}
+
+@media (max-width: 850px) {
+  .booking-cancellation-documents {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .booking-cancellation-bank legend {
@@ -217,7 +231,7 @@
     padding: 5px 7px;
   }
 
-  .booking-cancellation-form :is(textarea, input) {
+  .booking-cancellation-form :is(select, input) {
     min-height: 30px;
     padding: 5px 6px;
   }

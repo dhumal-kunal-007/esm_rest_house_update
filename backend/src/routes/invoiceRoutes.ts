@@ -1,4 +1,5 @@
 import { acknowledgeOrClaimDirectStep } from "../services/receptionistBookingRequests.js";
+import { invoiceGeneratedAtSql } from "../services/invoiceGeneratedAt.js";
 import {
   Router,
   Request,
@@ -6,6 +7,7 @@ import {
 } from "express";
 
 import { pool } from "../config/db.js";
+import { isFinalBookingReference } from "../services/bookingReference.js";
 
 const router = Router();
 
@@ -424,7 +426,11 @@ router.post(
          GENERATE INVOICE NUMBER
       ----------------------------------------------------- */
 
-      const invoiceNumberResult =
+      const invoiceNumberResult = isFinalBookingReference(booking.booking_reference)
+        ? { rows: [{ invoice_number: booking.booking_reference }] }
+        : booking.booking_reference.startsWith("DRAFT-")
+          ? { rows: [{ invoice_number: `DRAFT-${payment_id}` }] }
+          :
         await client.query(
           `
           SELECT public.generate_invoice_number(
@@ -439,7 +445,7 @@ router.post(
 
       if (
         typeof invoiceNumber !== "string" ||
-        !/^\d{8}$/.test(invoiceNumber)
+        !/^(?:\d{8}|DRAFT-[a-f0-9-]{36}|ESM-\d{12,})$/i.test(invoiceNumber)
       ) {
         throw new Error(
           "The database did not return a valid generated invoice number."
@@ -480,7 +486,10 @@ router.post(
             amount,
             payment_id,
             generated_by,
-            created_at
+            created_at,
+            CASE WHEN invoice_number NOT LIKE 'DRAFT-%' THEN
+              created_at AT TIME ZONE 'Asia/Kolkata'
+            END AS generated_at
           `,
           [
             booking_id,
@@ -600,6 +609,7 @@ router.get(
             bi.payment_id,
             bi.generated_by,
             bi.created_at,
+            ${invoiceGeneratedAtSql} AS generated_at,
 
             p.payment_method,
             p.transaction_number,
@@ -675,6 +685,7 @@ router.get(
             bi.payment_id,
             bi.generated_by,
             bi.created_at,
+            ${invoiceGeneratedAtSql} AS generated_at,
 
             p.payment_method,
             p.transaction_number,

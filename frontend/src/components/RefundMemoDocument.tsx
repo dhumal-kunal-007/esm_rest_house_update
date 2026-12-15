@@ -1,9 +1,11 @@
+import { formatTime } from "./cancellationFormat";
 import type { ReactNode } from "react";
 
 interface RefundMemoDocumentProps {
   title: string;
   memoNumber: string | null;
-  memoDate: string;
+  memoDate: string | null;
+  generatedAt?: string | null;
   bookingPersonName: string | null;
   bookingPersonAddress?: string;
   officerName?: string;
@@ -13,7 +15,7 @@ interface RefundMemoDocumentProps {
 
 // Shared paper format for checkout refunds and cancelled bookings.
 export default function RefundMemoDocument({
-  title, memoNumber, memoDate, bookingPersonName, bookingPersonAddress,
+  title, memoNumber, memoDate, generatedAt, bookingPersonName, bookingPersonAddress,
   officerName, isMarathi, children,
 }: RefundMemoDocumentProps) {
   const tr = (en: string, mr: string) => isMarathi ? mr : en;
@@ -27,7 +29,8 @@ export default function RefundMemoDocument({
             <span>{tr("Refund Memo No.", "रिफंड मेमो क्र.")}</span>
             <strong>{memoNumber}</strong>
           </>}
-          <span>{tr("Date", "दिनांक")}: {memoDate}</span>
+          {memoDate && <span>{tr("Date", "दिनांक")}: {memoDate}</span>}
+          {generatedAt && <span>{tr("Generated at", "तयार केल्याची वेळ")}: {formatTime(generatedAt)}</span>}
         </div>
       </header>
 

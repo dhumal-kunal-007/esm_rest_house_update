@@ -8,12 +8,16 @@ localStorage.setItem("esm-auth-token", "test-session");
 sessionStorage.setItem("esm-receptionist-menu-page", JSON.stringify({ userId: "receptionist", page: "recent-bookings" }));
 let savedInvoiceNumber = "";
 let pdfAttempts = 0;
+let lastCopyId: string | undefined;
 Object.defineProperty(window, "electronAPI", { value: {
   saveBookingDocuments: async () => ({ files: [] }),
-  saveInvoicePdf: async (number: string, reference: string) => {
+  saveInvoicePdf: async (number: string, reference: string, copyId?: string) => {
     if (++pdfAttempts === 1) throw new Error("Test output folder unavailable");
+    assert(document.querySelector(".receptionist-resume-invoice-print")?.textContent?.includes("12:15:23 IST"),
+      "Saved invoice is missing the actual issuance time");
     savedInvoiceNumber = number;
-    return { filePath: `C:/test/${reference}/${number}.pdf` };
+    lastCopyId = copyId;
+    return { filePath: `C:/test/${number}${copyId ? `-${copyId}` : ""}.pdf` };
   },
 } });
 
@@ -27,11 +31,15 @@ const dormBeds = [
   { ...wholeRoom, guest_id: guestTwo.id, guest_name: guestTwo.guest_name, room_id: "dm-4", room_number: "DM 4", category_name: "DORMITORY", bed_id: "bed-2", bed_number: 2, guest_type: "SERVING" },
 ];
 const pricing = { totalAmount: 200, guestType: "ESM", accommodationDays: 2 };
+const authorityReference = "ESM-202612150001";
+const references = { CURRENT: "ESM-202612150002", ADVANCE: "ESM-202612150003" };
+const issuedAt = "2026-12-15T06:45:23.000Z";
 const invoice = { invoice_number: "00001234", invoice_type: "CASH_MEMO", invoice_date: dates.check_in_date, amount: 125 };
 const savedPayment = { id: "payment-1", amount: 125, total_paid: 200, payment_method: "UPI", payment_date: dates.check_in_date, transaction_number: "TX-123" };
 let stage = "PAYMENT";
 let invoiceAttempts = 0;
 const posts: { path: string; body: Record<string, unknown> }[] = [];
+const confirmedReferences = new Map<string, string>();
 const availabilityQueries: URLSearchParams[] = [];
 const direct = new Map<string, {
   type: string; checkInTime: string; checkOutTime: string;
@@ -65,20 +73,25 @@ window.fetch = async (input, options) => {
   ] });
   if (path.endsWith("/resume")) {
     const id = path.split("/").at(-2)!;
+    const reference = confirmedReferences.get(id);
     const booking = direct.get(id);
     if (booking) return Response.json({ success: true,
-      current_step: (booking.payment?.total_paid ?? 0) < 200 ? "PAYMENT" : "ROOM_LOCKED",
-      booking: { ...dates, booking_reference: id, booking_type: booking.type, approval_status: "APPROVED", service_member: applicant, guests: [guest] },
+      current_step: reference ? "CONFIRMED" : (booking.payment?.total_paid ?? 0) < 200 ? "PAYMENT" : "ROOM_LOCKED",
+      booking: { ...dates, booking_reference: reference ?? id, booking_type: booking.type, approval_status: "APPROVED", service_member: applicant, guests: [guest] },
       accepted_accommodation: [{ ...wholeRoom, room_id: "ac", room_number: "AC 1" }],
       progress_data: { check_in_time: booking.checkInTime, expected_check_out_time: booking.checkOutTime },
-      pricing, payment: booking.payment, invoice: booking.invoice,
+      pricing, payment: booking.payment, invoice: reference ? { ...booking.invoice, invoice_number: reference, generated_at: issuedAt } : booking.invoice,
+      invoice_copies: reference && booking.invoice?.amount === 125 ? [
+        { ...invoice, ...savedPayment, id: "latest-copy", payment_id: booking.payment?.id, invoice_number: reference, generated_at: issuedAt },
+        { ...invoice, ...savedPayment, id: "previous-copy", payment_id: "previous-payment", invoice_number: reference, amount: 75, generated_at: issuedAt },
+      ] : [],
     });
     const dorm = path.includes("dorm-booking");
-    return Response.json({ success: true, current_step: dorm ? "ROOM_LOCKED" : stage,
-      booking: { ...dates, booking_reference: dorm ? "ESM-DM" : "ESM-AUTH", booking_type: dorm ? "CURRENT" : "ADVANCE", approval_status: "APPROVED", service_member: applicant, guests: dorm ? [guest, guestTwo] : [guest] },
+    return Response.json({ success: true, current_step: reference ? "CONFIRMED" : dorm ? "ROOM_LOCKED" : stage,
+      booking: { ...dates, booking_reference: reference ?? (dorm ? "ESM-DM" : "ESM-AUTH"), booking_type: dorm ? "CURRENT" : "ADVANCE", approval_status: "APPROVED", service_member: applicant, guests: dorm ? [guest, guestTwo] : [guest] },
       accepted_accommodation: dorm ? dormBeds : [wholeRoom], pricing,
       payment: dorm || stage !== "PAYMENT" ? savedPayment : { ...savedPayment, id: "prior-payment", amount: 75, total_paid: 75 },
-      invoice: dorm || stage === "ROOM_LOCKED" ? invoice : null,
+      invoice: reference ? { ...invoice, invoice_number: reference, generated_at: issuedAt } : dorm || stage === "ROOM_LOCKED" ? invoice : null,
     });
   }
   if (options?.method === "POST") {
@@ -118,6 +131,11 @@ window.fetch = async (input, options) => {
     if (directBooking && path.endsWith("/allotments/lock") && failDirectLock) {
       failDirectLock = false;
       return Response.json({ message: "Simulated allotment failure" }, { status: 500 });
+    }
+    if (path.endsWith("/allotments/lock")) {
+      const reference = directBooking ? references[directBooking.type as keyof typeof references] : authorityReference;
+      confirmedReferences.set(String(body.booking_id), reference);
+      return Response.json({ booking: { booking_reference: reference }, invoice: { invoice_number: reference, generated_at: issuedAt } });
     }
     if (path.endsWith("/payments")) {
       stage = "INVOICE";
@@ -214,6 +232,7 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
     .find((item) => item.textContent?.startsWith("Amount Received"))!.querySelector("input")!;
   enter(cash, partial ? "75" : "200");
   const firstPost = posts.length;
+  const previousPdfAttempts = pdfAttempts;
   const generate = await button("Generate Invoice");
   generate.click();
   generate.click();
@@ -225,10 +244,10 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
   }
   const closePopup = async () => {
     const popup = await until(() => document.querySelector<HTMLDialogElement>(".receptionist-invoice-saved[open]"), "direct invoice saved popup");
-    assert(popup.textContent?.includes(`C:/test/ESM-TEST-${type}/`), "Direct invoice was not filed by booking reference");
+    assert(popup.textContent?.includes(`C:/test/${references[type]}.pdf`), "Invoice was not saved directly in the configured folder");
     popup.querySelector("button")!.click();
   };
-  await closePopup();
+  await panel(partial ? "Payment" : "Booking Confirmation");
   const savedStay = document.querySelector('.receptionist-resume-summary')?.textContent;
   assert(savedStay?.includes("09:15") && savedStay.includes("11:40"), "Saved booking is showing a different expected time");
   assert(posts.slice(firstPost).map(({ path }) => path.split("/").at(-1)).join(",") === "bookings,acceptances,pricing,approve,payments,invoices",
@@ -237,14 +256,26 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
     assert(![...document.querySelectorAll<HTMLButtonElement>("button")].some((item) => item.textContent === "Book" && !item.disabled),
       "Book became available with an outstanding balance");
     (await button("Generate Invoice")).click();
-    await closePopup();
+    await panel("Booking Confirmation");
   }
+  assert(previousPdfAttempts === pdfAttempts, "Invoice was saved before booking confirmation");
   (await button("Book")).click();
   if (partial) {
     await until(() => document.body.textContent?.includes("Simulated allotment failure"), "allotment failure");
     (await button("Book")).click();
   }
-  await until(() => document.querySelector(".receptionist-static-status")?.textContent?.includes(`Booking ESM-TEST-${type} confirmed.`), `${type} booking confirmation`);
+  await closePopup();
+  assert(pdfAttempts > previousPdfAttempts, "Booking confirmation did not trigger invoice PDF saving.");
+  await button("Print Invoice");
+  if (partial) {
+    const picker = await until(() => [...document.querySelectorAll("label")].find((label) => label.textContent?.startsWith("Invoice payment"))?.querySelector("select"), "earlier invoice picker");
+    enter(picker, "previous-copy");
+    const earlier = await until(() => document.querySelector<HTMLDialogElement>(".receptionist-invoice-saved[open]"), "earlier invoice saved");
+    assert(lastCopyId === "previous-copy" && earlier.textContent?.includes(`C:/test/${references[type]}-previous-copy.pdf`), "The earlier invoice overwrote the latest copy");
+    earlier.querySelector("button")!.click();
+  }
+  (await button("New Booking")).click();
+  await until(() => document.querySelector(".receptionist-static-status")?.textContent?.includes(`Booking ${references[type]} confirmed.`), `${type} booking confirmation`);
 }
 
 async function run() {
@@ -266,17 +297,25 @@ async function run() {
   (await button("Generate Invoice")).click();
   await panel("Booking Confirmation");
   assert(posts[2]?.body.payment_id === "payment-1", "Invoice retry did not use the saved payment");
-  assert(document.querySelector(".receptionist-resume-invoice-print")?.textContent?.includes("00001234"), "Generated invoice is unavailable for printing");
+  assert(pdfAttempts === 0 && ![...document.querySelectorAll("button")].some((item) => item.textContent === "Print Invoice"), "Invoice could print before Book");
+  (await button("Preview Invoice")).click();
+  assert(document.querySelector(".receptionist-invoice-preview[open]")?.textContent?.includes("Pending confirmation"), "Draft preview is missing");
+  (await button("Close")).click();
+  (await button("Book")).click();
   const retryPdf = await button("Retry PDF Save");
-  assert(document.querySelector<HTMLButtonElement>(".receptionist-resume button[type=submit]")?.disabled, "Book became available after a failed PDF save");
+  assert(posts.length === 4 && ![...document.querySelectorAll("button")].some((item) => item.textContent === "Print Invoice"), "Printing became available after a failed PDF save");
   retryPdf.click();
   const popup = await until(() => document.querySelector<HTMLDialogElement>(".receptionist-invoice-saved[open]"), "invoice saved popup");
-  assert(popup.textContent?.includes("C:/test/ESM-AUTH/00001234.pdf"), "Saved popup did not show the full PDF path");
+  assert(popup.textContent?.includes(`C:/test/${authorityReference}.pdf`), "Saved popup did not show the full PDF path");
+  const printedReferences = [...document.querySelectorAll(".receptionist-resume-invoice-print .invoice-document-meta > div")]
+    .filter((field) => field.querySelector("span")?.textContent === "Booking Reference");
+  assert(printedReferences.length > 0 && printedReferences.every((field) => field.querySelector("strong")?.textContent === authorityReference),
+    "Saved invoice printed a pending or incorrect booking reference");
   popup.querySelector("button")!.click();
   await button("Print Invoice");
-  assert(savedInvoiceNumber === "00001234" && posts.length === 3, "Saving the invoice PDF unexpectedly confirmed the booking");
-  (await button("Book")).click();
-  await until(() => document.querySelector(".receptionist-static-status")?.textContent?.includes("Booking ESM-AUTH confirmed."), "confirmation on the main dashboard");
+  assert(savedInvoiceNumber === authorityReference && posts.length === 4, "Saving the invoice PDF unexpectedly re-confirmed the booking");
+  (await button("New Booking")).click();
+  await until(() => document.querySelector(".receptionist-static-status")?.textContent?.includes(`Booking ${authorityReference} confirmed.`), "confirmation on the main dashboard");
   assert(posts[3]?.body.booking_id === "authority-booking", "Room lock did not use the saved booking");
   assert(!document.querySelector(".receptionist-resume"), "The completed booking stayed open");
   assert(document.querySelector("nav.receptionist-static-tabs:not(.receptionist-booking-view-tabs) .active")?.textContent === "Current Booking", "The dashboard did not start a Current Booking");
@@ -289,7 +328,6 @@ async function run() {
   const details = document.querySelector(".receptionist-resume-details")?.textContent;
   for (const text of ["DM 7 · Bed 7", "DM 4 · Bed 2", "Second Guest", "Serving"]) assert(details?.includes(text), `Missing dorm assignment ${text}`);
   assert(posts.length === 4, "Opening a saved booking unexpectedly wrote records");
-  (await until(() => document.querySelector<HTMLButtonElement>(".receptionist-invoice-saved[open] button"), "existing invoice popup")).click();
   await testDirectBooking("CURRENT", true);
   await testDirectBooking("ADVANCE");
 }

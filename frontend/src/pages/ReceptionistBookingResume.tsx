@@ -8,7 +8,7 @@ import "./ReceptionistBookingResume.css";
 
 type GuestType = InvoiceData["guestType"];
 type Step = "AVAILABILITY" | "GUEST_TYPE" | "RATE" | "BOOKING_CONFIRMATION" |
-  "AWAITING_APPROVAL" | "PAYMENT" | "INVOICE" | "ROOM_LOCKED";
+  "AWAITING_APPROVAL" | "PAYMENT" | "INVOICE" | "ROOM_LOCKED" | "CONFIRMED";
 type Guest = {
   id: string; guest_name: string; gender: string; relationship: string; age?: number;
   mobile_number?: string; aadhaar_last4?: string; has_document: boolean;
@@ -16,6 +16,11 @@ type Guest = {
 type Accommodation = {
   guest_id: string; guest_name: string; room_id: string; room_number: string;
   category_name: string; bed_id?: string; bed_number?: number; guest_type?: GuestType;
+};
+type SavedInvoice = { invoice_number: string; invoice_type: InvoiceType; invoice_date: string; generated_at?: string | null; amount: string | number };
+type InvoiceCopy = SavedInvoice & {
+  id: string; payment_id: string; payment_method: InvoiceData["paymentMethod"]; payment_date: string;
+  transaction_number?: string; remarks?: string;
 };
 type ResumeData = {
   current_step: Step;
@@ -40,7 +45,8 @@ type ResumeData = {
     cheque_date?: string;
     transaction_number?: string; remarks?: string;
   } | null;
-  invoice: { invoice_number: string; invoice_type: InvoiceType; invoice_date: string; amount: string | number } | null;
+  invoice: SavedInvoice | null;
+  invoice_copies?: InvoiceCopy[];
 };
 type Room = {
   id: string; room_number: string; category_name: string; room_status: string;
@@ -56,6 +62,7 @@ const stepLabels: Record<Step, string> = {
   AVAILABILITY: "Select Room / Bed", GUEST_TYPE: "Booking Rate", RATE: "Booking Rate",
   BOOKING_CONFIRMATION: "Confirm Booking Details", AWAITING_APPROVAL: "Awaiting Authority Approval",
   PAYMENT: "Payment", INVOICE: "Invoice", ROOM_LOCKED: "Booking Confirmation",
+  CONFIRMED: "Booking Confirmed",
 };
 const money = (amount: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(amount);
 const businessDate = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", dateStyle: "short" }).format(new Date());
@@ -82,9 +89,10 @@ function SavedField({ label, value }: { label: string; value?: string | null }) 
 }
 
 export default function ReceptionistBookingResume({
-  bookingId, requestKey, userId, userName, onBack, onLoaded, onConfirmed,
+  bookingId, requestKey, userId, userName, onBack, onLoaded, onConfirmed, actionsOnly = false,
 }: {
   bookingId: string; requestKey?: string; userId: string; userName: string; onBack: () => void;
+  actionsOnly?: boolean;
   onLoaded: (operation: "CURRENT" | "ADVANCE") => void;
   onConfirmed: (bookingReference: string) => void;
 }) {
@@ -107,24 +115,31 @@ export default function ReceptionistBookingResume({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [reloadRequired, setReloadRequired] = useState(false);
-  const [invoicePdf, setInvoicePdf] = useState<{ number: string; path?: string; error?: string }>();
+  const [selectedCopyId, setSelectedCopyId] = useState("");
+  const [invoicePdf, setInvoicePdf] = useState<{ number: string; copyId?: string; path?: string; error?: string }>();
   const invoiceSavedDialog = useRef<HTMLDialogElement>(null);
-  const invoiceNumber = data?.invoice?.invoice_number;
+  const previewDialog = useRef<HTMLDialogElement>(null);
+  const selectedCopy = data?.invoice_copies?.find((invoice) => invoice.id === selectedCopyId);
+  const alternateCopy = selectedCopy && selectedCopy.payment_id !== data?.payment?.id ? selectedCopy : undefined;
+  const copyId = alternateCopy?.id;
+  const invoiceNumber = (alternateCopy ?? data?.invoice)?.invoice_number;
   const bookingReference = data?.booking.booking_reference;
-  const pdf = invoicePdf?.number === invoiceNumber ? invoicePdf : undefined;
+  const confirmed = data?.current_step === "CONFIRMED";
+  const pdf = invoicePdf?.number === invoiceNumber && invoicePdf?.copyId === copyId ? invoicePdf : undefined;
+  const savingConfirmedPdf = confirmed && !pdf?.path && !pdf?.error;
   const saveInvoicePdf = useCallback(async () => {
-    if (!invoiceNumber || !bookingReference) return;
-    setInvoicePdf({ number: invoiceNumber });
+    if (!confirmed || !invoiceNumber || !bookingReference) return;
+    setInvoicePdf({ number: invoiceNumber, copyId });
     try {
       if (!window.electronAPI?.saveInvoicePdf) throw new Error("Open this booking in the ESM Rest House desktop app to save the PDF.");
-      const saved = await window.electronAPI.saveInvoicePdf(invoiceNumber, bookingReference);
-      setInvoicePdf({ number: invoiceNumber, path: saved.filePath });
+      const saved = await window.electronAPI.saveInvoicePdf(invoiceNumber, bookingReference, copyId);
+      setInvoicePdf({ number: invoiceNumber, copyId, path: saved.filePath });
     } catch (failure) {
-      setInvoicePdf({ number: invoiceNumber, error: errorMessage(failure) });
+      setInvoicePdf({ number: invoiceNumber, copyId, error: errorMessage(failure) });
     }
-  }, [invoiceNumber, bookingReference]);
+  }, [confirmed, invoiceNumber, bookingReference, copyId]);
   useEffect(() => { void saveInvoicePdf(); }, [saveInvoicePdf]);
-  useEffect(() => { if (pdf?.path) invoiceSavedDialog.current?.showModal(); }, [pdf?.path]);
+  useEffect(() => { if (!actionsOnly && pdf?.path) invoiceSavedDialog.current?.showModal(); }, [actionsOnly, pdf?.path]);
   const submitting = useRef(false);
   const bookingPath = `/bookings/${bookingId}`;
   const totalPaid = Number(data?.payment?.total_paid ?? data?.payment?.amount ?? 0);
@@ -229,7 +244,7 @@ export default function ReceptionistBookingResume({
           await load();
           break;
         case "PAYMENT": {
-          if (!paymentReady || (invoice && !pdf?.path)) return;
+          if (!paymentReady) return;
           try {
             const saved = await post<{ payment?: NonNullable<ResumeData["payment"]> }>("/payments", {
               booking_id: bookingId, guest_id: booking.guests[0].id, amount: Number(amount ?? remaining),
@@ -265,23 +280,46 @@ export default function ReceptionistBookingResume({
             throw failure;
           }
           break;
-        case "ROOM_LOCKED":
-          if (!invoice || !pdf?.path) return;
-          await post("/allotments/lock", { booking_id: bookingId, allotted_by: userId, remarks: `Locked after invoice ${invoice.invoice_number}.` }, requestKey);
-          onConfirmed(booking.booking_reference);
+        case "ROOM_LOCKED": {
+          if (!invoice) return;
+          const saved = await post<{
+            booking: { booking_reference: string };
+            invoice: { invoice_number: string; generated_at?: string | null };
+          }>(
+            "/allotments/lock",
+            {
+              booking_id: bookingId,
+              allotted_by: userId,
+              remarks: `Locked after invoice ${invoice.invoice_number}.`,
+            },
+            requestKey
+          );
+          setData({ ...data, current_step: "CONFIRMED", booking: { ...booking, booking_reference: saved.booking.booking_reference },
+            invoice: { ...invoice, invoice_number: saved.invoice.invoice_number, generated_at: saved.invoice.generated_at } });
+          await load().catch((failure: unknown) => {
+            setNotice(`Booking confirmed, but saved details could not be refreshed: ${errorMessage(failure)}`);
+          });
           break;
+        }
       }
     });
   };
 
-  const backButton = <button type="button" className="secondary-action" disabled={busy} onClick={onBack}>Back to Recent Bookings</button>;
+  const backButton = <button type="button" className="secondary-action" disabled={busy || savingConfirmedPdf} onClick={onBack}>Back to Recent Bookings</button>;
   const reload = () => void run(async () => { await load(); });
-  if (!data) return <section className="receptionist-static-status receptionist-resume-empty" aria-live="polite">
-    <p>{loading || busy ? "Loading saved booking…" : error}</p>
-    <div>{backButton} {!loading && !busy && <button type="button" className="primary-action" onClick={reload}>Retry</button>}</div>
-  </section>;
+  if (!data) return actionsOnly
+    ? <footer className="receptionist-static-actions receptionist-resume-actions-only" aria-live="polite">
+        <span>{loading || busy ? "Loading booking actions…" : error}</span>
+        {!loading && !busy && <button type="button" className="secondary-action" onClick={reload}>Retry</button>}
+      </footer>
+    : <section className="receptionist-static-status receptionist-resume-empty" aria-live="polite">
+        <p>{loading || busy ? "Loading saved booking…" : error}</p>
+        <div>{backButton} {!loading && !busy && <button type="button" className="primary-action" onClick={reload}>Retry</button>}</div>
+      </section>;
 
   const { booking, pricing, payment, invoice, current_step: step } = data;
+  const printedInvoice = alternateCopy ?? invoice;
+  const printedPayment = alternateCopy ?? payment;
   const checkInTime = data.progress_data?.check_in_time || "13:00";
   const checkOutTime = data.progress_data?.expected_check_out_time || "13:00";
   const paymentAmount = Number(amount ?? remaining);
@@ -298,16 +336,26 @@ export default function ReceptionistBookingResume({
     const room = rooms.find((item) => item.id === selection?.roomId);
     return selection?.roomId && (room ? !isBedRoom(room) || selection.bedId : existing?.room_id === selection.roomId);
   });
-  const receipt = invoice && payment && pricing ? {
-    bookingId, bookingReference: booking.booking_reference,
-    invoiceType: invoice.invoice_type, invoiceDate: invoice.invoice_date, invoiceNumber: invoice.invoice_number,
+  const receipt = printedInvoice && printedPayment && pricing ? {
+    bookingId, bookingReference: booking.booking_reference.startsWith("DRAFT-") ? "Pending confirmation" : booking.booking_reference,
+    generatedAt: printedInvoice.generated_at,
+    invoiceType: printedInvoice.invoice_type, invoiceDate: printedInvoice.invoice_date, invoiceNumber: confirmed ? printedInvoice.invoice_number : "Pending confirmation",
     guestName: applicant.full_name || booking.guests[0]?.guest_name || "",
     guestType: pricing.guestType, totalAmount: Number(pricing.totalAmount),
-    paidAmount: Number(invoice.amount), balanceAmount: remaining,
-    paymentMethod: payment.payment_method, transactionNumber: payment.transaction_number || "", remarks: payment.remarks || "",
+    paidAmount: Number(printedInvoice.amount), balanceAmount: remaining,
+    paymentMethod: printedPayment.payment_method, transactionNumber: printedPayment.transaction_number || "", remarks: printedPayment.remarks || "",
   } satisfies InvoiceData : null;
+  const invoiceView = receipt && printedPayment && pricing && <Invoice printOnly officerName={userName} {...receipt}
+    checkIn={`${booking.check_in_date.slice(0, 10)}T${checkInTime}`} checkOut={`${booking.check_out_date.slice(0, 10)}T${checkOutTime}`} paymentDate={printedPayment.payment_date}
+    bedRateDetails={data.progress_data?.dm_bed_rate_details} accommodationDays={Number(pricing.accommodationDays)}
+    generatedInvoice={receipt} accommodations={data.accepted_accommodation.map((item) => ({ roomName: item.room_number, bedNumber: item.bed_number, guestName: item.guest_name }))}
+    onBack={onBack} onContinue={() => {}} onContinueToRoomLock={() => {}} />;
   const actionLabel = selecting ? "Save Room / Bed" : pricingStep ? "Calculate Rent" : step === "BOOKING_CONFIRMATION" ? "Confirm and Approve" :
     step === "AWAITING_APPROVAL" ? "Refresh Approval" : step === "ROOM_LOCKED" ? "Book" : "Generate Invoice";
+  const printInvoice = () => {
+    window.print();
+    if (actionsOnly && confirmed) onConfirmed(booking.booking_reference);
+  };
   const invoiceFields = <>
     <label>Invoice Type<select value={invoiceType} disabled={busy} onChange={(event) => setInvoiceType(event.target.value as InvoiceType)}>
       <option value="CASH_MEMO">Cash Memo</option><option value="CREDIT_MEMO">Credit Memo</option>
@@ -315,9 +363,26 @@ export default function ReceptionistBookingResume({
     <label>Invoice Date<input type="date" value={invoiceDate} required onChange={(event) => setInvoiceDate(event.target.value)} disabled={busy} /></label>
   </>;
 
+  if (actionsOnly) return <form className="receptionist-static-actions receptionist-resume-actions-only" onSubmit={saveStep}>
+    <span role={error ? "alert" : "status"}>
+      {error || notice || (confirmed && pdf?.error ? `Invoice PDF could not be saved. ${pdf.error}` : confirmed && !pdf?.path ? "Saving invoice PDF…" : "")}
+    </span>
+    {receipt && !confirmed && <button type="button" className="secondary-action" disabled={busy} onClick={() => previewDialog.current?.showModal()}>Preview Invoice</button>}
+    {confirmed && <button type="button" className="secondary-action" disabled={busy || !pdf?.path} onClick={printInvoice}>Print Invoice</button>}
+    {confirmed && pdf?.error && <button type="button" className="secondary-action" disabled={busy} onClick={() => void saveInvoicePdf()}>Retry PDF Save</button>}
+    {reloadRequired && <button type="button" className="secondary-action" disabled={busy} onClick={reload}>Refresh Booking</button>}
+    {!confirmed && step === "ROOM_LOCKED" && <button type="submit" className="primary-action" disabled={busy || reloadRequired || !receipt}>
+      {busy ? "Saving…" : "Book"}
+    </button>}
+    {invoiceView && (confirmed ? createPortal(invoiceView, document.body) : <dialog ref={previewDialog} className="receptionist-invoice-preview" aria-label="Invoice preview">
+      <header><h2>Invoice preview</h2><button type="button" className="secondary-action" onClick={() => previewDialog.current?.close()}>Close</button></header>
+      {invoiceView}
+    </dialog>)}
+  </form>;
+
   return <form className="receptionist-resume" onSubmit={saveStep}>
     <section className="receptionist-static-controls receptionist-resume-summary" aria-label="Saved booking">
-      <dl><SavedField label="Booking Reference" value={booking.booking_reference} />
+      <dl><SavedField label="Booking Reference" value={booking.booking_reference.startsWith("DRAFT-") ? "Pending confirmation" : booking.booking_reference} />
         <SavedField label="Expected Check-in" value={formatExpectedStay(booking.check_in_date, checkInTime)} />
         <SavedField label="Expected Check-out" value={formatExpectedStay(booking.check_out_date, checkOutTime)} />
         <SavedField label="Room / Bed" value={[...new Set(data.accepted_accommodation.map(accommodationLabel))].join(", ")} />
@@ -325,7 +390,7 @@ export default function ReceptionistBookingResume({
       </dl>
     </section>
     {(error || notice) && <p className="receptionist-static-status" role={error ? "alert" : "status"}>{error || notice}</p>}
-    {receipt && <p className="receptionist-static-status" role={pdf?.error ? "alert" : "status"}>
+    {receipt && confirmed && <p className="receptionist-static-status" role={pdf?.error ? "alert" : "status"}>
       {pdf?.error ? `Invoice PDF could not be saved. ${pdf.error}` : pdf?.path ? `Invoice PDF saved to ${pdf.path}` : "Saving invoice PDF…"}
     </p>}
     <section className="receptionist-static-workspace receptionist-resume-details">
@@ -387,12 +452,19 @@ export default function ReceptionistBookingResume({
         <SavedField label={booking.approval_status === "APPROVED" ? "Approved Amount" : "Total Rent"} value={money(Number(pricing.totalAmount))} />
         <SavedField label="Amount Paid" value={money(totalPaid)} />
         <SavedField label="Balance" value={money(remaining)} />
-        {invoice && <SavedField label="Invoice Number" value={invoice.invoice_number} />}
+        {receipt && <SavedField label="Invoice Number" value={receipt.invoiceNumber} />}
       </dl>}
       {pricingStep && <label>Booking Occupancy Category<select value={guestType} disabled={busy} onChange={(event) => setGuestType(event.target.value as GuestType)}>
         {Object.entries(guestTypes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>}
       {step === "AWAITING_APPROVAL" && <p>Payment opens after the assigned officer approves this booking.</p>}
+      {confirmed && (data.invoice_copies?.length ?? 0) > 1 && <label>Invoice payment
+        <select value={selectedCopyId} disabled={busy || savingConfirmedPdf} onChange={(event) => setSelectedCopyId(event.target.value)}>
+          <option value="">Latest payment · {money(Number(payment?.amount ?? 0))}</option>
+          {data.invoice_copies?.filter((copy) => copy.payment_id !== payment?.id).map((copy, index) =>
+            <option key={copy.id} value={copy.id}>Earlier payment {index + 1} · {money(Number(copy.amount))} · {copy.payment_date}</option>)}
+        </select>
+      </label>}
       {step === "PAYMENT" && <div className="receptionist-resume-fields">
         <label>Payment Method<select value={method} disabled={busy} onChange={(event) => {
           setMethod(event.target.value as InvoiceData["paymentMethod"]);
@@ -416,22 +488,23 @@ export default function ReceptionistBookingResume({
     <footer className="receptionist-static-actions">
       {backButton}
       {reloadRequired && <button type="button" className="secondary-action" disabled={busy} onClick={reload}>Refresh Booking</button>}
-      {receipt && pdf?.path && <button type="button" className="secondary-action" disabled={busy} onClick={() => window.print()}>Print Invoice</button>}
+      {receipt && !confirmed && <button type="button" className="secondary-action" disabled={busy} onClick={() => previewDialog.current?.showModal()}>Preview Invoice</button>}
+      {receipt && pdf?.path && <button type="button" className="secondary-action" disabled={busy} onClick={printInvoice}>Print Invoice</button>}
       {receipt && pdf?.error && <button type="button" className="secondary-action" disabled={busy} onClick={() => void saveInvoicePdf()}>Retry PDF Save</button>}
-      <button type="submit" className="primary-action" disabled={busy || reloadRequired || (selecting && !allAssigned) ||
-        (step === "PAYMENT" && (!paymentReady || Boolean(invoice && !pdf?.path))) ||
-        (step === "ROOM_LOCKED" && !pdf?.path)}>{busy ? "Saving…" : actionLabel}</button>
+      {confirmed ? <button type="button" className="primary-action" disabled={busy || savingConfirmedPdf} onClick={() => onConfirmed(booking.booking_reference)}>New Booking</button>
+        : <button type="submit" className="primary-action" disabled={busy || reloadRequired || (selecting && !allAssigned) ||
+          (step === "PAYMENT" && !paymentReady) || (step === "ROOM_LOCKED" && !receipt)}>{busy ? "Saving…" : actionLabel}</button>}
     </footer>
     <dialog ref={invoiceSavedDialog} className="receptionist-booking-validation receptionist-invoice-saved" aria-labelledby="invoice-saved-title">
       <h2 id="invoice-saved-title">Invoice saved</h2>
       <p>{pdf?.path}</p>
       <button type="button" className="primary-action" onClick={() => invoiceSavedDialog.current?.close()}>OK</button>
     </dialog>
-    {receipt && payment && pricing && createPortal(<Invoice printOnly officerName={userName} {...receipt}
-      checkIn={`${booking.check_in_date.slice(0, 10)}T${checkInTime}`} checkOut={`${booking.check_out_date.slice(0, 10)}T${checkOutTime}`} paymentDate={payment.payment_date}
-      bedRateDetails={data.progress_data?.dm_bed_rate_details} accommodationDays={Number(pricing.accommodationDays)}
-      generatedInvoice={receipt} accommodations={data.accepted_accommodation.map((item) => ({ roomName: item.room_number, bedNumber: item.bed_number, guestName: item.guest_name }))}
-      onBack={onBack} onContinue={() => {}} onContinueToRoomLock={() => {}} />, document.body)}
+    {confirmed ? invoiceView && createPortal(invoiceView, document.body) : invoiceView &&
+      <dialog ref={previewDialog} className="receptionist-invoice-preview" aria-label="Invoice preview">
+        <header><h2>Invoice preview</h2><button type="button" className="secondary-action" onClick={() => previewDialog.current?.close()}>Close</button></header>
+        {invoiceView}
+      </dialog>}
   </form>;
 }
 

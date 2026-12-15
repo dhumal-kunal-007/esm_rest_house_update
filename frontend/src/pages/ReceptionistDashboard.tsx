@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import "../App.css";
+import "./ReceptionistDashboard.css";
 import { apiFetch } from "../api";
 import { checkoutTypeFor, checkoutTypeLabels, needsCheckoutRefundDecision } from "../checkoutTiming";
 import BookingApplicationPrint from "../components/BookingApplicationPrint";
@@ -253,6 +254,7 @@ interface ReceptionistDashboardProps {
   onBookingCancellation: () => void;
   onRecentBookings: () => void;
   resumeBookingId?: string;
+  resumeBookingActionsOnly?: boolean;
   resumeBookingKey?: string;
   onLeaveResume?: () => void;
   onDirectContinue: (
@@ -480,6 +482,7 @@ function ReceptionistDashboard({
   onBookingCancellation,
   onRecentBookings,
   resumeBookingId,
+  resumeBookingActionsOnly,
   resumeBookingKey,
   onLeaveResume,
   onDirectContinue,
@@ -1254,6 +1257,21 @@ function ReceptionistDashboard({
     setRefundChoice("");
     setChildrenBelowTwelve("0");
     setOccupants([emptyGuest()]);
+  };
+
+  const startNewBooking = (reference: string) => {
+    bookingViewDrafts.current.clear();
+    setOperation("CURRENT");
+    setDateMode("TODAY");
+    setSelectedDate(currentDate);
+    setCheckOutDate(addDays(currentDate, 1));
+    setRooms([]);
+    setReservations([]);
+    resetBookingFields();
+    resetDependentState();
+    setInventoryRevision((revision) => revision + 1);
+    onLeaveResume?.();
+    setMessage(`Booking ${reference} confirmed.`);
   };
 
   useEffect(() => {
@@ -2136,6 +2154,7 @@ function ReceptionistDashboard({
     try {
       const result = await onDirectContinue(booking, details);
       if (result === false) return;
+      if (result === true) return;
       resetBookingFields();
       resetDependentState();
       if (requiresAuthorityApproval) setMessage("Booking sent for approval.");
@@ -2423,7 +2442,7 @@ function ReceptionistDashboard({
   }
 
   return (
-    <main className={`receptionist-static-dashboard${resumeBookingId ? " receptionist-dashboard-resuming" : ""}`}>
+    <main className={`receptionist-static-dashboard${resumeBookingId && !resumeBookingActionsOnly ? " receptionist-dashboard-resuming" : ""}${isBookingOperation && (!resumeBookingId || resumeBookingActionsOnly) ? " receptionist-applicant-screen" : ""}`}>
       <header className="receptionist-static-header">
         <div>
           <span className="receptionist-static-eyebrow">Sainik Rest House</span>
@@ -2457,13 +2476,9 @@ function ReceptionistDashboard({
         </div>
       </header>
 
-      {resumeBookingId ? <ReceptionistBookingResume key={resumeBookingId} bookingId={resumeBookingId} requestKey={resumeBookingKey}
+      {resumeBookingId && !resumeBookingActionsOnly ? <ReceptionistBookingResume key={resumeBookingId} bookingId={resumeBookingId} requestKey={resumeBookingKey}
         userId={user.id} userName={user.name} onBack={onRecentBookings} onLoaded={setOperation}
-        onConfirmed={(reference) => {
-          selectOperation("CURRENT");
-          onLeaveResume?.();
-          setMessage(`Booking ${reference} confirmed.`);
-        }} /> : <>
+        onConfirmed={startNewBooking} /> : <>
       <section className="receptionist-static-controls">
         <div className="receptionist-controls-top">
         <div className="receptionist-tab-grid">
@@ -3462,7 +3477,17 @@ function ReceptionistDashboard({
       </section>
       )}
 
-      <footer className="receptionist-static-actions">
+      {resumeBookingId && resumeBookingActionsOnly ? <ReceptionistBookingResume
+        key={resumeBookingId}
+        bookingId={resumeBookingId}
+        requestKey={resumeBookingKey}
+        userId={user.id}
+        userName={user.name}
+        actionsOnly
+        onBack={onRecentBookings}
+        onLoaded={setOperation}
+        onConfirmed={startNewBooking}
+      /> : <footer className="receptionist-static-actions">
         <span>{isCheckIn
           ? blockingBooking ? `Check-in blocked. Booking ${blockingBooking} is still checked in.`
             : selectedReservation?.housekeeping_incomplete ? "Check-in opens after housekeeping clears the accommodation."
@@ -3493,7 +3518,7 @@ function ReceptionistDashboard({
           onClick={() => isCheckOut ? void performCheckOut() : openStayOperation("CHECK_OUT")}>
           {needsRefundChoice && refundChoice === "YES" ? "Process refund" : "Check-out"}
         </button>
-      </footer>
+      </footer>}
       <dialog ref={bookingValidationDialog} className="receptionist-booking-validation" aria-labelledby="booking-validation-title">
         <h2 id="booking-validation-title">Fill Mandatory Information !!!</h2>
         <p>Check the fields marked in red.</p>

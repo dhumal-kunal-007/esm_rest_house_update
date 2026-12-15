@@ -749,7 +749,7 @@ function PreCheckOut({
             </small>
 
             <strong>
-              {bookingId ||
+              {bookingReference ||
                 "-"}
             </strong>
 

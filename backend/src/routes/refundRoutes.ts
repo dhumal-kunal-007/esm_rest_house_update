@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { pool } from "../config/db.js";
+import { isFinalBookingReference } from "../services/bookingReference.js";
 
 const router = Router();
 
@@ -534,7 +535,7 @@ router.post(
       );
 
       const {
-        memo_number,
+        memo_number: requestedMemoNumber,
         amount,
         generated_by,
         memo_date,
@@ -542,7 +543,7 @@ router.post(
       } = req.body;
 
       if (
-        !memo_number ||
+        !requestedMemoNumber ||
         amount === undefined ||
         amount === null ||
         !generated_by
@@ -578,7 +579,7 @@ router.post(
 
       // Always take the booking lock before the refund lock, as in /calculate.
       const booking = await client.query(
-        `SELECT booking_status FROM bookings
+        `SELECT booking_status, booking_reference FROM bookings
          WHERE id = (SELECT booking_id FROM refunds WHERE id = $1)
          FOR UPDATE`,
         [refundId]
@@ -590,6 +591,9 @@ router.post(
           message: "Use the saved cancellation record to reprint the refund memo.",
         });
       }
+      const reference = booking.rows[0]?.booking_reference;
+      const usesBookingReference = isFinalBookingReference(reference);
+      const memo_number = usesBookingReference ? reference : requestedMemoNumber;
 
       const refundResult =
         await client.query(
@@ -682,10 +686,10 @@ router.post(
           `
           SELECT id
           FROM refund_memos
-          WHERE memo_number = $1 OR refund_id = $2
+          WHERE (NOT $3::boolean AND memo_number = $1) OR refund_id = $2
           LIMIT 1
           `,
-          [memo_number, refundId]
+          [memo_number, refundId, usesBookingReference]
         );
 
       if (

@@ -10,18 +10,20 @@ import { createCancellationRefundMemo } from "../services/cancellationRefundMemo
 import { releaseCancelledBooking } from "../services/releaseCancelledBooking.js";
 
 const router = Router();
+const cancellationReasons = new Set([
+  "Guest is Willing to Vacate",
+  "Disciplinary / Misbehavioural Reason",
+  "Administrative Reason",
+]);
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: 5 * 1024 * 1024,
-    files: 2,
+    files: 1,
     fields: 1,
-    parts: 4,
+    parts: 3,
   },
-}).fields([
-  { name: "application", maxCount: 1 },
-  { name: "passbook", maxCount: 1 },
-]);
+}).single("passbook");
 
 const parseCancellationFiles: RequestHandler = (req, res, next) => {
   upload(req, res, (error: unknown) => {
@@ -30,7 +32,7 @@ const parseCancellationFiles: RequestHandler = (req, res, next) => {
         success: false,
         message:
           error.code === "LIMIT_FILE_SIZE"
-            ? "Each cancellation document must be 5 MB or smaller."
+            ? "The bank proof must be 5 MB or smaller."
             : "The cancellation upload request is invalid.",
       });
     }
@@ -123,11 +125,14 @@ router.post("/", parseCancellationFiles, async (req, res) => {
   const reason = String(payload.reason || "").trim();
   const cancelledBy = req.authUser!.id;
   const bankDetails = payload.bank_details;
-  if (!isBookingId(bookingId) || !reason || !payload.quote_key) {
+  if (!isBookingId(bookingId) || !payload.quote_key) {
     return res.status(400).json({
       success: false,
-      message: "Select a booking, review its cancellation charges and enter a reason.",
+      message: "Select a booking and review its cancellation charges.",
     });
+  }
+  if (!cancellationReasons.has(reason)) {
+    return res.status(400).json({ success: false, message: "Select a valid cancellation reason." });
   }
   if (!bankDetails || typeof bankDetails !== "object" || Array.isArray(bankDetails)) {
     return res.status(400).json({
@@ -136,28 +141,23 @@ router.post("/", parseCancellationFiles, async (req, res) => {
     });
   }
 
-  const files = req.files as
-    | Record<string, Express.Multer.File[]>
-    | undefined;
-  const application = files?.application?.[0];
-  const passbook = files?.passbook?.[0];
-  if (!application || !passbook) {
+  const passbook = req.file;
+  if (!passbook) {
     return res.status(400).json({
       success: false,
-      message: "Cancellation application and passbook documents are required.",
+      message: "The passbook or bank proof is required.",
     });
   }
-  if (!isSupportedDocument(application) || !isSupportedDocument(passbook)) {
+  if (!isSupportedDocument(passbook)) {
     return res.status(400).json({
       success: false,
-      message: "Cancellation documents must be PDF, JPG or PNG files.",
+      message: "The bank proof must be a PDF, JPG or PNG file.",
     });
   }
 
   const client = await pool.connect();
   try {
     const documentKey = getDocumentEncryptionKey();
-    const encryptedApplication = encryptBookingDocument(application.buffer, documentKey);
     const encryptedPassbook = encryptBookingDocument(passbook.buffer, documentKey);
     const encryptedBankDetails = encryptBookingDocument(
       Buffer.from(JSON.stringify(bankDetails), "utf8"),
@@ -199,15 +199,13 @@ router.post("/", parseCancellationFiles, async (req, res) => {
         scheduled_check_in_at, cancelled_at, booking_person_name, room_details,
         total_amount, amount_paid, one_day_charge, rule_code, cancellation_rule,
         cancellation_charge, refund_amount, refund_status, refund_id,
-        application_document_name, application_document_type,
-        application_document_encrypted, application_document_iv, application_document_auth_tag,
         passbook_document_name, passbook_document_type,
         passbook_document_encrypted, passbook_document_iv, passbook_document_auth_tag,
         bank_details_encrypted, bank_details_iv, bank_details_auth_tag
       )
       VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-        $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31
+        $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26
       )
       `,
       [
@@ -215,8 +213,6 @@ router.post("/", parseCancellationFiles, async (req, res) => {
         quote.scheduled_check_in_at, quote.cancelled_at, quote.booking_person_name, quote.room_details,
         quote.total_amount, quote.amount_paid, quote.one_day_charge, quote.rule_code, quote.cancellation_rule,
         quote.cancellation_charge, quote.refund_amount, memo ? "PENDING" : "NOT_REQUIRED", memo?.refundId,
-        application.originalname, application.mimetype,
-        encryptedApplication.encryptedContent, encryptedApplication.iv, encryptedApplication.authTag,
         passbook.originalname, passbook.mimetype,
         encryptedPassbook.encryptedContent, encryptedPassbook.iv, encryptedPassbook.authTag,
         encryptedBankDetails.encryptedContent, encryptedBankDetails.iv, encryptedBankDetails.authTag,

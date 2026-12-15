@@ -32,12 +32,12 @@ const changed = {
 };
 const cancellation = {
   ...changed,
-  id: "cancel-1", refund_id: "refund-1", memo_number: "TEST-MEMO-1", refund_status: "PENDING",
-  cancellation_reason: "Travel plans changed", cancelled_at: "2026-12-14T07:30:15.000Z",
+  id: "cancel-1", memo_generated_at: "2026-12-14T07:31:13.000Z", refund_id: "refund-1", memo_number: "TEST-MEMO-1", refund_status: "PENDING",
+  cancellation_reason: "Guest is Willing to Vacate", cancelled_at: "2026-12-14T07:30:15.000Z",
 };
 const legacy = {
   ...cancellation, booking_id: "older", booking_reference: "OLD",
-  total_amount: null, scheduled_check_in_at: null, cancellation_rule: null, rule_code: null,
+  total_amount: null, scheduled_check_in_at: null, cancellation_rule: null, rule_code: null, cancellation_reason: "Travel plans changed",
 };
 const other = { ...booking, booking_id: "other", booking_reference: "TEST-02" };
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -49,6 +49,14 @@ async function waitFor(condition: () => unknown) {
   throw new Error("Timed out waiting for " + String(condition));
 }
 const posts: string[] = [];
+Object.defineProperty(window, "electronAPI", { value: {
+  scanBookingDocument: async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 12;
+    const encoded = canvas.toDataURL("image/jpeg").split(",")[1];
+    return { fileName: "scanned-bank-proof.jpg", mimeType: "image/jpeg", content: Uint8Array.from(atob(encoded), (byte) => byte.charCodeAt(0)) };
+  },
+} });
 const response = (result: unknown, status = 200) => Response.json(result, { status });
 window.fetch = async (input, init) => {
   const url = String(input);
@@ -58,6 +66,9 @@ window.fetch = async (input, init) => {
   if (url.endsWith("/quote")) return response({ quote });
   if (init?.method === "POST" && init.body instanceof FormData) {
     const payload = JSON.parse(String(init.body.get("payload")));
+    verify(payload.reason === cancellation.cancellation_reason, "wrong cancellation reason submitted");
+    verify(init.body.has("passbook") && !init.body.has("application"), "wrong documents submitted");
+    verify((init.body.get("passbook") as File).name === "scanned-bank-proof.jpg", "confirmed bank proof scan was not submitted");
     posts.push(payload.quote_key);
     await pause(100);
     return posts.length === 1
@@ -96,14 +107,35 @@ async function run() {
   fits();
   confirmButton()!.click();
   await pause(20);
-  verify(!posts.length && form().textContent?.includes("Enter the cancellation reason"), "missing reason accepted");
-  fill(form().querySelector("textarea")!, cancellation.cancellation_reason);
-  for (const file of form().querySelectorAll<HTMLInputElement>('input[type="file"]')) {
-    const transfer = new DataTransfer();
-    transfer.items.add(new File(["test"], "sample.pdf", { type: "application/pdf" }));
-    file.files = transfer.files;
-    file.dispatchEvent(new Event("change", { bubbles: true }));
-  }
+  verify(!posts.length && form().textContent?.includes("Select the cancellation reason"), "missing reason accepted");
+  const reasonPicker = form().querySelector("select")!;
+  verify(Array.from(reasonPicker.options).slice(1).map((option) => option.text).join("|") ===
+    "Guest is Willing to Vacate|Disciplinary / Misbehavioural Reason|Administrative Reason", "wrong reason order");
+  reasonPicker.value = cancellation.cancellation_reason;
+  reasonPicker.dispatchEvent(new Event("change", { bubbles: true }));
+  await pause(20);
+  confirmButton()!.click();
+  await pause(20);
+  verify(!posts.length && form().textContent?.includes("Upload the passbook or bank proof"), "missing bank proof accepted");
+  verify(form().querySelectorAll('input[type="file"]').length === 1 && !form().textContent?.includes("Cancellation Application"), "application upload still present");
+  const file = form().querySelector<HTMLInputElement>('input[type="file"]')!;
+  const view = form().querySelector<HTMLButtonElement>('[aria-label="View bank proof"]')!;
+  verify(Math.abs(file.getBoundingClientRect().top - reasonPicker.getBoundingClientRect().top) <= 1, "reason and bank proof are on different rows");
+  verify(view.disabled, "view available without a document");
+  const transfer = new DataTransfer();
+  transfer.items.add(new File(["test"], "sample.pdf", { type: "application/pdf" }));
+  file.files = transfer.files;
+  file.dispatchEvent(new Event("change", { bubbles: true }));
+  await waitFor(() => !view.disabled);
+  form().querySelector<HTMLButtonElement>('[aria-label="Scan bank proof"]')!.click();
+  await waitFor(() => document.querySelector(".booking-scan-dialog[open] img"));
+  [...document.querySelectorAll<HTMLButtonElement>(".booking-scan-dialog button")].find((button) => button.textContent === "Confirm Scan")!.click();
+  await waitFor(() => file.files?.[0]?.name === "scanned-bank-proof.jpg");
+  let viewedUrl = "";
+  const open = window.open;
+  window.open = () => ({ location: { replace: (url: string) => { viewedUrl = url; } } } as Window);
+  try { view.click(); } finally { window.open = open; }
+  verify(viewedUrl.startsWith("blob:"), "view did not open the attached bank proof");
   const inputs = form().querySelectorAll<HTMLInputElement>(".booking-cancellation-bank input");
   ["Test", "Bank", "Branch", "TEST0123456", "123456789"].forEach((value, index) => fill(inputs[index], value));
   await pause(50);
@@ -118,7 +150,7 @@ async function run() {
   verify(form().textContent?.includes("13:00:15 IST") && form().textContent?.includes(cancellation.cancellation_reason), "final receipt");
   verify(form().querySelector(".booking-cancellation-actions button"), "missing print action");
   const printable = document.querySelector(".cancellation-refund-printable")!;
-  for (const field of ["TEST-MEMO-1", "one day", "₹400.00", "₹100.00", "Travel plans changed"]) {
+  for (const field of ["TEST-MEMO-1", "13:01:13 IST", "one day", "₹400.00", "₹100.00", "Guest is Willing to Vacate"]) {
     verify(printable.textContent?.includes(field), "memo missing " + field);
   }
   select(0);
@@ -131,7 +163,7 @@ async function run() {
   verify(!confirmButton() && form().textContent?.includes("₹100.00"), "history is not read-only");
   select(1);
   await pause(60);
-  verify(!confirmButton() && form().textContent?.includes("Not recorded"), "legacy history");
+  verify(!confirmButton() && form().textContent?.includes("Not recorded") && form().textContent?.includes("Travel plans changed"), "legacy history");
   document.title = `CANCELLATION_PASS ${innerWidth}x${innerHeight}`;
 }
 run().catch((error) => { document.title = `CANCELLATION_ERROR ${error}`; });

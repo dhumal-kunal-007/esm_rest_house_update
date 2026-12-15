@@ -1,4 +1,5 @@
 import { acknowledgeOrClaimDirectStep } from "../services/receptionistBookingRequests.js";
+import { invoiceGeneratedAtSql } from "../services/invoiceGeneratedAt.js";
 import {
   Router,
   Request,
@@ -2942,7 +2943,8 @@ router.post(
             bi.invoice_type,
             bi.invoice_date,
             bi.amount,
-            bi.payment_id
+            bi.payment_id,
+            ${invoiceGeneratedAtSql} AS generated_at
           FROM booking_invoices bi
           INNER JOIN payments p
             ON p.id = bi.payment_id
@@ -2969,6 +2971,16 @@ router.post(
 
       const invoice =
         invoiceResult.rows[0];
+
+      if (booking.booking_reference.startsWith("DRAFT-")) {
+        const { rows: [balance] } = await client.query(`
+          SELECT COALESCE(SUM(p.amount), 0) >= bp.total_amount AS paid_in_full
+          FROM booking_pricing bp
+          LEFT JOIN payments p ON p.booking_id = bp.booking_id AND p.payment_status = $2
+          WHERE bp.booking_id = $1 GROUP BY bp.total_amount
+        `, [booking_id, successfulPaymentStatus]);
+        if (!balance?.paid_in_full) throw new Error("Record the full booking payment before confirming.");
+      }
 
       if (
         Number(invoice.amount) <= 0 ||
@@ -3572,7 +3584,7 @@ router.post(
          BOOKING STATUS
       =================================== */
 
-      await client.query(
+      const confirmedBooking = await client.query(
         `
         UPDATE bookings
         SET
@@ -3580,6 +3592,7 @@ router.post(
           updated_at =
             CURRENT_TIMESTAMP
         WHERE id = $1
+        RETURNING booking_reference, CURRENT_TIMESTAMP AS confirmed_at
         `,
         [booking_id]
       );
@@ -3602,7 +3615,7 @@ router.post(
             booking.id,
 
           booking_reference:
-            booking.booking_reference,
+            confirmedBooking.rows[0].booking_reference,
 
           booking_status:
             "ALLOTTED",
@@ -3630,10 +3643,14 @@ router.post(
             invoice.id,
 
           invoice_number:
-            invoice.invoice_number,
+            booking.booking_reference.startsWith("DRAFT-") ? confirmedBooking.rows[0].booking_reference : invoice.invoice_number,
 
           invoice_type:
             invoice.invoice_type,
+
+          generated_at: booking.booking_reference.startsWith("DRAFT-")
+            ? confirmedBooking.rows[0].confirmed_at
+            : invoice.generated_at,
 
           amount:
             invoice.amount,

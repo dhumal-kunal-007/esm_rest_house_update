@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { formatTime } from "../components/cancellationFormat";
+import { useEffect, useState } from "react";
 
 import "../App.css";
 import BrandLogo from "../components/BrandLogo";
@@ -24,6 +25,7 @@ export interface InvoiceData {
   invoiceNumber: string;
 
   invoiceDate: string;
+  generatedAt?: string | null;
 
   guestName: string;
 
@@ -99,6 +101,7 @@ interface InvoiceProps {
 
   generatedInvoice?: InvoiceData | null;
   printOnly?: boolean;
+  confirmed?: boolean;
 
   onBack: () => void;
 
@@ -219,6 +222,7 @@ function Invoice({
   accommodations,
   generatedInvoice = null,
   printOnly = false,
+  confirmed = false,
   onBack,
   onContinue,
   onContinueToRoomLock,
@@ -260,9 +264,21 @@ function Invoice({
 
   const [savingInvoicePdf, setSavingInvoicePdf] = useState(false);
   const [invoicePdfError, setInvoicePdfError] = useState("");
+  const [invoicePdfPath, setInvoicePdfPath] = useState("");
   const [savedInvoiceNumber, setSavedInvoiceNumber] = useState<string | null>(
     null
   );
+  const issuedNumber = generatedInvoice?.invoiceNumber;
+  const issuedReference = generatedInvoice?.bookingReference || bookingReference || bookingId;
+  useEffect(() => {
+    if (!confirmed || !issuedNumber || !window.electronAPI) return;
+    setSavingInvoicePdf(true);
+    void window.electronAPI.saveInvoicePdf(issuedNumber, issuedReference).then((result) => {
+      setInvoicePdfPath(result.filePath);
+      setSavedInvoiceNumber(issuedNumber);
+    }).catch((error: unknown) => setInvoicePdfError(error instanceof Error ? error.message : "Unable to save the invoice PDF."))
+      .finally(() => setSavingInvoicePdf(false));
+  }, [confirmed, issuedNumber, issuedReference]);
 
   /* =================================
      TRANSLATION
@@ -293,16 +309,18 @@ function Invoice({
       : tr("Credit Memo", "क्रेडिट मेमो");
 
   if (generatedInvoice) {
+    const draft = generatedInvoice.invoiceNumber.startsWith("DRAFT-");
     const saveInvoicePdf = async () => {
       if (!window.electronAPI) {
         throw new Error(
           "Invoice auto-save is available only in the ESM Rest House desktop app."
         );
       }
-      await window.electronAPI.saveInvoicePdf(
+      const result = await window.electronAPI.saveInvoicePdf(
         generatedInvoice.invoiceNumber,
         generatedInvoice.bookingReference || bookingReference || bookingId
       );
+      setInvoicePdfPath(result.filePath);
       setSavedInvoiceNumber(generatedInvoice.invoiceNumber);
     };
 
@@ -319,6 +337,7 @@ function Invoice({
       setSavingInvoicePdf(true);
       try {
         await saveInvoicePdf();
+        window.print();
       } catch (error) {
         console.error("Invoice PDF auto-save failed:", error);
         setInvoicePdfError(
@@ -328,7 +347,6 @@ function Invoice({
         );
       } finally {
         setSavingInvoicePdf(false);
-        window.print();
       }
     };
 
@@ -362,18 +380,20 @@ function Invoice({
         <section className="invoice-document-meta">
           <div>
             <span>{tr("Invoice No.", "इनव्हॉइस क्र.")}</span>
-            <strong>{generatedInvoice.invoiceNumber}</strong>
+            <strong>{draft ? "Pending confirmation" : generatedInvoice.invoiceNumber}</strong>
           </div>
           <div>
             <span>{tr("Invoice Date", "इनव्हॉइस तारीख")}</span>
             <strong>{formatDate(generatedInvoice.invoiceDate)}</strong>
+            {!draft && generatedInvoice.generatedAt && <>
+              <span>{tr("Generated at", "तयार केल्याची वेळ")}</span>
+              <strong>{formatTime(generatedInvoice.generatedAt)}</strong>
+            </>}
           </div>
           <div>
             <span>{tr("Booking Reference", "बुकिंग संदर्भ")}</span>
             <strong>
-              {bookingReference ||
-                generatedInvoice.bookingReference ||
-                "—"}
+              {draft ? "Pending confirmation" : generatedInvoice.bookingReference || bookingReference || "—"}
             </strong>
           </div>
         </section>
@@ -551,6 +571,14 @@ function Invoice({
       return <div className="invoice-issued-screen receptionist-resume-invoice-print">{printableInvoice}</div>;
     }
 
+    if (draft) return <main className="invoice-issued-screen invoice-draft-screen">
+      <div className="invoice-issued-toolbar">
+        <div><h1>Invoice Preview</h1><p>The final invoice is issued after booking confirmation.</p></div>
+        <button type="button" className="continue-booking-button" onClick={onContinueToRoomLock}>Continue to Room Lock</button>
+      </div>
+      {printableInvoice}
+    </main>;
+
     return (
       <main className="invoice-issued-screen">
         <div className="invoice-issued-toolbar">
@@ -565,7 +593,7 @@ function Invoice({
               )}
             </h1>
             <p>
-              {tr(
+              {confirmed ? "Booking confirmed. Print the invoice or continue to check-in." : tr(
                 "The invoice number is final. Print or save a copy before continuing to room locking.",
                 "इनव्हॉइस क्रमांक निश्चित आहे. रूम लॉककडे जाण्यापूर्वी प्रत प्रिंट किंवा सेव्ह करा."
               )}
@@ -606,7 +634,7 @@ function Invoice({
             >
               {savingInvoicePdf
                 ? tr("SAVING INVOICE PDF…", "इनव्हॉइस PDF सेव्ह होत आहे…")
-                : tr("CONTINUE TO ROOM LOCK →", "रूम लॉककडे पुढे →")}
+                : confirmed ? "Continue to Check-in" : tr("CONTINUE TO ROOM LOCK →", "रूम लॉककडे पुढे →")}
             </button>
           </div>
         </div>
@@ -616,6 +644,7 @@ function Invoice({
             {invoicePdfError}
           </p>
         )}
+        {invoicePdfPath && <p role="status" className="invoice-screen-only">Invoice saved to {invoicePdfPath}</p>}
 
         {printableInvoice}
       </main>

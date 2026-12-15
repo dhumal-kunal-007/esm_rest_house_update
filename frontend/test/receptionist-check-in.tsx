@@ -96,7 +96,7 @@ window.fetch = async (input, init) => {
     ...checkedInGuests.at(-1), checkout_id: "hall-checkout", check_out_time: "2026-01-02T12:00:00+05:30",
   }]);
   if (url.endsWith("/bills/generate")) return Response.json({
-    bill: { id: "hall-bill", booking_id: "hall-booking", bill_number: "00123456", room_charges: 100, total_amount: 100 },
+    bill: { id: "hall-bill", booking_id: "hall-booking", bill_number: "00123456", generated_at: "2026-01-02T07:06:39.000Z", room_charges: 100, total_amount: 100 },
     details: { booking_reference: "HALL-001", room_number: "HALL", accommodation_type: "HALL", accommodation_units: 2,
       accommodation_rate_details: [
         { room_number: "HALL", bed_number: 1, guest_name: "Hall guest one", check_in_at: "01/01/2026 09:05:12 AM", check_out_at: "02/01/2026 10:25:20 AM" },
@@ -453,7 +453,17 @@ async function run() {
   await click(".receptionist-static-actions button", "Process refund");
   await click("button", "CALCULATE REFUND");
   await click("button", "I confirm that the refund memo");
+  let savedMemoText: string | undefined;
+  Object.defineProperty(window, "electronAPI", { configurable: true, value: {
+    saveRefundMemoPdf: async () => {
+      savedMemoText = document.querySelector(".refund-memo-print-document")?.textContent ?? undefined;
+    },
+  } });
   await click("button", "SAVE REFUND MEMO & CONTINUE");
+  Reflect.deleteProperty(window, "electronAPI");
+  if (!savedMemoText?.includes("Generated at") || !savedMemoText.includes("IST")) {
+    throw new Error("Saved checkout refund memo is missing the generation time");
+  }
   if (!status().includes("Refund memo approved") || checkoutRequests.length !== 2) {
     throw new Error("Memo approval should return to the selected bed before checkout");
   }
@@ -468,6 +478,9 @@ async function run() {
   await pause();
   await click("button", "RESUME BILL");
   await pause();
+  if (!document.querySelector(".final-bill-title")?.textContent?.includes("12:36:39 IST")) {
+    throw new Error("The printable final bill is missing the generation time");
+  }
   const bedStays = [...document.querySelectorAll(".final-bill-stay-entry")].map((entry) => entry.textContent ?? "");
   if (bedStays.length !== 2 || !bedStays[0].includes("Bed 1") || !bedStays[0].includes("10:25:20 AM") ||
       !bedStays[1].includes("Bed 2") || !bedStays[1].includes("09:35:23 AM") || !bedStays[1].includes("11:05:11 AM")) {

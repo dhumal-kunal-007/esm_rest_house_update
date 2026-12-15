@@ -6,7 +6,18 @@ import {
   buildLiveDailyReportSnapshot,
   getUpcomingAdvanceBookings,
   persistDailyReportSnapshot,
+  withDailyOccupancyCounts,
 } from "../services/dailyReport.js";
+import {
+  getRoomFinancialPeriodRange,
+  getRoomFinancialReport,
+  type RoomFinancialPeriod,
+} from "../services/roomFinancialReport.js";
+import {
+  getCurrentIndianFinancialYearStart,
+  getFinancialYearRange,
+  getFinancialYearReport,
+} from "../services/financialYearReport.js";
 
 const router = Router();
 
@@ -381,6 +392,8 @@ router.get("/summary", async (req, res) => {
           )
         ) AS can_delete,
         CASE
+          WHEN $2 = 'RECEPTIONIST' AND b.booking_status IN ('ALLOTTED', 'CHECKED_IN', 'CHECKED_OUT') AND latest_invoice.id IS NOT NULL
+            THEN 'CONFIRMED'
           WHEN COALESCE(accepted.requires_authority, FALSE)
             AND b.approval_status = 'PENDING'
             AND accepted.accepted_guest_count = b.number_of_guests
@@ -1142,10 +1155,11 @@ router.get("/daily-report", async (req, res) => {
     );
 
     const snapshot =
-      savedResult.rows[0]?.snapshot ??
-      (reportDue
-        ? await persistDailyReportSnapshot(normalizedReportDate, reportType)
-        : await buildLiveDailyReportSnapshot(reportDate, reportType));
+      savedResult.rows[0]?.snapshot
+        ? await withDailyOccupancyCounts(savedResult.rows[0].snapshot)
+        : reportDue
+          ? await persistDailyReportSnapshot(normalizedReportDate, reportType)
+          : await buildLiveDailyReportSnapshot(reportDate, reportType);
 
     const { feedback, ...reportData } = snapshot;
     const upcomingAdvanceBookings =
@@ -1162,6 +1176,82 @@ router.get("/daily-report", async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Unable to load the daily report.",
+    });
+  }
+});
+
+router.get("/room-financial-report", async (req, res) => {
+  const requestedPeriod = String(req.query.period ?? "").toUpperCase();
+  if (!["WEEKLY", "MONTHLY", "ANNUAL"].includes(requestedPeriod)) {
+    return res.status(400).json({
+      success: false,
+      message: "Report period must be weekly, monthly, or annual.",
+    });
+  }
+
+  const periodType = requestedPeriod as RoomFinancialPeriod;
+  const reportDate = periodType === "ANNUAL"
+    ? undefined
+    : String(req.query.date ?? "");
+  const yearValue = String(req.query.start_year ?? "");
+  const financialYearStart = periodType === "ANNUAL" && /^\d{4}$/.test(yearValue)
+    ? Number(yearValue)
+    : undefined;
+
+  try {
+    getRoomFinancialPeriodRange(periodType, reportDate, financialYearStart);
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Invalid report period.",
+    });
+  }
+
+  try {
+    const report = await getRoomFinancialReport(
+      periodType,
+      reportDate,
+      financialYearStart
+    );
+    return res.json({ success: true, ...report });
+  } catch (error) {
+    console.error("Room financial report load error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load the room financial report.",
+    });
+  }
+});
+
+router.get("/financial-year-report", async (req, res) => {
+  const rawYear = req.query.start_year;
+  if (rawYear !== undefined && (typeof rawYear !== "string" || !/^\d{4}$/.test(rawYear))) {
+    return res.status(400).json({
+      success: false,
+      message: "Financial year must be a four-digit start year.",
+    });
+  }
+
+  const financialYearStart = rawYear === undefined
+    ? getCurrentIndianFinancialYearStart()
+    : Number(rawYear);
+  try {
+    getFinancialYearRange(financialYearStart);
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Invalid financial year.",
+    });
+  }
+
+  try {
+    const report = await getFinancialYearReport(financialYearStart);
+    return res.json({ success: true, ...report });
+  } catch (error) {
+    console.error("Financial year report load error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load the financial year report.",
     });
   }
 });

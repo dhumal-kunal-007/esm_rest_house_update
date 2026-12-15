@@ -315,10 +315,17 @@ async function createPdfFromHtml(outputPath, html, description) {
   }
 }
 
-async function createPdf(event, outputPath, description, includeContent = false) {
+async function createPdf(
+  event,
+  outputPath,
+  description,
+  includeContent = false,
+  pageSize
+) {
   const pdf = await event.sender.printToPDF({
     printBackground: true,
     preferCSSPageSize: true,
+    ...(pageSize ? { pageSize } : {}),
   });
 
   if (pdf.length < 1024 || pdf.subarray(0, 5).toString() !== "%PDF-") {
@@ -448,7 +455,13 @@ ipcMain.handle("pdf:save-printable", async (event, category, fileName) => {
     }
   }
 
-  return createPdf(event, outputPath, "printable document");
+  return createPdf(
+    event,
+    outputPath,
+    "printable document",
+    false,
+    category === "reports" ? "A4" : undefined
+  );
 });
 
 ipcMain.handle("pdf:save-report-html", async (_event, fileName, html) => {
@@ -659,8 +672,8 @@ try {
   }
 });
 
-ipcMain.handle("invoice:save-pdf", async (event, invoiceNumber, bookingReference) => {
-  if (typeof invoiceNumber !== "string" || !/^\d{8}$/.test(invoiceNumber)) {
+ipcMain.handle("invoice:save-pdf", async (event, invoiceNumber, bookingReference, copyId) => {
+  if (typeof invoiceNumber !== "string" || !/^(?:\d{8}|ESM-\d{12,46})$/.test(invoiceNumber)) {
     throw new Error("A valid invoice number is required to save the invoice PDF.");
   }
 
@@ -672,13 +685,16 @@ ipcMain.handle("invoice:save-pdf", async (event, invoiceNumber, bookingReference
     if (typeof bookingReference !== "string" || !/^[A-Z0-9_-]{1,80}$/i.test(bookingReference)) {
       throw new Error("A valid booking reference is required to save the invoice PDF.");
     }
-    const bookingDirectory = path.join(outputDirectory, sanitizePdfFileName(bookingReference));
-    return createPdf(event, path.join(bookingDirectory, `${invoiceNumber}.pdf`), "invoice");
+    if (copyId !== undefined && (typeof copyId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(copyId))) {
+      throw new Error("A valid invoice ID is required to save this copy.");
+    }
+    const filename = copyId ? `${invoiceNumber}-${copyId}.pdf` : `${invoiceNumber}.pdf`;
+    return createPdf(event, path.join(outputDirectory, filename), "invoice");
   }
   let outputPath = path.join(outputDirectory, `${invoiceNumber}.pdf`);
   try {
     await fs.access(outputPath);
-    outputPath = path.join(outputDirectory, "Fresh Start", `${invoiceNumber}.pdf`);
+    outputPath = path.join(outputDirectory, `${invoiceNumber}-copy.pdf`);
   } catch (error) {
     if (error.code !== "ENOENT") {
       throw error;
@@ -689,7 +705,7 @@ ipcMain.handle("invoice:save-pdf", async (event, invoiceNumber, bookingReference
 });
 
 ipcMain.handle("bill:save-pdf", async (event, billNumber, includeContent) => {
-  if (typeof billNumber !== "string" || !/^\d{8}$/.test(billNumber)) {
+  if (typeof billNumber !== "string" || !/^(?:\d{8}|ESM-\d{12,46})$/.test(billNumber)) {
     throw new Error("A valid bill number is required to save the bill PDF.");
   }
 
@@ -697,10 +713,11 @@ ipcMain.handle("bill:save-pdf", async (event, billNumber, includeContent) => {
     "bills",
     "C:\\ESM_INVOICE"
   );
-  let outputPath = path.join(outputDirectory, `${billNumber}.pdf`);
+  const filename = billNumber.startsWith("ESM-") ? `Final Bill-${billNumber}.pdf` : `${billNumber}.pdf`;
+  let outputPath = path.join(outputDirectory, filename);
   try {
     await fs.access(outputPath);
-    outputPath = path.join(outputDirectory, "Fresh Start", `${billNumber}.pdf`);
+    outputPath = path.join(outputDirectory, "Fresh Start", filename);
   } catch (error) {
     if (error.code !== "ENOENT") {
       throw error;

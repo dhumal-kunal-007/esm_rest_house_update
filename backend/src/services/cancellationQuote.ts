@@ -122,6 +122,7 @@ export async function cancellationHistory(db: Database, bookingId?: string) {
            bc.cancellation_reason, bc.total_amount, bc.amount_paid, bc.one_day_charge,
            bc.rule_code, bc.cancellation_rule, bc.cancellation_charge, bc.refund_amount,
            bc.refund_id, memo.memo_number,
+           memo.created_at AT TIME ZONE 'Asia/Kolkata' AS memo_generated_at,
            CASE WHEN rf.refund_status = 'PROCESSED' THEN 'PROCESSED'
                 WHEN rf.refund_status = 'CANCELLED' THEN 'FAILED'
                 ELSE bc.refund_status END AS refund_status

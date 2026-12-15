@@ -1,4 +1,5 @@
 import { pool } from "../config/db.js";
+import { isBillNumber } from "./bookingReference.js";
 import {
   decryptBookingDocument,
   encryptBookingDocument,
@@ -57,7 +58,7 @@ export async function getCheckoutBillPdf(
   const content = decryptBookingDocument(
     bill.bill_pdf_encrypted, bill.bill_pdf_iv, bill.bill_pdf_auth_tag, getDocumentEncryptionKey()
   );
-  if (!isCheckoutBillPdf(content) || !/^\d{8}$/.test(bill.bill_number)) {
+  if (!isCheckoutBillPdf(content) || !isBillNumber(bill.bill_number)) {
     throw new Error("Invalid checkout bill attachment.");
   }
   return { filename: `Checkout-Bill-${bill.bill_number}.pdf`, content };

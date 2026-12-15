@@ -1,3 +1,4 @@
+import { invoiceGeneratedAtSql } from "../services/invoiceGeneratedAt.js";
 import { randomUUID } from "node:crypto";
 import { Router, type RequestHandler } from "express";
 import type { PoolClient } from "pg";
@@ -798,42 +799,7 @@ router.post("/", parseBookingFiles, async (req, res) => {
            GENERATE BOOKING REFERENCE
         ========================================= */
 
-        const referenceResult =
-            await client.query(`
-                SELECT
-                    COALESCE(
-                        MAX(
-                            CAST(
-                                SUBSTRING(
-                                    booking_reference
-                                    FROM '[0-9]+$'
-                                ) AS INTEGER
-                            )
-                        ),
-                        0
-                    ) + 1 AS next_number
-                FROM bookings
-                WHERE booking_reference LIKE
-                    'ESM-' ||
-                    EXTRACT(
-                        YEAR FROM CURRENT_DATE
-                    )::TEXT ||
-                    '-%';
-            `);
-
-        const nextNumber =
-            Number(
-                referenceResult.rows[0]
-                    .next_number
-            );
-
-        const year =
-            new Date().getFullYear();
-
-        const bookingReference =
-            `ESM-${year}-${String(
-                nextNumber
-            ).padStart(5, "0")}`;
+        const bookingReference = `DRAFT-${randomUUID().replaceAll("-", "").slice(0, 24)}`;
 
         /* =========================================
            CREATE BOOKING
@@ -2485,6 +2451,9 @@ router.get("/:bookingId/resume", async (req, res) => {
         const isApprovedPendingWorkflow =
             booking.booking_status === "PENDING_APPROVAL" &&
             booking.approval_status === "APPROVED";
+        const canViewConfirmedInvoice = req.query.receptionist_dashboard === "1" &&
+            ["RECEPTIONIST", "ADMIN"].includes(req.authUser?.role ?? "") &&
+            ["ALLOTTED", "CHECKED_IN", "CHECKED_OUT"].includes(booking.booking_status);
         const canContinueApprovedWorkflow =
             isApprovedPendingWorkflow &&
             ["ADMIN", "RECEPTIONIST"].includes(
@@ -2494,7 +2463,7 @@ router.get("/:bookingId/resume", async (req, res) => {
         if (
             booking.created_by !== userId &&
             req.authUser?.role !== "ADMIN" &&
-            !canContinueApprovedWorkflow
+            !canContinueApprovedWorkflow && !canViewConfirmedInvoice
         ) {
             return res.status(403).json({
                 success: false,
@@ -2504,7 +2473,7 @@ router.get("/:bookingId/resume", async (req, res) => {
 
         if (
             !isAwaitingApproval &&
-            !isApprovedPendingWorkflow
+            !isApprovedPendingWorkflow && !canViewConfirmedInvoice
         ) {
             return res.status(409).json({
                 success: false,
@@ -2628,21 +2597,22 @@ router.get("/:bookingId/resume", async (req, res) => {
             ? await pool.query(
                 `
                 SELECT
-                    booking_invoices.id,
-                    booking_invoices.booking_id,
-                    booking_invoices.invoice_number,
-                    booking_invoices.invoice_type,
-                    booking_invoices.invoice_date::TEXT AS invoice_date,
-                    booking_invoices.amount,
-                    booking_invoices.payment_id,
+                    bi.id,
+                    bi.booking_id,
+                    bi.invoice_number,
+                    bi.invoice_type,
+                    bi.invoice_date::TEXT AS invoice_date,
+                    bi.amount,
+                    bi.payment_id,
+                    ${invoiceGeneratedAtSql} AS generated_at,
                     payments.payment_method,
                     payments.transaction_number,
                     payments.payment_date::TEXT AS payment_date
-                FROM booking_invoices
+                FROM booking_invoices bi
                 INNER JOIN payments
-                    ON payments.id = booking_invoices.payment_id
-                WHERE booking_invoices.payment_id = $1
-                ORDER BY booking_invoices.created_at DESC
+                    ON payments.id = bi.payment_id
+                WHERE bi.payment_id = $1
+                ORDER BY bi.created_at DESC
                 LIMIT 1
                 `,
                 [payment.id]
@@ -2672,7 +2642,8 @@ router.get("/:bookingId/resume", async (req, res) => {
         const hasOutstandingBalance = req.authUser?.role === "RECEPTIONIST" && payment && pricing &&
             Math.round(Number(payment.total_paid) * 100) < Math.round(Number(pricing.totalAmount) * 100);
 
-        const currentStep = awaitingAuthority ? "AWAITING_APPROVAL" : isApprovedPendingWorkflow
+        const currentStep = canViewConfirmedInvoice ? (invoice && pricing ? "CONFIRMED" : null)
+            : awaitingAuthority ? "AWAITING_APPROVAL" : isApprovedPendingWorkflow
             ? acceptedCount !== Number(booking.number_of_guests) ||
                 !pricing
                 ? null
@@ -2701,6 +2672,14 @@ router.get("/:bookingId/resume", async (req, res) => {
             });
         }
 
+        const invoiceCopies = canViewConfirmedInvoice ? await pool.query(`
+            SELECT bi.id, bi.invoice_number, bi.invoice_type, bi.invoice_date::text, bi.amount,
+                   ${invoiceGeneratedAtSql} AS generated_at,
+                   p.id AS payment_id, p.payment_method, p.payment_date::text, p.transaction_number, p.remarks
+            FROM booking_invoices bi JOIN payments p ON p.id = bi.payment_id
+            WHERE bi.booking_id = $1 ORDER BY p.created_at DESC, p.id DESC
+        `, [booking.id]) : null;
+
         return res.json({
             success: true,
             booking: {
@@ -2725,6 +2704,7 @@ router.get("/:bookingId/resume", async (req, res) => {
             pricing,
             payment,
             invoice,
+            invoice_copies: invoiceCopies?.rows,
         });
     } catch (error) {
         console.error("Booking resume error:", error);

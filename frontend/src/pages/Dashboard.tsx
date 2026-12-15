@@ -26,6 +26,7 @@ interface DashboardProps {
   onApprovals: () => void;
   onLostAndFound: () => void;
   onDailyReport: () => void;
+  onFinancialReport: () => void;
 }
 
 interface DashboardSummary {
@@ -171,6 +172,7 @@ function Dashboard({
   onApprovals,
   onLostAndFound,
   onDailyReport,
+  onFinancialReport,
 }: DashboardProps) {
   const {
     language,
@@ -1476,6 +1478,25 @@ function Dashboard({
                 <b>→</b>
               </button>
 
+              <button
+                type="button"
+                className="dashboard-action action-blue"
+                onClick={onFinancialReport}
+              >
+                <span className="action-symbol">FR</span>
+                <span>
+                  <strong>
+                    {language === "mr" ? "आर्थिक अहवाल" : "Financial Report"}
+                  </strong>
+                  <small>
+                    {language === "mr"
+                      ? "आर्थिक वर्षानुसार जमा आणि परतावे"
+                      : "Receipts and refunds by financial year"}
+                  </small>
+                </span>
+                <b>→</b>
+              </button>
+
               {/* NEW BOOKING */}
 
               {canCreateBookings && (
@@ -2354,7 +2375,7 @@ function Dashboard({
 
                       <span className="booking-reference">
                         {
-                          booking.booking_reference
+                          booking.booking_reference.startsWith("DRAFT-") ? "Pending confirmation" : booking.booking_reference
                         }
                       </span>
 

@@ -3,6 +3,7 @@ import "../App.css";
 import "./BookingCancellation.css";
 import { apiFetch } from "../api";
 import type { User } from "../App";
+import BookingDocumentScan from "../components/BookingDocumentScan";
 import CancellationMemoButton, { type CancellationRecord } from "../components/CancellationMemoButton";
 import { formatMoney, formatTime } from "../components/cancellationFormat";
 
@@ -34,6 +35,11 @@ interface BookingCancellationProps {
 }
 
 const endpoint = "http://localhost:5000/api/booking-cancellations";
+const cancellationReasons = [
+  "Guest is Willing to Vacate",
+  "Disciplinary / Misbehavioural Reason",
+  "Administrative Reason",
+];
 
 const formatDate = (value: string) => {
   const [year, month, day] = value.slice(0, 10).split("-");
@@ -64,7 +70,7 @@ function Summary({ details, preview = false }: { details: CancellationDetails; p
 function CancellationReceipt({ record }: { record: CancellationRecord }) {
   return (
     <>
-      <h2>Booking Cancelled <small>Booking ID {record.booking_id}</small></h2>
+      <h2>Booking Cancelled</h2>
       <Summary details={record} />
       <h3>Cancellation Reason</h3>
       <p className="cancellation-record-reason">{record.cancellation_reason}</p>
@@ -101,7 +107,6 @@ function CancellationForm({
 }: CancellationFormProps) {
   const [quote, setQuote] = useState<CancellationQuote | null>(null);
   const [reason, setReason] = useState("");
-  const [application, setApplication] = useState<File | null>(null);
   const [passbook, setPassbook] = useState<File | null>(null);
   const [bankDetails, setBankDetails] = useState(emptyBankDetails);
   const [error, setError] = useState("");
@@ -140,12 +145,12 @@ function CancellationForm({
 
   const cancelBooking = async () => {
     if (!quote || submitting.current) return;
-    if (!reason.trim()) {
-      setError("Enter the cancellation reason.");
+    if (!cancellationReasons.includes(reason)) {
+      setError("Select the cancellation reason.");
       return;
     }
-    if (!application || !passbook) {
-      setError("Upload the cancellation application and passbook.");
+    if (!passbook) {
+      setError("Upload the passbook or bank proof.");
       return;
     }
     if (!validBankDetails) {
@@ -158,14 +163,13 @@ function CancellationForm({
     setError("");
     try {
       const formData = new FormData();
-      formData.append("application", application);
       formData.append("passbook", passbook);
       formData.append(
         "payload",
         JSON.stringify({
           booking_id: booking.booking_id,
           quote_key: quote.quote_key,
-          reason: reason.trim(),
+          reason,
           cancelled_by: user.id,
           bank_details: {
             accountHolder: bankDetails.accountHolder.trim(),
@@ -210,39 +214,42 @@ function CancellationForm({
     ) : <p role="status">Calculating cancellation charges…</p>;
   }
 
+  const viewBankProof = () => {
+    if (!passbook) return;
+    const viewer = window.open("about:blank", "_blank");
+    if (!viewer) {
+      setError("Allow pop-ups to view the bank proof.");
+      return;
+    }
+    const url = URL.createObjectURL(passbook);
+    viewer.opener = null;
+    viewer.location.replace(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+
   return (
     <>
-      <h2>Cancellation Details <small>Booking ID {booking.booking_id}</small></h2>
+      <h2>Cancellation Details</h2>
       <Summary details={quote} preview />
-      <label>
-        Cancellation Reason *
-        <textarea
-          rows={2}
-          disabled={saving}
-          value={reason}
-          onChange={(event) => setReason(event.target.value)}
-          placeholder="Enter cancellation reason"
-        />
-      </label>
-      <p className="cancellation-print-reason">Cancellation Reason · {reason.trim() || "—"}</p>
       <fieldset disabled={saving} className="booking-cancellation-documents">
         <label>
-          Cancellation Application *
-          <input
-            type="file"
-            accept="application/pdf,image/jpeg,image/png"
-            onChange={(event) => setApplication(event.target.files?.[0] ?? null)}
-          />
+          Cancellation Reason *
+          <select required value={reason} onChange={(event) => setReason(event.target.value)}>
+            <option value="" disabled>Select cancellation reason</option>
+            {cancellationReasons.map((option) => <option key={option}>{option}</option>)}
+          </select>
         </label>
-        <label>
-          Passbook / Bank Proof *
-          <input
-            type="file"
-            accept="application/pdf,image/jpeg,image/png"
-            onChange={(event) => setPassbook(event.target.files?.[0] ?? null)}
-          />
-        </label>
+        <div className="cancellation-bank-proof">
+          <label htmlFor="cancellation-bank-proof">Passbook / Bank Proof *</label>
+          <div className="cancellation-bank-proof-controls">
+            <input id="cancellation-bank-proof" type="file" accept="application/pdf,image/jpeg,image/png"
+              onChange={(event) => setPassbook(event.target.files?.[0] ?? null)} />
+            <BookingDocumentScan target="bank proof" inputId="cancellation-bank-proof" disabled={saving} onConfirm={setPassbook} />
+            <button type="button" className="secondary-action" aria-label="View bank proof" disabled={!passbook} onClick={viewBankProof}>View</button>
+          </div>
+        </div>
       </fieldset>
+      <p className="cancellation-print-reason">Cancellation Reason · {reason || "—"}</p>
 
       <fieldset disabled={saving} className="booking-cancellation-bank">
         <legend>Refund Bank Details</legend>
