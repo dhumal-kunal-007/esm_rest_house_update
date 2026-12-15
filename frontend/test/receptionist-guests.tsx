@@ -32,7 +32,9 @@ window.fetch = async (input, init) => {
     const matched = init?.method === "POST" && JSON.parse(String(init.body)).aadhaar_number === savedApplicant.aadhaar_number;
     result = { serviceMember: matched ? savedApplicant : null, guests: [] };
   } else if (url.endsWith("/family-profiles?service_number=WIDOW-TEST")) {
-    result = { serviceMember: { ...savedApplicant, service_number: "WIDOW-TEST" }, guests: [] };
+    result = { serviceMember: { ...savedApplicant, service_number: "WIDOW-TEST" }, guests: [{
+      id: "legacy-wife", guest_name: "Saved Spouse", guest_category: "FEMALE", gender: "FEMALE", relationship: "WIFE",
+    }] };
   }
   return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });
 };
@@ -90,16 +92,29 @@ async function run() {
   });
   const noPageScroll = () => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight;
   await pause(400);
-  checks.locked = add().disabled && guestCount() === 1;
+  checks.locked = !add() && guestCount() === 1;
   const guestTable = document.querySelector<HTMLElement>(".receptionist-occupant-table")!;
   const firstGuest = guestTable.querySelector<HTMLElement>(".receptionist-occupant-row:not(.header)")!;
   const scanButton = firstGuest.querySelector<HTMLButtonElement>(".booking-scan-button")!;
   checks.scanFitsWithoutScrolling = guestTable.scrollHeight <= guestTable.clientHeight &&
     scanButton.getBoundingClientRect().bottom <= firstGuest.getBoundingClientRect().bottom + 1;
-  add().click(); await pause(25);
+  add()?.click(); await pause(25);
   checks.lockedClickIgnored = guestCount() === 1;
   await selectRoom(0, "AC 1");
-  checks.unlocked = !add().disabled;
+  checks.roomRowsMatchCapacity = !add() && guestCount() === 3 && !field("Occupant 1 name").disabled;
+  const relationship = (index: number) => field(`Occupant ${index} relationship`) as HTMLSelectElement;
+  const unavailable = (index: number, option: string) => relationship(index).querySelector<HTMLOptionElement>(`option[value="${option}"]`)?.disabled;
+  checks.relationshipOrder = Array.from(relationship(1).options).slice(1).map((option) => option.text).join(",") === "Self,Spouse,Mother,Father,Child,Guest";
+  let uniqueRelationships = true;
+  for (const option of ["SELF", "SPOUSE", "MOTHER", "FATHER"]) {
+    value(relationship(1), option); await pause(20);
+    uniqueRelationships &&= unavailable(2, option) === true && unavailable(1, option) === false;
+    value(relationship(1), ""); await pause(20);
+    uniqueRelationships &&= unavailable(2, option) === false;
+  }
+  checks.uniqueRelationshipsReleaseOnChange = uniqueRelationships;
+  document.querySelector<HTMLButtonElement>('[aria-label="Clear occupant 1"]')?.click();
+  await pause(20);
   const invoiceAction = () => [...document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button")]
     .find((button) => button.textContent === "Generate Invoice")!;
   const book = invoiceAction();
@@ -118,17 +133,13 @@ async function run() {
   await pause(30);
   checks.roomBookingUsesApplicantCategory = !field("Occupant 1 occupancy category");
   const initialPanelRects = panelRects();
-  await appendUntil(3);
-  value(field("Occupant 1 name"), "Alpha"); value(field("Occupant 2 name"), "Beta"); value(field("Occupant 3 name"), "Gamma");
-  upload(field("Occupant 1 ID document") as HTMLInputElement, "alpha.pdf"); upload(field("Occupant 3 ID document") as HTMLInputElement, "gamma.pdf");
+  value(field("Occupant 1 name"), "Alpha"); value(field("Occupant 2 name"), "Gamma"); value(field("Occupant 3 name"), "Temporary");
+  upload(field("Occupant 1 ID document") as HTMLInputElement, "alpha.pdf"); upload(field("Occupant 2 ID document") as HTMLInputElement, "gamma.pdf");
   await pause(30);
-  await appendUntil(4);
-  checks.beyondRoomCapacity = guestCount() === 4 && !add().disabled && noCapacityWarning();
-  checks.addPreservesDetailsAndDocuments = field("Occupant 1 name").value === "Alpha" && field("Occupant 2 name").value === "Beta" && field("Occupant 3 name").value === "Gamma" && (field("Occupant 1 ID document") as HTMLInputElement).files?.[0]?.name === "alpha.pdf" && (field("Occupant 3 ID document") as HTMLInputElement).files?.[0]?.name === "gamma.pdf";
-  document.querySelector<HTMLButtonElement>('[aria-label="Remove occupant 4"]')!.click(); await pause(30);
-  document.querySelector<HTMLButtonElement>('[aria-label="Remove occupant 2"]')!.click(); await pause(60);
-  checks.removalPreservesDocuments = guestCount() === 2 && field("Occupant 2 name").value === "Gamma" && (field("Occupant 1 ID document") as HTMLInputElement).files?.[0]?.name === "alpha.pdf" && (field("Occupant 2 ID document") as HTMLInputElement).files?.[0]?.name === "gamma.pdf";
-  checks.canAddAfterRemoval = !add().disabled;
+  document.querySelector<HTMLButtonElement>('[aria-label="Clear occupant 3"]')!.click(); await pause(60);
+  checks.clearPreservesRoomCapacityAndOtherDocuments = guestCount() === 3 && !field("Occupant 3 name").value &&
+    (field("Occupant 1 ID document") as HTMLInputElement).files?.[0]?.name === "alpha.pdf" &&
+    (field("Occupant 2 ID document") as HTMLInputElement).files?.[0]?.name === "gamma.pdf";
 
   value(applicant("Service / Registration"), "TEST123"); value(applicant("Rank"), "Test"); value(applicant("Full Name"), "Applicant"); value(applicant("Mobile"), "9876543210"); value(applicant("Aadhaar"), "123456789012");
   await pause(20);
@@ -170,6 +181,24 @@ async function run() {
   book.click(); await pause(100);
   checks.bookingPayload = submitted?.booking.guests.length === 2 && submitted.booking.guests[1].name === "Gamma" && submitted.booking.guests[1].document?.name === "gamma.pdf" && submitted.booking.guests[1].relationshipProofType === "AADHAAR CARD" && submitted.booking.guests[1].relationshipProofNumber === "123456789013";
   checks.cashAmountIsSubmitted = submitted?.details.cashAmountReceived === 75;
+  value(applicant("Children Below 12"), "1"); await pause(45);
+  checks.childCountAddsDedicatedRow = guestCount() === 4 && field("Occupant 4 relationship").value === "CHILD";
+  value(relationship(1), "CHILD"); value(relationship(2), "CHILD"); await pause(25);
+  checks.extraChildDoesNotConsumeRelationshipSlot = unavailable(3, "CHILD") === false;
+  value(relationship(1), "SELF"); value(relationship(2), "GUEST"); await pause(25);
+  value(field("Occupant 4 name"), "Child Guest"); value(field("Occupant 4 age"), "12");
+  value(field("Occupant 4 gender"), "FEMALE"); value(field("Occupant 4 aadhaar"), "123456789014");
+  value(field("Occupant 4 mobile"), "9876543210");
+  upload(field("Occupant 4 ID document") as HTMLInputElement, "child.pdf");
+  await pause(35);
+  book.click(); await pause(60);
+  checks.childAgeMustBeUnderTwelve = field("Occupant 4 age").getAttribute("aria-invalid") === "true" && submitted?.booking.guests.length === 2;
+  document.querySelector<HTMLButtonElement>(".receptionist-booking-validation[open] button")!.click();
+  value(field("Occupant 4 age"), "11"); await pause(35);
+  book.click(); await pause(60);
+  checks.childIsSubmittedAlongsideOccupiedRows = submitted?.booking.guests.length === 3 &&
+    submitted.booking.guests[2].gender === "CHILD" && submitted.booking.guests[2].actualGender === "FEMALE";
+  value(applicant("Children Below 12"), "0"); await pause(35);
 
   const openScan = async (target: string) => {
     document.querySelector<HTMLButtonElement>(`[aria-label="Scan ${target}"]`)!.click();
@@ -274,6 +303,19 @@ async function run() {
   checks.hallRentUsesEachCategory = dailyRent() === `₹${100 + 220 + (guestCount() - 2) * 150}`;
   await appendUntil(35);
   const hallCount = guestCount();
+  let limitedRelationships = true;
+  for (const option of ["CHILD", "GUEST"]) {
+    for (const index of [9, 10, 11, 12]) value(relationship(index), "");
+    await pause(20);
+    for (const index of [9, 10, 11]) value(relationship(index), option);
+    await pause(25);
+    limitedRelationships &&= [9, 10, 11].every((index) => relationship(index).value === option) && unavailable(12, option) === true;
+    value(relationship(12), option); await pause(20);
+    limitedRelationships &&= relationship(12).value === "";
+    value(relationship(9), ""); await pause(20);
+    limitedRelationships &&= unavailable(12, option) === false;
+  }
+  checks.relationshipLimitsApplyToHall = limitedRelationships;
   checks.beyondThirtyGuests = hallCount === 35 && !add().disabled && noCapacityWarning();
   checks.everyClickAddsOne = everyClickAddsOne;
   checks.noPageScrollWithThirtyFiveGuests = noPageScroll();
@@ -282,7 +324,7 @@ async function run() {
   checks.layoutAdvisoryDoesNotBlockAdding = compressedRowHeight >= 18 || (document.querySelector(".receptionist-guest-limit")?.textContent?.includes("compressed") === true && !add().disabled);
   const panelHeight = panel.clientHeight;
   Array.from(document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button")).find((button) => button.textContent === "Cancel")!.click(); await pause(80);
-  checks.resetRestoresLockedSingleRow = add().disabled && guestCount() === 1 && !field("Occupant 1 name").value && (field("Occupant 1 ID document") as HTMLInputElement).files?.length === 0;
+  checks.resetRestoresLockedSingleRow = !add() && guestCount() === 1 && !field("Occupant 1 name").value && (field("Occupant 1 ID document") as HTMLInputElement).files?.length === 0;
   await selectRoom(0, "AC 1");
   await appendUntil(2);
   document.querySelectorAll<HTMLButtonElement>(".receptionist-static-tabs button")[2].click(); await pause(80);
@@ -318,6 +360,12 @@ async function run() {
   checks.escapeClosesSuggestions = !document.querySelector(".receptionist-service-suggestions") && serviceNumberField.value === "WIDOW-TEST";
   checks.widowProfileUsesRegistration = !applicant("Service / Registration").disabled &&
     applicant("Rank").value === savedApplicant.rank && applicant("Aadhaar").value === savedApplicant.aadhaar_number;
+  const savedSpouse = document.querySelector<HTMLInputElement>(".receptionist-saved-guests input")!;
+  value(relationship(1), "SPOUSE"); await pause(25);
+  checks.savedSpouseUsesSameLimit = savedSpouse.disabled;
+  value(relationship(1), ""); await pause(25);
+  savedSpouse.click(); await pause(35);
+  checks.legacyWifeRestoresAsSpouse = relationship(1).value === "SPOUSE" && unavailable(2, "SPOUSE") === true;
   if (location.search.includes("showhall")) {
     document.querySelectorAll<HTMLButtonElement>(".receptionist-static-tabs button")[0].click(); await pause(80);
     await selectRoom(4, "HALL");

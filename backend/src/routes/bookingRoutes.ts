@@ -14,6 +14,7 @@ import {
 } from "../services/bookingPricing.js";
 import { resolveResumableBookingStep } from "../services/bookingWorkflowProgress.js";
 import { BOOKING_TIME_ZONE, isBookingTime } from "../services/bookingSchedule.js";
+import { childSharingRoom } from "../services/roomOccupancy.js";
 import { effectiveRoomGenderRestriction, isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
 import {
     decryptBookingDocument,
@@ -22,6 +23,7 @@ import {
 } from "../services/bookingDocuments.js";
 
 const router = Router();
+const guestRelationships = ["SELF", "SPOUSE", "WIFE", "CHILD", "GUEST", "SON", "DAUGHTER", "MOTHER", "FATHER", "OTHER"];
 const bookingDocumentUpload = multer({
     storage: multer.memoryStorage(),
     limits: {
@@ -432,7 +434,7 @@ router.post("/", parseBookingFiles, async (req, res) => {
             }
 
             if (
-                !["SELF", "WIFE", "CHILD", "GUEST", "SON", "DAUGHTER", "MOTHER", "FATHER", "OTHER"].includes(
+                !guestRelationships.includes(
                     String(guest.relationship ?? "").trim().toUpperCase()
                 )
             ) {
@@ -1491,8 +1493,7 @@ router.put("/:bookingId", parseBookingFiles, async (req, res) => {
             !["MALE", "FEMALE", "CHILD", "GUEST"].includes(String(guest.gender).toUpperCase()) ||
             (["CHILD", "GUEST"].includes(String(guest.gender).toUpperCase()) &&
                 !["MALE", "FEMALE"].includes(String(guest.actualGender ?? "").toUpperCase())) ||
-            !["SELF", "WIFE", "CHILD", "GUEST", "SON", "DAUGHTER", "MOTHER", "FATHER", "OTHER"]
-                .includes(String(guest.relationship).toUpperCase()) ||
+            !guestRelationships.includes(String(guest.relationship).toUpperCase()) ||
             !/^\d{10}$/.test(String(guest.mobile ?? "")) ||
             (guest.aadhaar && !/^\d{12}$/.test(String(guest.aadhaar))) ||
             (!guest.id && !/^\d{12}$/.test(String(guest.aadhaar ?? "")))
@@ -2997,6 +2998,8 @@ router.post("/:bookingId/pricing", async (req, res) => {
             FROM booking_acceptances ba
             INNER JOIN rooms r
                 ON r.id = ba.room_id
+            INNER JOIN room_categories rc ON rc.id = r.category_id
+            INNER JOIN guests g ON g.id = ba.guest_id
             LEFT JOIN room_rate_cards card
                 ON card.room_id = r.id
             WHERE
@@ -3008,7 +3011,10 @@ router.post("/:bookingId/pricing", async (req, res) => {
                 r.total_beds,
                 card.room_capacity,
                 card.bed_capacity
-            HAVING COUNT(DISTINCT ba.guest_id) > LEAST(
+            HAVING COUNT(DISTINCT ba.guest_id) FILTER (WHERE
+                ba.bed_id IS NOT NULL OR UPPER(TRIM(rc.category_name)) IN ('DM', 'DORMITORY', 'HALL')
+                OR NOT ${childSharingRoom}
+            ) > LEAST(
                 r.total_beds,
                 COALESCE(card.room_capacity, r.total_beds),
                 COALESCE(card.bed_capacity, r.total_beds)
@@ -3674,8 +3680,7 @@ router.put("/family-profiles/:profileId", async (req, res) => {
         !guest_name.trim() ||
         !["MALE", "FEMALE"].includes(normalizedGender) ||
         !["MALE", "FEMALE", "CHILD", "GUEST"].includes(normalizedCategory) ||
-        !["SELF", "WIFE", "CHILD", "GUEST", "SON", "DAUGHTER", "MOTHER", "FATHER", "OTHER"]
-            .includes(normalizedRelationship) ||
+        !guestRelationships.includes(normalizedRelationship) ||
         !/^\d{10}$/.test(String(mobile_number ?? "")) ||
         !/^\d{12}$/.test(normalizedAadhaar) ||
         (normalizedRelationship !== "SELF" &&

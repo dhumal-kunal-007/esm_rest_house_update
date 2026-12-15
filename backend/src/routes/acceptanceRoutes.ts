@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { pool } from "../config/db.js";
+import { childSharingRoom } from "../services/roomOccupancy.js";
 import { isGuestType } from "../services/bookingPricing.js";
 import { hasCompleteAcceptedAccommodations } from "../services/bookingWorkflowProgress.js";
 import { effectiveRoomGenderRestriction, isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
@@ -238,7 +239,8 @@ router.post("/", async (req: Request, res: Response) => {
         bg.guest_id,
         bg.is_primary_guest,
         g.guest_name,
-        g.gender
+        g.gender,
+        ${childSharingRoom} AS child_sharing_room
       FROM booking_guests bg
       INNER JOIN guests g
         ON g.id = bg.guest_id
@@ -410,14 +412,18 @@ router.post("/", async (req: Request, res: Response) => {
           WHERE bed_id IS NULL
         )::INTEGER AS whole_room_guest_count,
         COUNT(*) FILTER (
+          WHERE bed_id IS NULL AND NOT ${childSharingRoom}
+        )::INTEGER AS whole_room_bed_occupant_count,
+        COUNT(*) FILTER (
           WHERE bed_id IS NOT NULL
         )::INTEGER AS bed_guest_count
-      FROM booking_acceptances
+      FROM booking_acceptances ba
+      INNER JOIN guests g ON g.id = ba.guest_id
       WHERE
         booking_id = $1
         AND room_id = $2
         AND acceptance_status = 'ACCEPTED'
-        AND guest_id <> $3
+        AND ba.guest_id <> $3
       `,
       [bookingId, roomId, guestId, bedId]
     );
@@ -437,6 +443,7 @@ router.post("/", async (req: Request, res: Response) => {
         capacity !== null && Number.isFinite(capacity)
     );
     const roomOccupantCapacity = Math.min(...configuredCapacities);
+    const isDormitory = ["DM", "DORMITORY", "HALL"].includes(String(room.category_name).trim().toUpperCase());
 
     if (
       bedId &&
@@ -517,7 +524,8 @@ router.post("/", async (req: Request, res: Response) => {
 
     if (
       !bedId &&
-      Number(existingSelection.whole_room_guest_count) >=
+      (isDormitory || !guest.child_sharing_room) &&
+      Number(isDormitory ? existingSelection.whole_room_guest_count : existingSelection.whole_room_bed_occupant_count) >=
         roomOccupantCapacity
     ) {
       await client.query("ROLLBACK");

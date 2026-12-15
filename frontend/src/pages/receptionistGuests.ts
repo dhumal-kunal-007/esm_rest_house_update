@@ -1,6 +1,30 @@
 // Matches the booking upload limit and the largest configured hall (30 beds).
 export const MAX_BOOKING_GUESTS = 30;
 
+export const relationshipOptions = [
+  { value: "SELF", label: "Self", limit: 1 },
+  { value: "SPOUSE", label: "Spouse", limit: 1 },
+  { value: "MOTHER", label: "Mother", limit: 1 },
+  { value: "FATHER", label: "Father", limit: 1 },
+  { value: "CHILD", label: "Child", limit: 3 },
+  { value: "GUEST", label: "Guest", limit: 3 },
+] as const;
+
+export function normalizeRelationship(value: string) {
+  const relationship = value.trim().toUpperCase();
+  if (relationship === "WIFE" || relationship === "HUSBAND") return "SPOUSE";
+  if (relationship === "SON" || relationship === "DAUGHTER") return "CHILD";
+  return relationship === "OTHER" ? "GUEST" : relationship;
+}
+
+export function relationshipAvailable(
+  guests: { relationship: string; extraChild?: boolean }[], value: string, currentIndex = -1
+) {
+  const option = relationshipOptions.find((item) => item.value === value);
+  if (!option) return !value;
+  return guests.filter((guest, index) => index !== currentIndex && !guest.extraChild && guest.relationship === value).length < option.limit;
+}
+
 export const isBedRoom = (room: { category_name: string } | null) =>
   Boolean(room && ["DM", "DORMITORY", "HALL"].includes(
     room.category_name.trim().toUpperCase().replace(/[\s-]+/g, "_")

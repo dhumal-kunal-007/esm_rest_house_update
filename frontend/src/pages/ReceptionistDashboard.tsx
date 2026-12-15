@@ -10,7 +10,9 @@ import ReceptionistBookingResume from "./ReceptionistBookingResume";
 import { formatExpectedStay as formatScheduledDateTime, formatActualStay as formatActualCheckIn } from "../stayTimes";
 import type { User } from "../App";
 import type { BookingDraft, DirectBookingDetails, Guest } from "./Booking";
-import { isBedRoom, MAX_BOOKING_GUESTS, roomGuestCapacity } from "./receptionistGuests";
+import {
+  isBedRoom, MAX_BOOKING_GUESTS, normalizeRelationship, relationshipAvailable, relationshipOptions, roomGuestCapacity,
+} from "./receptionistGuests";
 import CheckoutFeedback, {
   type CheckoutFeedbackContext,
   type CheckoutFeedbackValues,
@@ -192,6 +194,7 @@ const addDays = (dateValue: string, days: number) => {
 
 type OccupancyCategory = DirectBookingDetails["guestType"];
 type OccupantRow = Guest & {
+  extraChild?: boolean;
   rowKey: number;
   occupancyCategory?: OccupancyCategory;
   roomId?: string;
@@ -279,6 +282,15 @@ const emptyGuest = (): OccupantRow => ({
   age: "",
   email: "",
 });
+
+const hasGuestDetails = (guest: OccupantRow) => Boolean(
+  guest.name.trim() || guest.aadhaar || guest.mobile || guest.gender || guest.relationship ||
+  (guest.age != null && guest.age !== "") || guest.document || guest.familyProfileId
+);
+
+const findExtraChildSlot = (guests: OccupantRow[], profile: SavedGuestProfile, isRoomBooking: boolean) =>
+  isRoomBooking && profile.guest_category === "CHILD"
+    ? guests.findIndex((guest) => guest.extraChild && !hasGuestDetails({ ...guest, relationship: "" })) : -1;
 
 const operationLabels: Record<Operation, string> = {
   CURRENT: "Current Booking",
@@ -743,6 +755,25 @@ function ReceptionistDashboard({
   };
   const roomCapacity = roomGuestCapacity(selectedRoom, isBedRoom(selectedRoom));
   const guestEditingDisabled = isRoomLocked || !isBookingOperation || busy;
+  const isRoomBooking = isBookingOperation && Boolean(selectedRoom) && !isBedBooking;
+  const childCount = Math.min(10, Math.max(0, Math.trunc(Number(childrenBelowTwelve) || 0)));
+  const bookedOccupants = isRoomBooking ? occupants.filter((guest) => guest.extraChild || hasGuestDetails(guest)) : occupants;
+  useEffect(() => {
+    if (!isRoomBooking) return;
+    setOccupants((current) => {
+      const guests = current.filter((guest) => !guest.extraChild);
+      const children = current.filter((guest) => guest.extraChild);
+      const keptGuests = guests.length > roomCapacity ? guests.filter(hasGuestDetails) : guests;
+      return [
+        ...keptGuests,
+        ...Array.from({ length: Math.max(0, roomCapacity - keptGuests.length) }, emptyGuest),
+        ...children.slice(0, childCount),
+        ...Array.from({ length: Math.max(0, childCount - children.length) }, () => ({
+          ...emptyGuest(), relationship: "CHILD", extraChild: true,
+        })),
+      ];
+    });
+  }, [isRoomBooking, roomCapacity, childCount]);
   const stayDays = Math.max(1, Math.ceil(
     (new Date(`${checkOutDate}T12:00:00`).getTime() -
       new Date(`${selectedDate}T12:00:00`).getTime()) /
@@ -858,6 +889,9 @@ function ReceptionistDashboard({
     setLoadedProfileNumber("");
     setSavedGuestProfiles([]);
     setOccupants((current) => {
+      if (isRoomBooking) return current.map((guest) => guest.familyProfileId ? {
+        ...emptyGuest(), ...(guest.extraChild ? { relationship: "CHILD", extraChild: true } : {}),
+      } : guest);
       const manualGuests = current.filter((guest) => !guest.familyProfileId);
       return manualGuests.length ? manualGuests : [emptyGuest()];
     });
@@ -1097,6 +1131,7 @@ function ReceptionistDashboard({
     setOccupants((current) =>
       current.map((guest, guestIndex) => {
         if (guestIndex !== index) return guest;
+        if (field === "relationship" && (guest.extraChild || !relationshipAvailable(current, value, index))) return guest;
         if (field === "relationship" && value === "SELF") {
           return {
             ...guest,
@@ -1127,6 +1162,12 @@ function ReceptionistDashboard({
 
   const removeOccupant = (index: number) => {
     if (guestEditingDisabled) return;
+    if (isRoomBooking) {
+      setOccupants((current) => current.map((guest, i) => i !== index ? guest : {
+        ...emptyGuest(), ...(guest.extraChild ? { relationship: "CHILD", extraChild: true } : {}),
+      }));
+      return;
+    }
     if (occupants.length === 1) {
       setOccupants([emptyGuest()]);
     } else {
@@ -1145,6 +1186,8 @@ function ReceptionistDashboard({
     }
     if (guestEditingDisabled) return;
     if (occupants.some((guest) => guest.familyProfileId === profile.id)) return;
+    const relationship = normalizeRelationship(profile.relationship);
+    if (findExtraChildSlot(occupants, profile, isRoomBooking) < 0 && !relationshipAvailable(occupants, relationship)) return;
     let document: File | null = null;
     if (profile.has_document) {
       try {
@@ -1162,9 +1205,9 @@ function ReceptionistDashboard({
       familyProfileId: profile.id,
       hasSavedDocument: profile.has_document && Boolean(document),
       name: profile.guest_name,
-      gender: profile.guest_category,
+      gender: isRoomBooking ? profile.gender : profile.guest_category,
       actualGender: profile.gender,
-      relationship: profile.relationship,
+      relationship,
       mobile: profile.mobile_number ?? "",
       address: profile.address ?? "",
       relationshipProofType: "",
@@ -1173,19 +1216,17 @@ function ReceptionistDashboard({
       document,
     };
     setOccupants((current) => {
-      const emptyIndex = current.findIndex(
-        (guest) =>
-          !guest.name &&
-          !guest.aadhaar &&
-          !guest.familyProfileId &&
-          !guest.relationship && !guest.gender && !guest.mobile && !guest.age && !guest.document
-      );
+      if (current.some((guest) => guest.familyProfileId === profile.id)) return current;
+      const childSlot = findExtraChildSlot(current, profile, isRoomBooking);
+      if (childSlot < 0 && !relationshipAvailable(current, relationship)) return current;
+      const emptyIndex = childSlot >= 0 ? childSlot : current.findIndex((guest) => !guest.extraChild && !hasGuestDetails(guest));
       if (emptyIndex >= 0) {
         return current.map((guest, index) =>
-          index === emptyIndex ? { ...savedGuest, rowKey: guest.rowKey } : guest
+          index === emptyIndex ? { ...savedGuest, rowKey: guest.rowKey,
+            ...(guest.extraChild ? { extraChild: true, relationship: "CHILD" } : {}) } : guest
         );
       }
-      return [...current, savedGuest];
+      return isRoomBooking ? current : [...current, savedGuest];
     });
   };
 
@@ -1204,11 +1245,23 @@ function ReceptionistDashboard({
   };
 
   const selectRoom = (roomId: string) => {
+    const room = selectableRooms.find((item) => item.id === roomId) ?? null;
     setOpenRoomGroup(null);
+    if (isBookingOperation && room && !isBedRoom(room) &&
+        occupants.filter((guest) => !guest.extraChild && hasGuestDetails(guest)).length > roomGuestCapacity(room, false)) {
+      setHoverDetails(null);
+      setMessage("Clear guest details that exceed the selected room’s bed capacity before changing rooms.");
+      return;
+    }
     setSelectedRoomId(roomId);
     selectStayReservation();
-    if (!isBedRoom(selectableRooms.find((room) => room.id === roomId) ?? null)) {
+    if (!isBedRoom(room)) {
       setOccupants((current) => current.map((guest) => ({ ...guest, roomId: undefined, bedId: undefined })));
+    } else if (isRoomBooking) {
+      setOccupants((current) => {
+        const guests = current.filter((guest) => !guest.extraChild && hasGuestDetails(guest));
+        return guests.length ? guests : [emptyGuest()];
+      });
     }
     setSelectedDetailsBedId("");
     setHoverDetails(null);
@@ -1389,20 +1442,25 @@ function ReceptionistDashboard({
     requireField("district", applicantDistrict.trim());
     requireField("state", applicantState.trim());
     requireField("applicant-document", applicantDocument);
-    requireField("capacity", occupants.length <= MAX_BOOKING_GUESTS && (isBedBooking || occupants.length <= roomCapacity));
+    const bedOccupants = bookedOccupants.filter((guest) => !guest.extraChild).length;
+    requireField("capacity", bookedOccupants.length <= MAX_BOOKING_GUESTS && (isBedBooking || bedOccupants <= roomCapacity));
+    requireField("one-guest", !isRoomBooking || bedOccupants > 0);
 
     const assignedBeds = new Set<string>();
     const countsByRoom = new Map<string, number>();
-    for (const [index, guest] of occupants.entries()) {
+    const guestsToValidate = isRoomBooking && bedOccupants === 0 ? [occupants[0], ...bookedOccupants] : bookedOccupants;
+    for (const [index, guest] of guestsToValidate.entries()) {
+      if (!guest) continue;
       const field = (name: string) => `guest-${guest.rowKey}-${name}`;
       const age = Number(guest.age);
       requireField(field("name"), guest.name.trim());
       requireField(field("gender"), guest.gender);
-      requireField(field("relationship"), guest.relationship);
+      requireField(field("relationship"), guest.relationship && (guest.extraChild ||
+        relationshipAvailable(occupants, guest.relationship, occupants.indexOf(guest))));
       requireField(field("mobile"), /^\d{10}$/.test(guest.mobile));
       requireField(field("aadhaar"), /^\d{12}$/.test(guest.aadhaar));
       requireField(field("document"), guest.document);
-      requireField(field("age"), guest.age != null && guest.age !== "" && Number.isInteger(age) && age >= 0 && age <= 130);
+      requireField(field("age"), guest.age != null && guest.age !== "" && Number.isInteger(age) && age >= 0 && age <= (guest.extraChild ? 11 : 130));
       if (!isBedBooking) continue;
 
       const room = occupantRooms[index];
@@ -1453,9 +1511,12 @@ function ReceptionistDashboard({
         email,
         document: applicantDocument,
       },
-      guests: occupants.map((guest) => guest.relationship !== "SELF" && !guest.relationshipProofType
-        ? { ...guest, relationshipProofType: "AADHAAR CARD", relationshipProofNumber: guest.aadhaar }
-        : guest),
+      guests: bookedOccupants.map((guest) => ({
+        ...guest,
+        ...(guest.extraChild ? { gender: "CHILD", actualGender: guest.gender } : {}),
+        ...(guest.relationship !== "SELF" && !guest.relationshipProofType
+          ? { relationshipProofType: "AADHAAR CARD", relationshipProofNumber: guest.aadhaar } : {}),
+      })),
       checkIn: `${selectedDate}T${expectedCheckInTime}`,
       checkOut: `${checkOutDate}T${expectedCheckOutTime}`,
     };
@@ -2329,7 +2390,10 @@ function ReceptionistDashboard({
                 max="10"
                 value={childrenBelowTwelve}
                 disabled={isRoomLocked || !isBookingOperation}
-                onChange={(event) => setChildrenBelowTwelve(event.target.value)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (/^\d+$/.test(value) && Number(value) <= 10) setChildrenBelowTwelve(value);
+                }}
               />
             </label>
             <label className="wide receptionist-document-field">
@@ -2370,15 +2434,17 @@ function ReceptionistDashboard({
             <div className="receptionist-guest-actions">
               <span className="receptionist-guest-limit" role="status" aria-live="polite" aria-invalid={invalid("capacity")}>
                 {invalid("capacity") && "Reduce the number of guests to fit the selected room or beds. "}
+                {invalid("one-guest") && "Enter details for at least one guest. "}
                 {!guestEditingDisabled && occupants.some((guest) => guest.relationship && guest.relationship !== "SELF" && !guest.relationshipProofType) ? "Use Aadhaar as proof for other guests." : ""}
               </span>
-              <button type="button" className="receptionist-add-guest" disabled={guestEditingDisabled} onClick={addOccupant}>+ Add Guest</button>
+              {isBedBooking && <button type="button" className="receptionist-add-guest" disabled={guestEditingDisabled} onClick={addOccupant}>+ Add Guest</button>}
             </div>
           </div>
           {savedGuestProfiles.length > 0 && (
             <div className="receptionist-saved-guests">
               <span>Saved occupants</span>
               {savedGuestProfiles.map((profile) => {
+                const relationship = normalizeRelationship(profile.relationship);
                 const selected = occupants.some(
                   (guest) => guest.familyProfileId === profile.id
                 );
@@ -2387,12 +2453,13 @@ function ReceptionistDashboard({
                     <input
                       type="checkbox"
                       checked={selected}
-                      disabled={guestEditingDisabled}
+                      disabled={guestEditingDisabled || (!selected && findExtraChildSlot(occupants, profile, isRoomBooking) < 0 &&
+                        !relationshipAvailable(occupants, relationship))}
                       onChange={(event) =>
                         void toggleSavedGuest(profile, event.target.checked)
                       }
                     />
-                    {profile.guest_name} · {profile.relationship}
+                    {profile.guest_name} · {relationshipOptions.find((option) => option.value === relationship)?.label ?? relationship}
                   </label>
                 );
               })}
@@ -2409,11 +2476,16 @@ function ReceptionistDashboard({
                 className={`receptionist-occupant-row${isBedBooking ? " has-bed" : ""}`}
                 key={guest.rowKey}
               >
-                <select aria-label={`Occupant ${index + 1} relationship`} aria-invalid={invalid(`guest-${guest.rowKey}-relationship`)} value={guest.relationship} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "relationship", event.target.value)}>
-                  <option value="">Select</option><option value="SELF">Self</option><option value="WIFE">Wife</option><option value="CHILD">Child</option><option value="GUEST">Guest</option>
+                <select aria-label={`Occupant ${index + 1} relationship`} aria-invalid={invalid(`guest-${guest.rowKey}-relationship`)} value={guest.relationship} disabled={guest.extraChild || isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "relationship", event.target.value)}>
+                  <option value="">Select</option>
+                  {relationshipOptions.map(({ value, label }) => (
+                    <option key={value} value={value} disabled={!guest.extraChild && !relationshipAvailable(occupants, value, index)}>
+                      {value === "CHILD" && guest.extraChild ? "Child under 12" : label}
+                    </option>
+                  ))}
                 </select>
                 <input aria-label={`Occupant ${index + 1} name`} aria-invalid={invalid(`guest-${guest.rowKey}-name`)} value={guest.name} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "name", event.target.value)} />
-                <input aria-label={`Occupant ${index + 1} age`} aria-invalid={invalid(`guest-${guest.rowKey}-age`)} type="number" min="0" max="130" value={guest.age ?? ""} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "age", event.target.value)} />
+                <input aria-label={`Occupant ${index + 1} age`} aria-invalid={invalid(`guest-${guest.rowKey}-age`)} type="number" min="0" max={guest.extraChild ? 11 : 130} value={guest.age ?? ""} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "age", event.target.value)} />
                 <select aria-label={`Occupant ${index + 1} gender`} aria-invalid={invalid(`guest-${guest.rowKey}-gender`)} value={guest.gender} disabled={isRoomLocked || !isBookingOperation} onChange={(event) => updateOccupant(index, "gender", event.target.value)}>
                   <option value="">Select</option><option value="MALE">Male</option><option value="FEMALE">Female</option>
                 </select>
@@ -2515,8 +2587,8 @@ function ReceptionistDashboard({
                     ))}
                   </select>
                 )}
-                {index > 0 ? (
-                  <button type="button" className="receptionist-remove-guest" aria-label={`Remove occupant ${index + 1}`} title="Remove guest" disabled={guestEditingDisabled} onClick={() => removeOccupant(index)}>−</button>
+                {(isRoomBooking ? hasGuestDetails(guest.extraChild ? { ...guest, relationship: "" } : guest) : index > 0) ? (
+                  <button type="button" className="receptionist-remove-guest" aria-label={`${isRoomBooking ? "Clear" : "Remove"} occupant ${index + 1}`} title={isRoomBooking ? "Clear guest details" : "Remove guest"} disabled={guestEditingDisabled} onClick={() => removeOccupant(index)}>−</button>
                 ) : <span aria-hidden="true" />}
               </div>
             ))}
@@ -2615,7 +2687,7 @@ function ReceptionistDashboard({
           stayDays={stayDays}
           childrenBelowTwelve={childrenBelowTwelve}
           guestType={guestType}
-          occupants={occupants}
+          occupants={bookedOccupants}
           bedSelections={isBedBooking ? occupantCategories.map((category, index) => {
             const room = occupantRooms[index];
             const bed = room && bedsByRoom?.[room.id]?.find((item) => item.id === occupants[index].bedId);

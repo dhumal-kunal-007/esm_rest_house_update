@@ -22,6 +22,9 @@ import { useLanguage } from "../i18n/LanguageContext";
 const relationshipOptions = [
   "SELF",
   "WIFE",
+  "SPOUSE",
+  "MOTHER",
+  "FATHER",
   "CHILD",
   "GUEST",
 ] as const;
@@ -3115,7 +3118,7 @@ function Booking({
                         current ? { ...current, relationship: event.target.value } : current
                       )}
                     >
-                      {["SELF", "WIFE", "CHILD", "GUEST", "SON", "DAUGHTER", "MOTHER", "FATHER", "OTHER"].map((item) =>
+                      {["SELF", "WIFE", "SPOUSE", "CHILD", "GUEST", "SON", "DAUGHTER", "MOTHER", "FATHER", "OTHER"].map((item) =>
                         <option key={item} value={item}>{item}</option>
                       )}
                     </select>
@@ -3369,6 +3372,12 @@ function Booking({
                                 "WIFE",
                                 "पत्नी"
                               )
+                            : relationship === "SPOUSE"
+                            ? tr("Spouse", "जोडीदार")
+                            : relationship === "MOTHER"
+                            ? tr("Mother", "आई")
+                            : relationship === "FATHER"
+                            ? tr("Father", "वडील")
                             : relationship === "CHILD"
                             ? tr(
                                 "Child [ Child (Age < 25) / Mother / Father ]",
