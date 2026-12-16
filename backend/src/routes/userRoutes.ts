@@ -4,6 +4,14 @@ import { pool } from "../config/db.js";
 
 const router = Router();
 
+router.use((req, res, next) => {
+    if (req.authUser?.role !== "ADMIN") {
+        res.status(403).json({ success: false, message: "Only an ADMIN can manage users." });
+        return;
+    }
+    next();
+});
+
 
 /* =========================================
    GET ALL USERS
@@ -436,7 +444,7 @@ router.delete(
                 req.params.id;
 
             const adminUserId =
-                req.body?.adminUserId;
+                req.authUser?.id;
 
 
             if (!userId) {
@@ -720,7 +728,7 @@ router.delete(
                 req.params.id;
 
             const adminUserId =
-                req.body?.adminUserId;
+                req.authUser?.id;
 
 
             /* =========================================

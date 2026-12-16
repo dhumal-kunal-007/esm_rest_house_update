@@ -570,19 +570,17 @@ function AppContent() {
      LOAD USERS
   ========================================= */
 
+  const canManageUsers = loggedInUser?.role === "ADMIN";
+  const userDirectoryOwner = loggedInUser?.id;
   useEffect(() => {
-
+    if (!canManageUsers || !userDirectoryOwner) return;
+    const controller = new AbortController();
     const loadUsers = async () => {
-
-      if (!loggedInUser) {
-        return;
-      }
-
       try {
 
         const response =
           await apiFetch(
-            "http://localhost:5000/api/users"
+            "http://localhost:5000/api/users", { signal: controller.signal }
           );
 
         const data =
@@ -624,12 +622,10 @@ function AppContent() {
             })
           );
 
-        setUsers(
-          databaseUsers
-        );
+        if (!controller.signal.aborted) setUsers(databaseUsers);
 
       } catch (error) {
-
+        if (controller.signal.aborted) return;
         console.error(
           "Failed to load users:",
           error
@@ -641,9 +637,9 @@ function AppContent() {
 
     };
 
-    loadUsers();
-
-  }, [loggedInUser?.id]);
+    void loadUsers();
+    return () => controller.abort();
+  }, [canManageUsers, userDirectoryOwner]);
 
   /* =========================================
      SPLASH TIMER
