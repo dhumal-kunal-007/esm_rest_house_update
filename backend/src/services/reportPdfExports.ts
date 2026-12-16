@@ -1,3 +1,4 @@
+import { getRoomFinancialReport, type RoomFinancialAmounts, type RoomFinancialReport } from "./roomFinancialReport.js";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync } from "node:fs";
@@ -28,27 +29,6 @@ const reportDirectories: Record<DailyReportType | "ANNUAL", string> = {
   MONTHLY: path.join(reportRoot, "Monthly Report"),
   ANNUAL: path.join(reportRoot, "Annually Report"),
 };
-
-interface AnnualMonth {
-  monthStart: string;
-  cashTotal: number;
-  upiTotal: number;
-  totalCollection: number;
-  checkIns: { male: number; female: number; children: number; otherGuests: number; total: number };
-  checkOuts: { male: number; female: number; children: number; otherGuests: number; total: number };
-}
-
-interface AnnualReport {
-  financialYearStart: number;
-  monthly: AnnualMonth[];
-  totals: {
-    cash: number;
-    upi: number;
-    totalCollection: number;
-    checkIns: { male: number; female: number; children: number; otherGuests: number; total: number };
-    checkOuts: { male: number; female: number; children: number; otherGuests: number; total: number };
-  };
-}
 
 const escapeHtml = (value: unknown): string =>
   String(value ?? "")
@@ -188,132 +168,43 @@ const dailyHtml = (
   return htmlDocument(`${typeLabel} Report ${snapshot.reportDate}`, sections.join("\n"));
 };
 
-const buildAnnualReport = async (financialYearStart: number): Promise<AnnualReport> => {
-  const periodStart = `${financialYearStart}-04-01`;
-  const periodEnd = `${financialYearStart + 1}-04-01`;
-  const result = await pool.query<{
-    month_start: string;
-    cash_total: string | number;
-    upi_total: string | number;
-    total_collection: string | number;
-    checkin_male: string | number;
-    checkin_female: string | number;
-    checkin_children: string | number;
-    checkin_other_guests: string | number;
-    checkin_total: string | number;
-    checkout_male: string | number;
-    checkout_female: string | number;
-    checkout_children: string | number;
-    checkout_other_guests: string | number;
-    checkout_total: string | number;
-  }>(
-    `
-    WITH months AS (
-      SELECT generate_series($1::DATE, ($2::DATE - INTERVAL '1 month')::DATE, INTERVAL '1 month')::DATE AS month_start
-    ), payment_months AS (
-      SELECT
-        DATE_TRUNC('month', p.payment_date)::DATE AS month_start,
-        COALESCE(SUM(p.amount) FILTER (WHERE UPPER(p.payment_method)='CASH'),0)::NUMERIC(12,2) AS cash_total,
-        COALESCE(SUM(p.amount) FILTER (WHERE UPPER(p.payment_method)='UPI'),0)::NUMERIC(12,2) AS upi_total
-      FROM payments p
-      WHERE p.payment_date >= $1::DATE AND p.payment_date < $2::DATE
-        AND UPPER(p.payment_status) IN ('SUCCESS','COMPLETED','PAID','RECEIVED')
-        AND UPPER(p.payment_method) IN ('CASH','UPI')
-      GROUP BY DATE_TRUNC('month',p.payment_date)::DATE
-    ), events AS (
-      SELECT 'CHECK_IN'::TEXT AS event_type, ci.check_in_time AS event_time, g.gender, g.guest_category, g.date_of_birth
-      FROM check_ins ci INNER JOIN guests g ON g.id=ci.guest_id
-      WHERE ci.check_in_time >= $1::DATE AND ci.check_in_time < $2::DATE
-      UNION ALL
-      SELECT 'CHECK_OUT'::TEXT, co.check_out_time, g.gender, g.guest_category, g.date_of_birth
-      FROM check_outs co INNER JOIN guests g ON g.id=co.guest_id
-      WHERE co.check_out_time >= $1::DATE AND co.check_out_time < $2::DATE
-    ), movements AS (
-      SELECT DATE_TRUNC('month',event_time)::DATE AS month_start,event_type,
-        COUNT(*) FILTER (WHERE guest_category='CHILD' OR (COALESCE(guest_category,'') NOT IN ('CHILD','GUEST') AND date_of_birth IS NOT NULL AND date_of_birth > event_time::DATE-INTERVAL '12 years' AND date_of_birth<=event_time::DATE))::INTEGER AS children,
-        COUNT(*) FILTER (WHERE (guest_category='MALE' OR guest_category IS NULL) AND (date_of_birth IS NULL OR date_of_birth<=event_time::DATE-INTERVAL '12 years') AND UPPER(COALESCE(gender,''))='MALE')::INTEGER AS male,
-        COUNT(*) FILTER (WHERE (guest_category='FEMALE' OR guest_category IS NULL) AND (date_of_birth IS NULL OR date_of_birth<=event_time::DATE-INTERVAL '12 years') AND UPPER(COALESCE(gender,''))='FEMALE')::INTEGER AS female,
-        COUNT(*) FILTER (WHERE guest_category='GUEST')::INTEGER AS other_guests,
-        COUNT(*)::INTEGER AS guests
-      FROM events GROUP BY DATE_TRUNC('month',event_time)::DATE,event_type
-    )
-    SELECT TO_CHAR(m.month_start,'YYYY-MM-DD') AS month_start,
-      COALESCE(p.cash_total,0)::NUMERIC(12,2) AS cash_total,
-      COALESCE(p.upi_total,0)::NUMERIC(12,2) AS upi_total,
-      (COALESCE(p.cash_total,0)+COALESCE(p.upi_total,0))::NUMERIC(12,2) AS total_collection,
-      COALESCE(ci.male,0)::INTEGER AS checkin_male,
-      COALESCE(ci.female,0)::INTEGER AS checkin_female,
-      COALESCE(ci.children,0)::INTEGER AS checkin_children,
-      COALESCE(ci.other_guests,0)::INTEGER AS checkin_other_guests,
-      COALESCE(ci.guests,0)::INTEGER AS checkin_total,
-      COALESCE(co.male,0)::INTEGER AS checkout_male,
-      COALESCE(co.female,0)::INTEGER AS checkout_female,
-      COALESCE(co.children,0)::INTEGER AS checkout_children,
-      COALESCE(co.other_guests,0)::INTEGER AS checkout_other_guests,
-      COALESCE(co.guests,0)::INTEGER AS checkout_total
-    FROM months m
-    LEFT JOIN payment_months p ON p.month_start=m.month_start
-    LEFT JOIN movements ci ON ci.month_start=m.month_start AND ci.event_type='CHECK_IN'
-    LEFT JOIN movements co ON co.month_start=m.month_start AND co.event_type='CHECK_OUT'
-    ORDER BY m.month_start
-    `,
-    [periodStart, periodEnd]
-  );
-  const monthly: AnnualMonth[] = result.rows.map((row) => ({
-    monthStart: row.month_start,
-    cashTotal: Number(row.cash_total),
-    upiTotal: Number(row.upi_total),
-    totalCollection: Number(row.total_collection),
-    checkIns: { male: Number(row.checkin_male), female: Number(row.checkin_female), children: Number(row.checkin_children), otherGuests: Number(row.checkin_other_guests), total: Number(row.checkin_total) },
-    checkOuts: { male: Number(row.checkout_male), female: Number(row.checkout_female), children: Number(row.checkout_children), otherGuests: Number(row.checkout_other_guests), total: Number(row.checkout_total) },
-  }));
-  const sumCounts = (key: "checkIns" | "checkOuts") => monthly.reduce(
-    (totals, month) => ({
-      male: totals.male + month[key].male,
-      female: totals.female + month[key].female,
-      children: totals.children + month[key].children,
-      otherGuests: totals.otherGuests + month[key].otherGuests,
-      total: totals.total + month[key].total,
-    }),
-    { male: 0, female: 0, children: 0, otherGuests: 0, total: 0 }
-  );
-  return {
-    financialYearStart,
-    monthly,
-    totals: {
-      cash: monthly.reduce((sum, month) => sum + month.cashTotal, 0),
-      upi: monthly.reduce((sum, month) => sum + month.upiTotal, 0),
-      totalCollection: monthly.reduce((sum, month) => sum + month.totalCollection, 0),
-      checkIns: sumCounts("checkIns"),
-      checkOuts: sumCounts("checkOuts"),
-    },
-  };
-};
-
-const annualHtml = (
-  report: AnnualReport,
-  upcomingBookings: UpcomingAdvanceBooking[]
-): string => {
-  const monthlyRows = report.monthly.map((month) => [
-    escapeHtml(new Date(`${month.monthStart}T12:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: businessTimeZone, month: "long", year: "numeric" })),
-    money(month.cashTotal),
-    money(month.upiTotal),
-    money(month.totalCollection),
-    `${month.checkIns.male} / ${month.checkIns.female} / ${month.checkIns.children} / ${month.checkIns.otherGuests} / ${month.checkIns.total}`,
-    `${month.checkOuts.male} / ${month.checkOuts.female} / ${month.checkOuts.children} / ${month.checkOuts.otherGuests} / ${month.checkOuts.total}`,
+export const roomOccupancyReportHtml = (report: RoomFinancialReport): string => {
+  const columns = ["Room", "Occupancy / Days", "Online / UPI", "Cash", "Cheque", "Other",
+    "Total Receipts", "Cancellation Refunds", "Net Receipts"];
+  const amounts = (row: RoomFinancialAmounts) => [
+    row.online, row.cash, row.cheque, row.other, row.totalReceipts,
+    row.cancellationRefunds, row.netReceipts,
+  ].map(money);
+  const rows = report.rooms.map((room) => [
+    escapeHtml(room.roomNumber), `${room.occupiedDays} / ${room.periodDays}`, ...amounts(room),
   ]);
-  monthlyRows.push([
-    "FINANCIAL YEAR TOTAL",
-    money(report.totals.cash),
-    money(report.totals.upi),
-    money(report.totals.totalCollection),
-    `${report.totals.checkIns.male} / ${report.totals.checkIns.female} / ${report.totals.checkIns.children} / ${report.totals.checkIns.otherGuests} / ${report.totals.checkIns.total}`,
-    `${report.totals.checkOuts.male} / ${report.totals.checkOuts.female} / ${report.totals.checkOuts.children} / ${report.totals.checkOuts.otherGuests} / ${report.totals.checkOuts.total}`,
-  ]);
-  return htmlDocument(
-    `Annual Report ${report.financialYearStart}-${report.financialYearStart + 1}`,
-    `<header class="header"><h1>ANNUAL REPORT · ESM REST HOUSE</h1><p>FINANCIAL YEAR: ${report.financialYearStart}–${report.financialYearStart + 1}</p><p class="meta">01 Apr ${report.financialYearStart} – 31 Mar ${report.financialYearStart + 1}</p></header><h2>MONTHLY COLLECTION AND GUEST MOVEMENT</h2>${table(["Month", "Cash", "UPI", "Total Collection", "Check-ins M/F/Child/Guest/Total", "Check-outs M/F/Child/Guest/Total"], monthlyRows)}<h2>UPCOMING / ADVANCE BOOKINGS</h2>${upcomingTable(upcomingBookings)}<p class="note">Generated automatically at 9:00 PM · ESM Rest House</p>`
+  if (report.unallocated.totalReceipts || report.unallocated.cancellationRefunds) {
+    rows.push(["Unallocated", "&mdash;", ...amounts(report.unallocated)]);
+  }
+  const footer = [
+    "All Rooms", `${report.totals.occupiedDays} / ${report.totals.availableRoomDays}`, ...amounts(report.allocated),
+  ];
+  const occupancyTable = table(columns, rows).replace("</table>",
+    `<tfoot><tr>${footer.map((value) => `<td>${value}</td>`).join("")}</tr></tfoot></table>`
   );
+  const period = `${dateLabel(report.periodStart)} &ndash; ${dateLabel(report.periodEnd)}`;
+  const financialYear = report.financialYearStart
+    ? ` &middot; FY ${report.financialYearStart}&ndash;${report.financialYearStart + 1}` : "";
+  const title = "Room Occupancy and Receipts";
+  return htmlDocument(title, `
+    <style>
+      .room-occupancy th { background: #173451; color: #fff; }
+      .room-occupancy tbody tr:nth-child(even) { background: #f5f8fb; }
+      .room-occupancy td:nth-child(7) { background: #dbf0eb; font-weight: bold; }
+      .room-occupancy tfoot { background: #dce7f2; font-weight: bold; }
+    </style>
+    <header class="header"><h1>${title}</h1><p>${report.periodType}${financialYear}</p>
+      <p>${period} &middot; ${report.periodDays} days</p></header>
+    <div class="room-occupancy">${occupancyTable}</div>
+    <div class="summary"><strong>Net Receipts</strong>
+      <span>${money(report.totals.totalReceipts)} received &minus;
+        ${money(report.totals.cancellationRefunds)} refunded = ${money(report.totals.netReceipts)}</span></div>
+  `);
 };
 
 const getEdgeExecutable = (): string => {
@@ -418,9 +309,10 @@ const ensureDailySnapshotExported = async (
   } catch {
     // Export missing report below.
   }
-  const snapshot = await persistDailyReportSnapshot(reportDate, type);
-  const upcomingBookings = await getUpcomingAdvanceBookings();
-  await savePdf(destination, dailyHtml(snapshot, upcomingBookings));
+  const html = type === "DAILY"
+    ? dailyHtml(await persistDailyReportSnapshot(reportDate, type), await getUpcomingAdvanceBookings())
+    : roomOccupancyReportHtml(await getRoomFinancialReport(type, reportDate, undefined));
+  await savePdf(destination, html);
   console.info(`Saved ${type} report PDF: ${destination}`);
 };
 
@@ -494,10 +386,7 @@ export const exportDueReportPdfs = async (): Promise<void> => {
   } catch {
     // Export the latest completed financial year below.
   }
-  const annual = await buildAnnualReport(annualStart);
-  const upcomingBookings = await getUpcomingAdvanceBookings(pool, {
-    start: `${annualStart}-04-01`, end: `${annualStart + 1}-04-01`,
-  });
-  await savePdf(annualDestination, annualHtml(annual, upcomingBookings));
+  const annual = await getRoomFinancialReport("ANNUAL", undefined, annualStart);
+  await savePdf(annualDestination, roomOccupancyReportHtml(annual));
   console.info(`Saved ANNUAL report PDF: ${annualDestination}`);
 };

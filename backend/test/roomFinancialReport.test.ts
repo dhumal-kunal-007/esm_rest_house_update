@@ -75,6 +75,7 @@ test("occupied room-days are deduplicated and exclude cancelled and no-show stay
       { roomId: "room-1", checkInDate: "2026-03-06", checkOutDate: "2026-03-06", bookingStatus: "CHECKED_OUT" },
       { roomId: "room-1", checkInDate: "2026-03-02", checkOutDate: "2026-03-08", bookingStatus: "CANCELLED" },
       { roomId: "room-2", checkInDate: "2026-03-02", checkOutDate: "2026-03-08", bookingStatus: "NO_SHOW" },
+      { roomId: "room-2", checkInDate: "2026-03-03", checkOutDate: null, bookingStatus: "CHECKED_IN" },
       { roomId: "inactive-room", checkInDate: "2026-03-02", checkOutDate: "2026-03-08", bookingStatus: "CHECKED_OUT" },
     ],
     range
@@ -122,16 +123,17 @@ test("payment status policy includes successful states and excludes partial or f
   assert.equal(isSuccessfulPaymentStatus("FAILED"), false);
 });
 
-test("refunds count only when approved, memoed, cancellation-linked, and processed in-period", () => {
+test("refunds count only when processed, memoed, cancellation-linked, and processed in-period", () => {
   const range = getRoomFinancialPeriodRange("MONTHLY", "2026-03-18");
   const eligible = {
-    refundStatus: "APPROVED",
+    refundStatus: "PROCESSED",
     processedDate: "2026-03-12",
     hasMemo: true,
     isCancellation: true,
   };
 
   assert.equal(isReportableCancellationRefund(eligible, range), true);
+  assert.equal(isReportableCancellationRefund({ ...eligible, refundStatus: "APPROVED" }, range), false);
   assert.equal(isReportableCancellationRefund({ ...eligible, refundStatus: "CALCULATED" }, range), false);
   assert.equal(isReportableCancellationRefund({ ...eligible, hasMemo: false }, range), false);
   assert.equal(isReportableCancellationRefund({ ...eligible, isCancellation: false }, range), false);

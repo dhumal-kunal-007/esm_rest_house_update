@@ -38,6 +38,7 @@ export interface RoomFinancialReport {
     periodDays: number;
   }>;
   unallocated: RoomFinancialAmounts;
+  allocated: RoomFinancialAmounts;
   relationshipTotals: GuestRelationshipCounts;
   currentOccupantTotals?: GuestRelationshipCounts;
   totals: RoomFinancialAmounts & {
@@ -271,15 +272,14 @@ export const countOccupiedRoomDays = (
   for (const stay of stays) {
     if (
       !activeRoomIds.has(stay.roomId) ||
+      !stay.checkOutDate ||
       ["CANCELLED", "NO_SHOW"].includes(stay.bookingStatus.trim().toUpperCase())
     ) {
       continue;
     }
 
     const checkIn = utcDayNumber(stay.checkInDate);
-    const checkOut = stay.checkOutDate
-      ? utcDayNumber(stay.checkOutDate)
-      : periodEnd;
+    const checkOut = utcDayNumber(stay.checkOutDate);
     const occupiedStart = Math.max(checkIn, periodStart);
     const occupiedEnd = Math.min(Math.max(checkOut, checkIn + 1), periodEnd);
     for (let day = occupiedStart; day < occupiedEnd; day += 1) {
@@ -300,7 +300,7 @@ export const isReportableCancellationRefund = (
   refund: CancellationRefundEligibility,
   range: Pick<RoomFinancialPeriodRange, "periodStart" | "endExclusive">
 ): boolean =>
-  refund.refundStatus.trim().toUpperCase() === "APPROVED" &&
+  refund.refundStatus.trim().toUpperCase() === "PROCESSED" &&
   refund.hasMemo &&
   refund.isCancellation &&
   isValidIsoDate(refund.processedDate) &&
@@ -327,16 +327,29 @@ const addAmount = (target: RoomFinancialAmounts, amount: RoomFinancialAmounts) =
   target.netReceipts = addCurrency(target.netReceipts, amount.netReceipts);
 };
 
-const addCurrency = (current: number, addition: number): number =>
-  Number((current + addition).toFixed(2));
+const addCurrency = (current: number, addition: number): number => {
+  const sum = current + addition;
+  if (!Number.isSafeInteger(sum)) throw new Error("Financial report amount exceeds the supported precision.");
+  return sum;
+};
 
-const parseAmount = (value: number | string): number => {
-  const amount = Number(value);
-  if (!Number.isFinite(amount)) {
+const parsePaise = (value: number | string): number => {
+  const amount = Math.round(Number(value) * 100);
+  if (!Number.isSafeInteger(amount)) {
     throw new Error("The report query returned an invalid financial amount.");
   }
   return amount;
 };
+
+const rupees = (amount: RoomFinancialAmounts): RoomFinancialAmounts => ({
+  online: amount.online / 100,
+  cash: amount.cash / 100,
+  cheque: amount.cheque / 100,
+  other: amount.other / 100,
+  totalReceipts: amount.totalReceipts / 100,
+  cancellationRefunds: amount.cancellationRefunds / 100,
+  netReceipts: amount.netReceipts / 100,
+});
 
 export const aggregateRoomFinancialMovements = (
   roomIds: string[],
@@ -344,13 +357,14 @@ export const aggregateRoomFinancialMovements = (
 ): {
   byRoom: Map<string, RoomFinancialAmounts>;
   unallocated: RoomFinancialAmounts;
+  allocated: RoomFinancialAmounts;
   totals: RoomFinancialAmounts;
 } => {
   const byRoom = new Map(roomIds.map((roomId) => [roomId, emptyAmounts()]));
   const unallocated = emptyAmounts();
 
   for (const movement of movements) {
-    const amount = parseAmount(movement.amount);
+    const amount = parsePaise(movement.amount);
     const target = movement.roomId
       ? byRoom.get(movement.roomId) ?? unallocated
       : unallocated;
@@ -367,10 +381,16 @@ export const aggregateRoomFinancialMovements = (
     target.netReceipts = addCurrency(target.netReceipts, amount);
   }
 
-  const totals = emptyAmounts();
-  for (const amounts of byRoom.values()) addAmount(totals, amounts);
+  const allocated = emptyAmounts();
+  for (const amounts of byRoom.values()) addAmount(allocated, amounts);
+  const totals = { ...allocated };
   addAmount(totals, unallocated);
-  return { byRoom, unallocated, totals };
+  return {
+    byRoom: new Map([...byRoom].map(([roomId, amounts]) => [roomId, rupees(amounts)])),
+    unallocated: rupees(unallocated),
+    allocated: rupees(allocated),
+    totals: rupees(totals),
+  };
 };
 
 const roomInventoryQuery = `
@@ -391,7 +411,7 @@ const stayIntervalsQuery = `
   SELECT
     a.room_id,
     arrival.check_in_date::TEXT AS check_in_date,
-    COALESCE(departure.check_out_date, a.released_at::DATE)::TEXT AS check_out_date,
+    departure.check_out_date::TEXT AS check_out_date,
     UPPER(b.booking_status)::TEXT AS booking_status
   FROM allotments a
   INNER JOIN bookings b ON b.id = a.booking_id
@@ -408,9 +428,10 @@ const stayIntervalsQuery = `
   ) departure ON TRUE
   WHERE arrival.check_in_date IS NOT NULL
     AND UPPER(b.booking_status) NOT IN ('CANCELLED', 'NO_SHOW')
+    AND departure.check_out_date IS NOT NULL
     AND arrival.check_in_date < rp.end_exclusive
     AND GREATEST(
-      COALESCE(departure.check_out_date, a.released_at::DATE, rp.end_exclusive),
+      departure.check_out_date,
       arrival.check_in_date + 1
     ) > rp.period_start
 `;
@@ -419,14 +440,20 @@ const financialMovementsQuery = `
   WITH report_period AS (
     SELECT $1::DATE AS period_start, $2::DATE AS end_exclusive
   ),
+  booking_rooms AS (
+    SELECT booking_id, room_id FROM allotments
+    UNION ALL
+    SELECT accepted.booking_id, accepted.room_id
+    FROM booking_acceptances accepted
+    WHERE NOT EXISTS (
+      SELECT 1 FROM allotments existing WHERE existing.booking_id = accepted.booking_id
+    )
+  ),
   booking_room_map AS (
-    SELECT
-      a.booking_id,
-      CASE
-        WHEN COUNT(DISTINCT a.room_id) = 1 THEN MIN(a.room_id::TEXT)::UUID
-      END AS room_id
-    FROM allotments a
-    GROUP BY a.booking_id
+    SELECT booking_id, MIN(room_id::TEXT)::UUID AS room_id
+    FROM booking_rooms
+    GROUP BY booking_id
+    HAVING COUNT(DISTINCT room_id) = 1
   ),
   receipts AS (
     SELECT
@@ -449,14 +476,20 @@ const cancellationRefundsQuery = `
   WITH report_period AS (
     SELECT $1::DATE AS period_start, $2::DATE AS end_exclusive
   ),
+  booking_rooms AS (
+    SELECT booking_id, room_id FROM allotments
+    UNION ALL
+    SELECT accepted.booking_id, accepted.room_id
+    FROM booking_acceptances accepted
+    WHERE NOT EXISTS (
+      SELECT 1 FROM allotments existing WHERE existing.booking_id = accepted.booking_id
+    )
+  ),
   booking_room_map AS (
-    SELECT
-      a.booking_id,
-      CASE
-        WHEN COUNT(DISTINCT a.room_id) = 1 THEN MIN(a.room_id::TEXT)::UUID
-      END AS room_id
-    FROM allotments a
-    GROUP BY a.booking_id
+    SELECT booking_id, MIN(room_id::TEXT)::UUID AS room_id
+    FROM booking_rooms
+    GROUP BY booking_id
+    HAVING COUNT(DISTINCT room_id) = 1
   )
   SELECT
     room_map.room_id,
@@ -511,33 +544,24 @@ const currentOccupantsQuery = `
     )
 `;
 
-export const getRoomFinancialReport = async (
+const loadRoomFinancialReport = async (
   periodType: RoomFinancialPeriod,
   date: string | undefined,
   financialYearStart: number | undefined,
-  db: ReportDbConnection = pool
+  db: ReportDbConnection
 ): Promise<RoomFinancialReport> => {
   const range = getRoomFinancialPeriodRange(periodType, date, financialYearStart);
-  const [roomResult, stayResult, movementResult, refundResult, relationshipResult, currentOccupantResult] = await Promise.all([
-    db.query<RoomOccupancyRow>(roomInventoryQuery),
-    db.query<StayIntervalRow>(stayIntervalsQuery, [range.periodStart, range.endExclusive]),
-    db.query<FinancialMovementRow>(financialMovementsQuery, [
-      range.periodStart,
-      range.endExclusive,
-      successfulPaymentStatuses,
-    ]),
-    db.query<CancellationRefundRow>(cancellationRefundsQuery, [
-      range.periodStart,
-      range.endExclusive,
-    ]),
-    db.query<RelationshipGuestRow>(relationshipGuestsQuery, [
-      range.periodStart,
-      range.endExclusive,
-    ]),
-    periodType === "WEEKLY"
-      ? db.query<RelationshipGuestRow>(currentOccupantsQuery)
-      : Promise.resolve(null),
-  ]);
+  const period = [range.periodStart, range.endExclusive];
+  const roomResult = await db.query<RoomOccupancyRow>(roomInventoryQuery);
+  const stayResult = await db.query<StayIntervalRow>(stayIntervalsQuery, period);
+  const movementResult = await db.query<FinancialMovementRow>(
+    financialMovementsQuery, [...period, successfulPaymentStatuses]
+  );
+  const refundResult = await db.query<CancellationRefundRow>(cancellationRefundsQuery, period);
+  const relationshipResult = await db.query<RelationshipGuestRow>(relationshipGuestsQuery, period);
+  const currentOccupantResult = periodType === "WEEKLY"
+    ? await db.query<RelationshipGuestRow>(currentOccupantsQuery)
+    : null;
 
   const occupiedDaysByRoom = countOccupiedRoomDays(
     roomResult.rows.map((row) => row.room_id),
@@ -608,6 +632,7 @@ export const getRoomFinancialReport = async (
     ...(periodType === "ANNUAL" ? { financialYearStart } : {}),
     rooms,
     unallocated: money.unallocated,
+    allocated: money.allocated,
     relationshipTotals: countGuestRelationships(relationshipResult.rows.map((row) => ({
       guestId: row.guest_id,
       relationship: row.relationship,
@@ -625,8 +650,30 @@ export const getRoomFinancialReport = async (
       "Online receipts include both UPI and ONLINE payment methods; CASH and CHEQUE remain separate, and unrecognized methods appear under Other.",
       "Booking-level receipts and refunds are assigned to a room only when that booking has one room assignment and the room is active guest-use inventory; ambiguous, inactive, or non-guest-room amounts are shown as unallocated.",
       "Room-day denominators use the current active guest-room inventory because historical room activation and maintenance snapshots are not stored.",
-      "Occupied days use actual check-ins, with check-in date included and check-out date excluded; a same-day stay counts as one day. Cancelled and no-show bookings are excluded.",
-      "Cancellation refunds include only APPROVED refunds with an issued memo, dated by processed_at.",
+      "Occupied days use stays with recorded check-ins and check-outs, with check-in date included and check-out date excluded; a same-day stay counts as one day. Cancelled and no-show bookings are excluded.",
+      "Cancellation refunds include only PROCESSED refunds with an issued memo, dated by processed_at.",
     ],
   };
+};
+
+export const getRoomFinancialReport = async (
+  periodType: RoomFinancialPeriod,
+  date: string | undefined,
+  financialYearStart: number | undefined,
+  db?: ReportDbConnection
+): Promise<RoomFinancialReport> => {
+  if (db) return loadRoomFinancialReport(periodType, date, financialYearStart, db);
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const report = await loadRoomFinancialReport(periodType, date, financialYearStart, client);
+    await client.query("COMMIT");
+    return report;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 };

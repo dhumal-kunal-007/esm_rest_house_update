@@ -21676,6 +21676,16 @@ input[type="datetime-local"] {
   font-weight: 800;
 }
 
+.room-financial-table tbody tr:nth-child(even) {
+  background: #f5f8fb;
+}
+
+.room-financial-table .room-financial-receipts {
+  background: #dbf0eb;
+  color: #16463f;
+  font-weight: 750;
+}
+
 .room-financial-table tfoot {
   background: #edf2f7;
   font-weight: 800;

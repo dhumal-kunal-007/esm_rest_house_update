@@ -146,6 +146,7 @@ interface RoomFinancialReportData {
     periodDays: number;
   }>;
   unallocated: RoomFinancialAmounts;
+  allocated: RoomFinancialAmounts;
   relationshipTotals: RelationshipCounts;
   currentOccupantTotals?: RelationshipCounts;
   totals: RoomFinancialAmounts & {
@@ -1108,14 +1109,14 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
             <h1>
               {language === "mr"
                 ? `ESM विश्रामगृह ${reportTypeMarathi} कक्ष / आर्थिक अहवाल`
-                : `${reportTypeLabel} ROOM OCCUPANCY & FINANCIAL REPORT`}
+                : `Room Occupancy and Receipts · ${reportTypeLabel}`}
             </h1>
             <p>
               {reportType === "ANNUAL"
                 ? language === "mr" ? "आर्थिक वर्ष:" : "FINANCIAL YEAR:"
                 : language === "mr" ? "कालावधी:" : "PERIOD:"}{" "}
               {reportType === "ANNUAL" && roomFinancialReport.financialYearStart
-                ? `${roomFinancialReport.financialYearStart}–${roomFinancialReport.financialYearStart + 1}`
+                ? `${roomFinancialReport.financialYearStart}–${roomFinancialReport.financialYearStart + 1} · ${formatDate(roomFinancialReport.periodStart)} – ${formatDate(roomFinancialReport.periodEnd)}`
                 : `${formatDate(roomFinancialReport.periodStart)} – ${formatDate(roomFinancialReport.periodEnd)}`}
             </p>
             <p className="daily-report-period">
@@ -1143,17 +1144,17 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
               <thead>
                 <tr>
                   <th rowSpan={2}>{language === "mr" ? "खोली" : "Room"}</th>
-                  <th rowSpan={2}>Occupancy</th>
+                  <th rowSpan={2}>Occupancy / Days</th>
                   <th colSpan={5}>{language === "mr" ? "प्राप्ती" : "Receipts"}</th>
                   <th rowSpan={2}>{language === "mr" ? "रद्द परतावा" : "Cancellation refunds"}</th>
                   <th rowSpan={2}>{language === "mr" ? "निव्वळ प्राप्ती" : "Net receipts"}</th>
                 </tr>
                 <tr>
-                  <th>{language === "mr" ? "ऑनलाइन" : "Online"}</th>
+                  <th>{language === "mr" ? "ऑनलाइन" : "Online / UPI"}</th>
                   <th>{language === "mr" ? "रोख" : "Cash"}</th>
                   <th>{language === "mr" ? "धनादेश" : "Cheque"}</th>
                   <th>{language === "mr" ? "इतर" : "Other"}</th>
-                  <th>{language === "mr" ? "एकूण" : "Total"}</th>
+                  <th>{language === "mr" ? "एकूण" : "Total Receipts"}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1167,29 +1168,53 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
                     <td>₹{formatAmount(room.cash)}</td>
                     <td>₹{formatAmount(room.cheque)}</td>
                     <td>₹{formatAmount(room.other)}</td>
-                    <td>₹{formatAmount(room.totalReceipts)}</td>
+                    <td className="room-financial-receipts">₹{formatAmount(room.totalReceipts)}</td>
                     <td>₹{formatAmount(room.cancellationRefunds)}</td>
                     <td>₹{formatAmount(room.netReceipts)}</td>
                   </tr>
                 ))}
+                {roomFinancialReport.rooms.length === 0 && (
+                  <tr><td colSpan={9}>No rooms configured</td></tr>
+                )}
+                {(roomFinancialReport.unallocated.totalReceipts !== 0 || roomFinancialReport.unallocated.cancellationRefunds !== 0) && (
+                  <tr>
+                    <th scope="row">Unallocated</th>
+                    <td>—</td>
+                    <td>₹{formatAmount(roomFinancialReport.unallocated.online)}</td>
+                    <td>₹{formatAmount(roomFinancialReport.unallocated.cash)}</td>
+                    <td>₹{formatAmount(roomFinancialReport.unallocated.cheque)}</td>
+                    <td>₹{formatAmount(roomFinancialReport.unallocated.other)}</td>
+                    <td className="room-financial-receipts">₹{formatAmount(roomFinancialReport.unallocated.totalReceipts)}</td>
+                    <td>₹{formatAmount(roomFinancialReport.unallocated.cancellationRefunds)}</td>
+                    <td>₹{formatAmount(roomFinancialReport.unallocated.netReceipts)}</td>
+                  </tr>
+                )}
               </tbody>
               <tfoot>
                 <tr>
-                  <th scope="row">{language === "mr" ? "एकूण" : "TOTAL"}</th>
+                  <th scope="row">{language === "mr" ? "एकूण" : "All Rooms"}</th>
                   <td>
                     {roomFinancialReport.totals.occupiedDays} / {roomFinancialReport.totals.availableRoomDays}
                   </td>
-                  <td>₹{formatAmount(roomFinancialReport.totals.online)}</td>
-                  <td>₹{formatAmount(roomFinancialReport.totals.cash)}</td>
-                  <td>₹{formatAmount(roomFinancialReport.totals.cheque)}</td>
-                  <td>₹{formatAmount(roomFinancialReport.totals.other)}</td>
-                  <td>₹{formatAmount(roomFinancialReport.totals.totalReceipts)}</td>
-                  <td>₹{formatAmount(roomFinancialReport.totals.cancellationRefunds)}</td>
-                  <td>₹{formatAmount(roomFinancialReport.totals.netReceipts)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.allocated.online)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.allocated.cash)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.allocated.cheque)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.allocated.other)}</td>
+                  <td className="room-financial-receipts">₹{formatAmount(roomFinancialReport.allocated.totalReceipts)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.allocated.cancellationRefunds)}</td>
+                  <td>₹{formatAmount(roomFinancialReport.allocated.netReceipts)}</td>
                 </tr>
               </tfoot>
             </table>
           </div>
+          <section className="daily-report-grand-total">
+            <strong>Net Receipts</strong>
+            <span>
+              ₹{formatAmount(roomFinancialReport.totals.totalReceipts)} received
+              {" − "}₹{formatAmount(roomFinancialReport.totals.cancellationRefunds)} refunded
+              {" = "}₹{formatAmount(roomFinancialReport.totals.netReceipts)}
+            </span>
+          </section>
           <section className="room-financial-relationships">
             <strong>
               {language === "mr" ? "नात्यानुसार चेक-इन अतिथी" : "Checked-in guests by relationship"}
