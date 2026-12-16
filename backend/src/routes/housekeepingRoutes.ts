@@ -221,7 +221,7 @@ router.post("/:cycleId/complete", async (req: Request, res: Response): Promise<v
           END,
           completed_by = CASE
             WHEN auto_available_at <= CURRENT_TIMESTAMP THEN NULL
-            ELSE $2
+            ELSE $2::uuid
           END,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = $1 AND state = 'CLEANING'

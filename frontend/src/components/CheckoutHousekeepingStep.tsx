@@ -13,7 +13,7 @@ interface HousekeepingCycle {
 }
 
 interface CheckoutHousekeepingStepProps {
-  checkoutId: string;
+  housekeepingCycleId: string | null;
   bookingReference: string;
   roomLabel: string;
   bookingComplete: boolean;
@@ -23,7 +23,7 @@ interface CheckoutHousekeepingStepProps {
 }
 
 function CheckoutHousekeepingStep({
-  checkoutId,
+  housekeepingCycleId,
   bookingReference,
   roomLabel,
   bookingComplete,
@@ -42,17 +42,22 @@ function CheckoutHousekeepingStep({
     setLoading(true);
     setError("");
 
+    if (!housekeepingCycleId) {
+      setCycle(null);
+      setLoading(false);
+      return;
+    }
+
     try {
-      const response = await apiFetch("http://localhost:5000/api/housekeeping/pending");
+      const response = await apiFetch(
+        `http://localhost:5000/api/housekeeping/${encodeURIComponent(housekeepingCycleId)}`
+      );
       const data = await response.json();
       if (!response.ok) {
         throw new Error(data.message || "Unable to load checkout housekeeping.");
       }
 
-      const pending = Array.isArray(data.pending)
-        ? data.pending as HousekeepingCycle[]
-        : [];
-      setCycle(pending.find((item) => item.checkout_id === checkoutId) ?? null);
+      setCycle(data.cycle as HousekeepingCycle);
     } catch (loadError) {
       console.error("Checkout housekeeping loading failed:", loadError);
       setCycle(null);
@@ -64,7 +69,7 @@ function CheckoutHousekeepingStep({
     } finally {
       setLoading(false);
     }
-  }, [checkoutId]);
+  }, [housekeepingCycleId]);
 
   useEffect(() => {
     // Load the housekeeping cycle created by this checkout.
@@ -86,7 +91,7 @@ function CheckoutHousekeepingStep({
       if (!response.ok) {
         throw new Error(data.message || "Unable to assign this checkout to housekeeping.");
       }
-      setCycle({ ...cycle, state: "CLEANING" });
+      setCycle({ ...cycle, state: data.cycle.state });
     } catch (assignError) {
       console.error("Checkout housekeeping assignment failed:", assignError);
       const message = assignError instanceof Error
@@ -102,20 +107,8 @@ function CheckoutHousekeepingStep({
   const text = (english: string, marathi: string) =>
     isMarathi ? marathi : english;
 
-  const continueToNextStep = () => {
-    if (
-      (error || cycle?.state === "PENDING_ASSIGNMENT") &&
-      !window.confirm(
-        text(
-          "Housekeeping has not been confirmed for this checkout. Continue anyway?",
-          "या चेक-आउटसाठी हाऊसकीपिंगची खात्री झालेली नाही. तरीही पुढे जायचे?"
-        )
-      )
-    ) {
-      return;
-    }
-    onContinue();
-  };
+  const awaitingAssignment = Boolean(housekeepingCycleId) &&
+    (!cycle || cycle.state === "PENDING_ASSIGNMENT");
 
   return (
     <div className="checkout-followup-overlay">
@@ -129,19 +122,19 @@ function CheckoutHousekeepingStep({
           {text("CHECK-OUT COMPLETE", "चेक-आउट पूर्ण")}
         </p>
         <h1 id="checkout-housekeeping-title">
-          {text("Assign to Housekeeping", "हाऊसकीपिंगकडे सोपवा")}
+          {housekeepingCycleId ? text("Assign to Housekeeping", "हाऊसकीपिंगकडे सोपवा") : text("Check-out complete", "चेक-आउट पूर्ण")}
         </h1>
-        <p className="checkout-followup-intro">
+        {housekeepingCycleId ? <p className="checkout-followup-intro">
           {text(
             `Booking ${bookingReference} · ${roomLabel}. Assign the released room for cleaning before continuing.`,
             `बुकिंग ${bookingReference} · ${roomLabel}. पुढे जाण्यापूर्वी रिकामी खोली साफसफाईसाठी सोपवा.`
           )}
-        </p>
+        </p> : <p className="checkout-followup-intro">{bookingReference} · {roomLabel}</p>}
 
         {error && <p className="checkout-followup-error" role="alert">{error}</p>}
         {billError && <p className="checkout-followup-error" role="alert">{billError}</p>}
 
-        {loading ? (
+        {housekeepingCycleId && (loading ? (
           <p role="status">{text("Loading housekeeping…", "हाऊसकीपिंग लोड होत आहे…")}</p>
         ) : cycle ? (
           <ul className="checkout-followup-task-list">
@@ -164,7 +157,7 @@ function CheckoutHousekeepingStep({
               "या चेक-आउटसाठी हाऊसकीपिंगचे प्रलंबित काम आढळले नाही."
             )}
           </p>
-        )}
+        ))}
 
         {!bookingComplete && (
           <p className="checkout-followup-intro">
@@ -176,14 +169,14 @@ function CheckoutHousekeepingStep({
         )}
 
         <div className="checkout-followup-actions">
-          <button
+          {housekeepingCycleId && error && <button
             type="button"
             className="checkout-followup-secondary"
             onClick={() => void loadCycle()}
             disabled={loading || assigning || busy}
           >
             {text("Retry", "पुन्हा प्रयत्न करा")}
-          </button>
+          </button>}
           {cycle?.state === "PENDING_ASSIGNMENT" && (
             <button
               type="button"
@@ -199,8 +192,8 @@ function CheckoutHousekeepingStep({
           <button
             type="button"
             className="checkout-followup-primary"
-            onClick={continueToNextStep}
-            disabled={loading || assigning || busy}
+            onClick={onContinue}
+            disabled={loading || assigning || busy || awaitingAssignment || Boolean(error)}
           >
             {busy
               ? text("Generating bill…", "बिल तयार होत आहे…")

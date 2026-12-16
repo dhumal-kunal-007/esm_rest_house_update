@@ -68,6 +68,7 @@ interface CheckoutRecord {
 
 interface PostCheckoutWorkflow {
   checkoutId: string;
+  housekeepingCycleId: string | null;
   bookingReference: string;
   roomLabel: string;
   bookingComplete: boolean;
@@ -1188,8 +1189,9 @@ const CheckOut: React.FC<CheckOutProps> = ({
       }
 
       if (data.booking_complete !== true) {
-        setPostCheckoutWorkflow({
+        if (data.housekeeping_cycle?.id) setPostCheckoutWorkflow({
           checkoutId: checkout.id,
+          housekeepingCycleId: data.housekeeping_cycle.id,
           bookingReference: selectedGuest.booking_reference,
           roomLabel: `Room ${selectedGuest.room_number}${selectedGuest.bed_number == null ? "" : ` · Bed ${selectedGuest.bed_number}`}`,
           bookingComplete: false,
@@ -1208,6 +1210,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
       setCompletedCheckout({ ...checkout, email_status: data.email_status });
       setPostCheckoutWorkflow({
         checkoutId: checkout.id,
+        housekeepingCycleId: data.housekeeping_cycle?.id ?? null,
         bookingReference: selectedGuest.booking_reference,
         roomLabel: `Room ${selectedGuest.room_number}${selectedGuest.bed_number == null ? "" : ` · Bed ${selectedGuest.bed_number}`}`,
         bookingComplete: true,
@@ -1700,7 +1703,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
     >
       {postCheckoutWorkflow && (
         <CheckoutHousekeepingStep
-          checkoutId={postCheckoutWorkflow.checkoutId}
+          housekeepingCycleId={postCheckoutWorkflow.housekeepingCycleId}
           bookingReference={postCheckoutWorkflow.bookingReference}
           roomLabel={postCheckoutWorkflow.roomLabel}
           bookingComplete={postCheckoutWorkflow.bookingComplete}

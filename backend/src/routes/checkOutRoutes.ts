@@ -9,6 +9,12 @@ import { isHousekeepingApplicableCategory } from "../services/roomHousekeeping.j
 
 const router = express.Router();
 
+const checkoutRoomStatus = (housekeepingState?: string) => {
+    if (housekeepingState === "PENDING_ASSIGNMENT") return "NEEDS_CLEANING";
+    if (housekeepingState === "CLEANING") return "CLEANING";
+    return "AVAILABLE";
+};
+
 const checkoutTypeError = (type: ReturnType<typeof getCheckoutWindow>["type"]) => {
     if (type === "PRE_CHECKOUT") {
         return "Before 12:00 AM IST on the scheduled check-out date, use Pre Check-Out.";
@@ -204,13 +210,12 @@ router.get(
 
                     NOT EXISTS (
                         SELECT 1
-                        FROM check_ins ci2
-                        INNER JOIN allotments a2
-                            ON a2.id = ci2.allotment_id
+                        FROM allotments a2
                         LEFT JOIN check_outs co2
-                            ON co2.allotment_id = ci2.allotment_id
+                            ON co2.allotment_id = a2.id
                         WHERE
-                            ci2.booking_id = b.id
+                            a2.booking_id = b.id
+                            AND a2.allotment_status = 'ALLOTTED'
                             AND co2.id IS NULL
                             AND CASE
                                 WHEN a.bed_id IS NULL THEN
@@ -344,11 +349,11 @@ router.post(
         const {
             booking_id,
             room_id,
-            checked_out_by,
             checkout_type,
             skip_refund,
             remarks,
         } = req.body;
+        const checked_out_by = req.authUser?.id;
 
         if (
             !booking_id ||
@@ -373,6 +378,8 @@ router.post(
                 );
             }
 
+            // Serialize checkout with check-in and other groups in the same booking.
+            await client.query("SELECT id FROM bookings WHERE id = $1 FOR UPDATE", [booking_id]);
             const allotmentsResult = await client.query(
                 `
                 SELECT
@@ -403,17 +410,16 @@ router.post(
                     `SELECT co.id, co.booking_id, co.guest_id, co.allotment_id, co.check_out_time
                      FROM check_outs co
                      INNER JOIN allotments a ON a.id = co.allotment_id
-                     WHERE co.booking_id = $1 AND a.room_id = $2
-                     ORDER BY co.check_out_time DESC, co.id DESC LIMIT 1`,
+                     WHERE co.booking_id = $1 AND a.room_id = $2 AND a.bed_id IS NULL
+                     ORDER BY co.check_out_time DESC, co.id DESC`,
                     [booking_id, room_id],
                 );
                 if ((replayResult.rowCount ?? 0) > 0) {
                     const replay = replayResult.rows[0];
                     const remainingResult = await client.query(
                         `SELECT COUNT(*)::INTEGER AS remaining_count
-                         FROM check_ins ci
-                         LEFT JOIN check_outs co ON co.allotment_id = ci.allotment_id
-                         WHERE ci.booking_id = $1 AND co.id IS NULL`,
+                         FROM allotments a
+                         WHERE a.booking_id = $1 AND a.allotment_status = 'ALLOTTED'`,
                         [booking_id],
                     );
                     const housekeepingResult = await client.query(
@@ -430,11 +436,10 @@ router.post(
                         email_status: null,
                         message: "This room group checkout was already completed.",
                         checkout: replay,
-                        checkouts: [replay],
-                        checked_out_count: 1,
+                        checkouts: replayResult.rows,
+                        checked_out_count: replayResult.rows.length,
                         booking_complete: Number(remainingResult.rows[0].remaining_count) === 0,
-                        room_status: housekeepingCycle?.state === "CLEANING" ||
-                          housekeepingCycle?.state === "PENDING_ASSIGNMENT" ? "CLEANING" : "AVAILABLE",
+                        room_status: checkoutRoomStatus(housekeepingCycle?.state),
                         housekeeping_required: Boolean(housekeepingCycle),
                         housekeeping_cycle: housekeepingCycle,
                     });
@@ -503,10 +508,10 @@ router.post(
                     WHEN a.bed_id IS NULL THEN a.room_id::text
                     ELSE a.id::text
                 END)::INTEGER AS remaining_group_count
-                FROM check_ins ci
-                INNER JOIN allotments a ON a.id = ci.allotment_id
+                FROM allotments a
                 LEFT JOIN check_outs co ON co.allotment_id = a.id
-                WHERE ci.booking_id = $1
+                WHERE a.booking_id = $1
+                  AND a.allotment_status = 'ALLOTTED'
                   AND co.id IS NULL
                   AND NOT (a.bed_id IS NULL AND a.room_id = $2)
                 `,
@@ -663,7 +668,7 @@ router.post(
             const currentOccupantCount = Number(currentOccupantsResult.rows[0].current_count);
             const roomStatus = currentOccupantCount > 0
                 ? "OCCUPIED"
-                : housekeepingCycle ? "CLEANING" : "AVAILABLE";
+                : checkoutRoomStatus(housekeepingCycle?.state);
             await client.query(
                 `
                 UPDATE rooms
@@ -676,9 +681,8 @@ router.post(
             const remainingGuestsResult = await client.query(
                 `
                 SELECT COUNT(*)::INTEGER AS remaining_count
-                FROM check_ins ci
-                LEFT JOIN check_outs co ON co.allotment_id = ci.allotment_id
-                WHERE ci.booking_id = $1 AND co.id IS NULL
+                FROM allotments a
+                WHERE a.booking_id = $1 AND a.allotment_status = 'ALLOTTED'
                 `,
                 [booking_id]
             );
@@ -742,11 +746,11 @@ router.post(
             booking_id,
             guest_id,
             allotment_id,
-            checked_out_by,
             checkout_type,
             skip_refund,
             remarks,
         } = req.body;
+        const checked_out_by = req.authUser?.id;
 
         if (
             !booking_id ||
@@ -777,8 +781,10 @@ router.post(
                 );
             }
 
+            await client.query("SELECT id FROM bookings WHERE id = $1 FOR UPDATE", [booking_id]);
+
             /*
-             * LOCK ACTIVE ALLOTMENT
+             * LOCK THE SELECTED ALLOTMENT, INCLUDING A POSSIBLE RETRY
              */
             const allotmentResult = await client.query(
                 `
@@ -841,23 +847,6 @@ router.post(
             const delayedRate = Number(
                 allotment.delayed_checkout_hourly_rate
             );
-            /*
-             * VERIFY ACTIVE ALLOTMENT
-             */
-            if (
-                allotment.allotment_status !==
-                "ALLOTTED"
-            ) {
-                await client.query("ROLLBACK");
-
-                res.status(400).json({
-                    message:
-                        "This allotment is no longer active and cannot be checked out.",
-                });
-
-                return;
-            }
-
             await client.query(
                 `
                 SELECT id
@@ -946,7 +935,7 @@ router.post(
             const existingCheckout =
                 await client.query(
                     `
-                    SELECT id
+                    SELECT id, booking_id, guest_id, allotment_id, check_out_time
                     FROM check_outs
                     WHERE allotment_id = $1
                     LIMIT 1
@@ -964,9 +953,8 @@ router.post(
                 );
                 const remainingResult = await client.query(
                     `SELECT COUNT(*)::INTEGER AS remaining_count
-                     FROM check_ins ci
-                     LEFT JOIN check_outs co ON co.allotment_id = ci.allotment_id
-                     WHERE ci.booking_id = $1 AND co.id IS NULL`,
+                     FROM allotments a
+                     WHERE a.booking_id = $1 AND a.allotment_status = 'ALLOTTED'`,
                     [booking_id],
                 );
                 const replayBookingComplete =
@@ -980,10 +968,28 @@ router.post(
                     checkouts: [replay],
                     checked_out_count: 1,
                     booking_complete: replayBookingComplete,
-                    room_status: housekeepingResult.rows[0] ? "CLEANING" : "AVAILABLE",
+                    room_status: checkoutRoomStatus(housekeepingResult.rows[0]?.state),
                     housekeeping_required: Boolean(housekeepingResult.rows[0]),
                     housekeeping_cycle: housekeepingResult.rows[0] ?? null,
+                    bed_status: allotment.bed_id !== null ? "AVAILABLE" : null,
                 });
+                return;
+            }
+
+            /*
+             * VERIFY ACTIVE ALLOTMENT
+             */
+            if (
+                allotment.allotment_status !==
+                "ALLOTTED"
+            ) {
+                await client.query("ROLLBACK");
+
+                res.status(400).json({
+                    message:
+                        "This allotment is no longer active and cannot be checked out.",
+                });
+
                 return;
             }
 
@@ -1021,11 +1027,9 @@ router.post(
                 await client.query(
                     `
                     SELECT COUNT(*)::INTEGER AS remaining_count
-                    FROM check_ins ci
-                    LEFT JOIN check_outs co
-                        ON co.allotment_id = ci.allotment_id
-                    WHERE ci.booking_id = $1
-                        AND co.id IS NULL
+                    FROM allotments a
+                    WHERE a.booking_id = $1
+                        AND a.allotment_status = 'ALLOTTED'
                     `,
                     [booking_id]
                 );
@@ -1266,7 +1270,7 @@ router.post(
             const newRoomStatus =
                 currentOccupantCount > 0
                     ? "OCCUPIED"
-                    : housekeepingCycle ? "CLEANING" : "AVAILABLE";
+                    : checkoutRoomStatus(housekeepingCycle?.state);
 
             await client.query(
                 `
@@ -1293,18 +1297,8 @@ router.post(
                     SELECT
                         COUNT(*)::INTEGER AS remaining_count
 
-                    FROM check_ins ci
-
-                    INNER JOIN allotments a2
-                        ON a2.id = ci.allotment_id
-
-                    LEFT JOIN check_outs co2
-                        ON co2.allotment_id =
-                           ci.allotment_id
-
-                    WHERE
-                        ci.booking_id = $1
-                        AND co2.id IS NULL
+                    FROM allotments a
+                    WHERE a.booking_id = $1 AND a.allotment_status = 'ALLOTTED'
                     `,
                     [booking_id]
                 );

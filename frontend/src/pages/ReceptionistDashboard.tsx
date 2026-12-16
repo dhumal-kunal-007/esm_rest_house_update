@@ -40,6 +40,7 @@ interface RoomHousekeepingCycle {
 
 interface CheckoutFollowup {
   checkoutId: string;
+  housekeepingCycleId: string | null;
   bookingId: string;
   guestId: string;
   bookingComplete: boolean;
@@ -2979,9 +2980,12 @@ function ReceptionistDashboard({
       const checkoutRecord = checkoutRecords.find((item) => item.guest_id === selectedReservation.guest_id)
         ?? data.checkout as { id?: string; guest_id?: string } | undefined;
       const bookingComplete = data.booking_complete === true;
-      if (checkoutRecord?.id) {
+      const housekeepingCycleId = typeof data.housekeeping_cycle?.id === "string"
+        ? data.housekeeping_cycle.id : null;
+      if (checkoutRecord?.id && (housekeepingCycleId || bookingComplete)) {
         setCheckoutFollowup({
           checkoutId: checkoutRecord.id,
+          housekeepingCycleId,
           bookingId: selectedReservation.booking_id,
           guestId: selectedReservation.guest_id,
           bookingComplete,
@@ -2997,13 +3001,9 @@ function ReceptionistDashboard({
       setMessage(
         <>
           {isRoomGroup ? selectedReservation.room_number : `Bed ${selectedReservation.bed_number}`} checked out successfully.
-          {checkoutRecord?.id
-            ? bookingComplete
-              ? " Assign housekeeping to continue to the final bill."
-              : " Assign housekeeping. The final bill will be available after the remaining guests check out."
-            : bookingComplete
-              ? " The final bill is pending because the checkout record was not returned."
-              : ""}
+          {housekeepingCycleId && " Assign housekeeping before continuing."}
+          {bookingComplete && !checkoutRecord?.id &&
+            " The final bill is pending because the checkout record was not returned."}
           <CheckoutEmailStatus key={selectedReservation.booking_id} bookingId={selectedReservation.booking_id} initialStatus={data.email_status} />
         </>
       );
@@ -4736,7 +4736,7 @@ function ReceptionistDashboard({
       </dialog>
       {checkoutFollowup && (
         <CheckoutHousekeepingStep
-          checkoutId={checkoutFollowup.checkoutId}
+          housekeepingCycleId={checkoutFollowup.housekeepingCycleId}
           bookingReference={checkoutFollowup.bookingReference}
           roomLabel={checkoutFollowup.roomLabel}
           bookingComplete={checkoutFollowup.bookingComplete}

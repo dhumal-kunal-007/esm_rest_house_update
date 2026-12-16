@@ -23,6 +23,15 @@
   margin: 0;
 }
 
+.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-panel {
+  overflow-y: auto;
+}
+
+.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-actions {
+  position: static;
+  justify-content: flex-end;
+}
+
 .receptionist-applicant-screen .receptionist-controls-right .receptionist-booking-date-time label:last-child {
   flex: 0 0 126px;
   width: 126px;
