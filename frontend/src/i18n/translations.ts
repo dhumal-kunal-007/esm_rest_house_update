@@ -42,6 +42,8 @@ export const translations = {
       usernameRequired: "Please enter your username.",
       passwordRequired: "Please enter your password.",
       invalidCredentials: "Invalid username or password.",
+      backendConnectionError: "Could not connect to the booking server.",
+      invalidServerResponse: "The booking server returned an unexpected response.",
     },
 
     // Dashboard
@@ -245,6 +247,8 @@ export const translations = {
       loggingIn: "लॉगिन होत आहे...",
       usernameRequired: "कृपया वापरकर्ता नाव प्रविष्ट करा.",
       passwordRequired: "कृपया पासवर्ड प्रविष्ट करा.",
+      backendConnectionError: "बुकिंग सर्व्हरशी जोडणी झाली नाही.",
+      invalidServerResponse: "सर्व्हरकडून अपेक्षित उत्तर मिळाले नाही.",
       invalidCredentials: "वापरकर्ता नाव किंवा पासवर्ड चुकीचा आहे.",
     },
 

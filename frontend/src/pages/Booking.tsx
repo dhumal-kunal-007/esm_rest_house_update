@@ -51,17 +51,13 @@ function BookingDocumentPreview({
   const [previewUrl, setPreviewUrl] = useState("");
 
   useEffect(() => {
-    if (!file.type.startsWith("image/")) {
-      setPreviewUrl("");
-      return;
-    }
-
+    if (!file.type.startsWith("image/")) return;
     const url = URL.createObjectURL(file);
-    setPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
+    const task = window.setTimeout(() => setPreviewUrl(url), 0);
+    return () => { window.clearTimeout(task); URL.revokeObjectURL(url); };
   }, [file]);
 
-  if (!previewUrl) {
+  if (!file.type.startsWith("image/") || !previewUrl) {
     return null;
   }
 
@@ -467,6 +463,12 @@ function Booking({
     getTimePart(initialBooking?.checkOut)
   );
 
+  const [validationMessage, setValidationMessage] = useState("");
+
+  const showValidationMessage = (message: string) => {
+    setValidationMessage(message);
+  };
+
   useEffect(() => {
     if (!receptionistDirect) {
       return;
@@ -479,8 +481,8 @@ function Booking({
       return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}-${String(next.getDate()).padStart(2, "0")}`;
     })();
     if (!startDate || !endDate || endDate < startDate) {
-      setDirectRooms([]);
-      return;
+      const task = window.setTimeout(() => setDirectRooms([]), 0);
+      return () => window.clearTimeout(task);
     }
 
     let cancelled = false;
@@ -555,8 +557,8 @@ function Booking({
 
   useEffect(() => {
     if (!receptionistDirect || directRoomType !== "BED" || !directRoomId) {
-      setDirectBeds([]);
-      return;
+      const task = window.setTimeout(() => setDirectBeds([]), 0);
+      return () => window.clearTimeout(task);
     }
     let cancelled = false;
     const query = `check_in_date=${encodeURIComponent(getDatePart(checkIn))}&expected_check_out_date=${encodeURIComponent(getDatePart(checkOut))}`;
@@ -596,11 +598,8 @@ function Booking({
 
   const [checkInError, setCheckInError] = useState("");
   const [checkOutError, setCheckOutError] = useState("");
-  const [validationMessage, setValidationMessage] = useState("");
 
-  const showValidationMessage = (message: string) => {
-    setValidationMessage(message);
-  };
+
 
   useEffect(() => {
     if (!canManageFamilyProfiles || !suggestionsOpen) {
@@ -609,8 +608,8 @@ function Booking({
 
     const prefix = serviceman.number.trim();
     if (!prefix) {
-      setServiceNumberSuggestions([]);
-      return;
+      const task = window.setTimeout(() => setServiceNumberSuggestions([]), 0);
+      return () => window.clearTimeout(task);
     }
 
     let cancelled = false;

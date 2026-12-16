@@ -84,7 +84,8 @@ function AuthorityRoomManagement({
   }, []);
 
   useEffect(() => {
-    void loadSettings();
+    const task = window.setTimeout(() => void loadSettings(), 0);
+    return () => window.clearTimeout(task);
   }, [loadSettings]);
 
   const saveAuthority = async (

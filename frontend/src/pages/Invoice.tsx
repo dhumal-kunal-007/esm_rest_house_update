@@ -272,12 +272,22 @@ function Invoice({
   const issuedReference = generatedInvoice?.bookingReference || bookingReference || bookingId;
   useEffect(() => {
     if (!confirmed || !issuedNumber || !window.electronAPI) return;
-    setSavingInvoicePdf(true);
-    void window.electronAPI.saveInvoicePdf(issuedNumber, issuedReference).then((result) => {
-      setInvoicePdfPath(result.filePath);
-      setSavedInvoiceNumber(issuedNumber);
-    }).catch((error: unknown) => setInvoicePdfError(error instanceof Error ? error.message : "Unable to save the invoice PDF."))
-      .finally(() => setSavingInvoicePdf(false));
+    const electron = window.electronAPI;
+    let active = true;
+    const task = window.setTimeout(async () => {
+      setSavingInvoicePdf(true);
+      try {
+        const saved = await electron.saveInvoicePdf(issuedNumber, issuedReference);
+        if (!active) return;
+        setInvoicePdfPath(saved.filePath);
+        setSavedInvoiceNumber(issuedNumber);
+      } catch (error) {
+        if (active) setInvoicePdfError(error instanceof Error ? error.message : "Unable to save the invoice PDF.");
+      } finally {
+        if (active) setSavingInvoicePdf(false);
+      }
+    }, 0);
+    return () => { active = false; window.clearTimeout(task); };
   }, [confirmed, issuedNumber, issuedReference]);
 
   /* =================================
