@@ -138,7 +138,10 @@ export default function ReceptionistBookingResume({
       setInvoicePdf({ number: invoiceNumber, copyId, error: errorMessage(failure) });
     }
   }, [confirmed, invoiceNumber, bookingReference, copyId]);
-  useEffect(() => { void saveInvoicePdf(); }, [saveInvoicePdf]);
+  useEffect(() => {
+    const task = window.setTimeout(() => void saveInvoicePdf(), 0);
+    return () => window.clearTimeout(task);
+  }, [saveInvoicePdf]);
   useEffect(() => { if (!actionsOnly && pdf?.path) invoiceSavedDialog.current?.showModal(); }, [actionsOnly, pdf?.path]);
   const submitting = useRef(false);
   const bookingPath = `/bookings/${bookingId}`;
@@ -169,10 +172,12 @@ export default function ReceptionistBookingResume({
 
   useEffect(() => {
     const controller = new AbortController();
-    void load(controller.signal).catch((failure: unknown) => {
-      if (!controller.signal.aborted) setError(errorMessage(failure));
-    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
+    const task = window.setTimeout(() => {
+      void load(controller.signal).catch((failure: unknown) => {
+        if (!controller.signal.aborted) setError(errorMessage(failure));
+      }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    }, 0);
+    return () => { window.clearTimeout(task); controller.abort(); };
   // The parent keys this workspace by booking ID.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookingId]);

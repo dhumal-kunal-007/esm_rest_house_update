@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { formatTime } from "./cancellationFormat";
 import "./CheckoutHousekeepingStep.css";
 
 export interface CheckoutBillPreviewData {
@@ -6,6 +7,14 @@ export interface CheckoutBillPreviewData {
   booking_id: string;
   bill_number: string;
   bill_date?: string;
+  generated_at?: string | null;
+  accommodation_rate_details?: Array<{
+    room_number: string;
+    bed_number: number | null;
+    guest_name?: string;
+    check_in_at?: string | null;
+    check_out_at?: string | null;
+  }>;
   booking_reference?: string;
   booking_person_name?: string;
   booking_guest_names?: string;
@@ -117,6 +126,7 @@ function CheckoutBillPreview({
               <h2>FINAL BILL</h2>
               <span>Bill No: {bill.bill_number}</span>
               <span>Bill Date: {bill.bill_date?.slice(0, 10) || "—"}</span>
+              {bill.generated_at && <span>Generated at: {formatTime(bill.generated_at)}</span>}
             </div>
           </header>
 
@@ -135,6 +145,21 @@ function CheckoutBillPreview({
               <span>Billable days: {bill.stay_days ?? "—"}</span>
             </div>
           </section>
+
+          {Boolean(bill.accommodation_rate_details?.length) && (
+            <table className="checkout-followup-bill-table">
+              <thead><tr><th>Accommodation / Guest</th><th>Actual Check-in</th><th>Actual Check-out</th></tr></thead>
+              <tbody>
+                {bill.accommodation_rate_details?.map((stay, index) => (
+                  <tr key={`${stay.room_number}-${stay.bed_number ?? "room"}-${index}`}>
+                    <td>{stay.room_number}{stay.bed_number != null && ` · Bed ${stay.bed_number}`}{stay.guest_name && ` · ${stay.guest_name}`}</td>
+                    <td>{stay.check_in_at || "—"}</td>
+                    <td>{stay.check_out_at || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
 
           <table className="checkout-followup-bill-table">
             <thead>

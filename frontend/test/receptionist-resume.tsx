@@ -164,7 +164,10 @@ async function until<T>(find: () => T | undefined | null, description: string) {
     if (result) return result;
     await new Promise((resolve) => setTimeout(resolve, 30));
   }
-  throw new Error(`Timed out waiting for ${description}`);
+  const state = document.querySelector(".receptionist-static-status, .receptionist-resume-status")?.textContent;
+  const actions = [...document.querySelectorAll(".receptionist-static-actions button, .receptionist-resume button")]
+    .map((item) => item.textContent?.trim()).filter(Boolean).join(", ");
+  throw new Error(`Timed out waiting for ${description}. ${state ?? ""} [${actions}]`);
 }
 const button = (label: string) => until(() => [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.trim() === label && !item.disabled), label);
 const panel = (label: string) => until(() => document.querySelector<HTMLElement>(`.receptionist-resume-payment[aria-label="${label}"]`), label);
@@ -202,10 +205,10 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
   enter(departureDate, checkout);
   await until(() => availabilityQueries.at(-1)?.get("check_in_date") === today &&
     availabilityQueries.at(-1)?.get("expected_check_out_date") === checkout, "availability for the full selected stay");
-  (await button("Select room")).click();
-  await until(() => [...document.querySelectorAll<HTMLButtonElement>('.receptionist-room-options [role="option"]')]
-    .some((item) => item.textContent?.includes("AC 2") && item.textContent.includes("Booked") && item.getAttribute("aria-disabled") === "true"), "overlapping room marked Booked");
-  (await until(() => [...document.querySelectorAll<HTMLButtonElement>('.receptionist-room-options [role="option"]')]
+  await until(() => document.querySelector(".receptionist-room-card-grid"), "room cards");
+  await until(() => [...document.querySelectorAll<HTMLButtonElement>('.receptionist-room-card')]
+    .some((item) => item.getAttribute("aria-label") === "AC 2: Booked"), "overlapping room marked Booked");
+  (await until(() => [...document.querySelectorAll<HTMLButtonElement>('.receptionist-room-card')]
     .find((item) => item.textContent?.includes("AC 1")), "AC 1")).click();
   await until(() => !applicantField("Full Name").disabled, "applicant form");
   const arrivalTime = field("Expected Check-in Time");
@@ -247,9 +250,16 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
     assert(popup.textContent?.includes(`C:/test/${references[type]}.pdf`), "Invoice was not saved directly in the configured folder");
     popup.querySelector("button")!.click();
   };
-  await panel(partial ? "Payment" : "Booking Confirmation");
-  const savedStay = document.querySelector('.receptionist-resume-summary')?.textContent;
-  assert(savedStay?.includes("09:15") && savedStay.includes("11:40"), "Saved booking is showing a different expected time");
+  if (partial) {
+    await panel("Payment");
+    const savedStay = document.querySelector('.receptionist-resume-summary')?.textContent;
+    assert(savedStay?.includes("09:15") && savedStay.includes("11:40"), "Saved booking is showing a different expected time");
+  } else {
+    await button("Book");
+    assert(document.querySelector(".receptionist-resume-actions-only"), "Paid advance booking left the static booking form");
+    assert(field("Expected Check-in Time").value === "09:15" && field("Expected Check-out Time").value === "11:40",
+      "The static form lost its saved booking times");
+  }
   assert(posts.slice(firstPost).map(({ path }) => path.split("/").at(-1)).join(",") === "bookings,acceptances,pricing,approve,payments,invoices",
     "Generate Invoice must record payment and invoice before locking accommodation");
   if (partial) {
@@ -264,9 +274,9 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
     await until(() => document.body.textContent?.includes("Simulated allotment failure"), "allotment failure");
     (await button("Book")).click();
   }
-  await closePopup();
-  assert(pdfAttempts > previousPdfAttempts, "Booking confirmation did not trigger invoice PDF saving.");
+  if (partial) await closePopup();
   await button("Print Invoice");
+  assert(pdfAttempts > previousPdfAttempts, "Booking confirmation did not trigger invoice PDF saving.");
   if (partial) {
     const picker = await until(() => [...document.querySelectorAll("label")].find((label) => label.textContent?.startsWith("Invoice payment"))?.querySelector("select"), "earlier invoice picker");
     enter(picker, "previous-copy");
@@ -274,7 +284,16 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
     assert(lastCopyId === "previous-copy" && earlier.textContent?.includes(`C:/test/${references[type]}-previous-copy.pdf`), "The earlier invoice overwrote the latest copy");
     earlier.querySelector("button")!.click();
   }
-  (await button("New Booking")).click();
+  if (!partial) {
+    const originalPrint = window.print;
+    let printed = false;
+    window.print = () => { printed = true; };
+    try { (await button("Print Invoice")).click(); }
+    finally { window.print = originalPrint; }
+    assert(printed, "Advance booking did not print its saved invoice");
+  } else {
+    (await button("New Booking")).click();
+  }
   await until(() => document.querySelector(".receptionist-static-status")?.textContent?.includes(`Booking ${references[type]} confirmed.`), `${type} booking confirmation`);
 }
 
@@ -328,6 +347,8 @@ async function run() {
   const details = document.querySelector(".receptionist-resume-details")?.textContent;
   for (const text of ["DM 7 · Bed 7", "DM 4 · Bed 2", "Second Guest", "Serving"]) assert(details?.includes(text), `Missing dorm assignment ${text}`);
   assert(posts.length === 4, "Opening a saved booking unexpectedly wrote records");
+  (await button("Back to Recent Bookings")).click();
+  (await button("Back to Dashboard")).click();
   await testDirectBooking("CURRENT", true);
   await testDirectBooking("ADVANCE");
 }

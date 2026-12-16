@@ -820,7 +820,8 @@ ipcMain.handle("refund-memo:save-pdf", async (event, memoNumber) => {
     "refund-memos",
     "C:\\ESM_REFUND"
   );
-  const outputPath = path.join(outputDirectory, `${memoNumber}.pdf`);
+  const filename = memoNumber.startsWith("ESM-") ? `Refund Memo-${memoNumber}.pdf` : `${memoNumber}.pdf`;
+  const outputPath = path.join(outputDirectory, filename);
   return createPdf(event, outputPath, "refund memo");
 });
 

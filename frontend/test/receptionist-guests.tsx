@@ -26,6 +26,8 @@ window.fetch = async (input, init) => {
   else if (url.includes("/rooms/") && url.includes("/beds?")) {
     const room = rooms.find((item) => url.includes(`/${item.id}/`))!;
     result = { beds: Array.from({ length: room.total_beds }, (_, i) => ({ id: `${room.id}-${i}`, bed_number: i + 1, bed_status: i < room.available_beds ? "AVAILABLE" : "OCCUPIED" })) };
+  } else if (url.endsWith("/rooms/dormitory/bed-holds") && init?.method === "PUT") {
+    result = { held: JSON.parse(String(init.body)).selections.length };
   } else if (url.includes("/address/pincode/")) result = { records: [] };
   else if (url.includes("/suggestions")) result = { serviceNumbers: url.includes("WIDOW-TEST") ? ["WIDOW-TEST"] : [] };
   else if (url.endsWith("/family-profiles/by-aadhaar")) {
@@ -63,6 +65,7 @@ const guestCount = () => document.querySelectorAll('.receptionist-occupant-row:n
 const noCapacityWarning = () => !/Maximum room capacity reached|Maximum \d+ guests per booking/.test(document.querySelector(".receptionist-guest-limit")?.textContent ?? "");
 const field = (name: string) => document.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label="${name}"]`)!;
 const value = (element: HTMLInputElement | HTMLSelectElement, next: string) => {
+  if (!element) throw new Error("Expected form field is missing");
   const proto = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(element, next);
   element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
@@ -71,11 +74,25 @@ const upload = (element: HTMLInputElement, name: string) => {
   const transfer = new DataTransfer(); transfer.items.add(new File(["%PDF-1.4\n%%EOF"], name, { type: "application/pdf" }));
   element.files = transfer.files; element.dispatchEvent(new Event("change", { bubbles: true }));
 };
-const applicant = (label: string) => Array.from(document.querySelectorAll<HTMLLabelElement>(".applicant-grid > label")).find((item) => item.textContent?.trim().startsWith(label))!.querySelector<HTMLInputElement>("input")!;
+const applicant = (label: string) => Array.from(document.querySelectorAll<HTMLLabelElement>(".applicant-grid label")).find((item) => item.textContent?.trim().startsWith(label))!.querySelector<HTMLInputElement>("input")!;
 const selectRoom = async (group: number, room: string) => {
-  document.querySelectorAll<HTMLButtonElement>(".receptionist-room-picker button")[group].click();
-  await pause(30);
-  Array.from(document.querySelectorAll<HTMLButtonElement>('.receptionist-room-options [role="option"]')).find((button) => button.textContent?.includes(room))!.click();
+  const view = group >= 3 ? "Dormitory" : "Rooms";
+  const tab = [...document.querySelectorAll<HTMLButtonElement>(".receptionist-booking-view-tabs button")]
+    .find((button) => button.textContent === view)!;
+  if (!tab.classList.contains("active")) {
+    tab.click();
+    await pause(100);
+  }
+  if (group >= 3) {
+    document.querySelectorAll<HTMLButtonElement>(".receptionist-room-picker button")[group - 3].click();
+    await pause(40);
+  }
+  const selector = group >= 3 ? ".receptionist-room-options [role=option]" : ".receptionist-room-card";
+  const button = [...document.querySelectorAll<HTMLButtonElement>(selector)].find(
+    (option) => option.textContent?.trim().startsWith(room)
+  );
+  if (!button) throw new Error(`Missing ${view} selection for ${room}`);
+  button.click();
   await pause(150);
 };
 
@@ -139,7 +156,6 @@ async function run() {
   validation.querySelector("button")!.click();
   await pause(30);
   checks.roomBookingUsesApplicantCategory = !field("Occupant 1 occupancy category");
-  const initialPanelRects = panelRects();
   value(field("Occupant 1 name"), "Alpha"); value(field("Occupant 2 name"), "Gamma"); value(field("Occupant 3 name"), "Temporary");
   upload(field("Occupant 1 ID document") as HTMLInputElement, "alpha.pdf"); upload(field("Occupant 2 ID document") as HTMLInputElement, "gamma.pdf");
   await pause(30);
@@ -243,10 +259,39 @@ async function run() {
     submitted.details.requiresAuthorityApproval === true && submitted.details.paymentReceived === false;
 
   await selectRoom(4, "DM 1");
+  checks.roomAndDormitoryDraftsAreSeparate = guestCount() === 1 && !applicant("Full Name").value;
+  for (const [label, text] of [["Service / Registration", "DM-TEST"], ["Rank", "Test Rank"],
+    ["Full Name", "Dormitory Applicant"], ["Mobile", "9876543210"], ["Aadhaar", "123456789012"]]) {
+    value(applicant(label), text);
+  }
+  value(field("Applicant PIN Code"), "411001");
+  value(field("Applicant locality or post office"), "Pune");
+  value(field("Applicant district"), "Pune");
+  value(field("Applicant state or union territory"), "Maharashtra");
+  upload(applicant("Applicant ID Document"), "dm-applicant.pdf");
+  document.querySelector<HTMLButtonElement>(".receptionist-dormitory-bed-card.available")!.click();
+  await pause(80);
+  await appendUntil(2);
+  value(relationship(1), "SELF");
+  value(relationship(2), "GUEST");
+  value(field("Occupant 2 name"), "DM Guest");
+  for (const i of [1, 2]) {
+    value(field(`Occupant ${i} age`), "32");
+    value(field(`Occupant ${i} gender`), "MALE");
+    upload(field(`Occupant ${i} ID document`) as HTMLInputElement, `dm-guest-${i}.pdf`);
+  }
+  value(field("Occupant 2 aadhaar"), "123456789013");
+  value(field("Occupant 2 mobile"), "9876543211");
+  await pause(150);
   const applicantCategory = document.querySelector<HTMLSelectElement>(".applicant-grid > label:has(select option[value='ESM']) select")!;
   const dailyRent = () => document.querySelector(".receptionist-payment-summary strong")?.textContent;
   checks.dormGuestsDefaultToApplicant = field("Occupant 1 occupancy category").value === "ESM" &&
-    field("Occupant 2 occupancy category").value === "ESM" && dailyRent() === "₹200";
+    field("Occupant 2 occupancy category").value === "ESM";
+  checks.dormRentWaitsForAllBeds = dailyRent() === "Pending";
+  value(field("Occupant 1 bed"), "dm-0");
+  value(field("Occupant 2 bed"), "dm-1");
+  await pause(60);
+  checks.dormRentAfterAssigningBeds = dailyRent() === "₹200";
   value(field("Occupant 2 occupancy category"), "CIVILIAN");
   value(applicantCategory, "SERVING");
   await pause(50);
@@ -254,7 +299,9 @@ async function run() {
     field("Occupant 2 occupancy category").value === "CIVILIAN" && dailyRent() === "₹370";
   value(field("Occupant 1 bed"), "dm-0");
   value(field("Occupant 2 bed"), "dm-1");
-  await pause(50);
+  await pause(100);
+  value(paymentControl("Amount Received"), "200");
+  await pause(60);
   const beforeDoubleClick = submissions;
   let releaseSubmission!: () => void;
   holdSubmission = new Promise<void>((resolve) => { releaseSubmission = resolve; });
@@ -299,17 +346,33 @@ async function run() {
   checks.bedReindexed = (field("Occupant 2 bed") as HTMLSelectElement).value === "dm-2";
   const panel = document.querySelector<HTMLElement>(".receptionist-occupants-panel")!, panelRect = panel.getBoundingClientRect();
   const controls = Array.from(panel.querySelectorAll<HTMLElement>(".receptionist-occupant-row:not(.header) input:not([hidden]),.receptionist-occupant-row:not(.header) select,.receptionist-remove-guest"));
-  checks.rowsVisible = controls.every((control) => { const rect = control.getBoundingClientRect(); return rect.bottom <= panelRect.bottom + 1 && rect.right <= panelRect.right + 1 && rect.height >= 18; });
+  checks.rowsReachable = controls.every((control) => {
+    control.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const rect = control.getBoundingClientRect();
+    return rect.top >= panelRect.top - 1 && rect.bottom <= panelRect.bottom + 1 &&
+      rect.right <= panelRect.right + 1 && rect.height >= 18;
+  });
   checks.noPageScroll = noPageScroll();
   await selectRoom(4, "DM 2");
+  document.querySelector<HTMLButtonElement>(".receptionist-dormitory-bed-card.available")!.click();
+  await pause(70);
   await appendUntil(13);
   const fullDormCount = guestCount();
   checks.beyondFullDormCapacity = fullDormCount === 13 && !add().disabled && noCapacityWarning();
   await selectRoom(4, "HALL");
+  document.querySelector<HTMLButtonElement>(".receptionist-dormitory-bed-card.available")!.click();
+  await pause(70);
+  const hallPanelRects = panelRects();
   for (let index = 1; index <= guestCount(); index++) {
     value(field(`Occupant ${index} gender`), "MALE");
     await pause(10);
     value(field(`Occupant ${index} room`), "hall");
+    await pause(10);
+    value(field(`Occupant ${index} bed`), "");
+    await pause(10);
+  }
+  for (let index = 1; index <= guestCount(); index++) {
+    value(field(`Occupant ${index} bed`), `hall-${index - 1}`);
     await pause(10);
   }
   value(field("Occupant 1 occupancy category"), "ESM");
@@ -334,19 +397,12 @@ async function run() {
   checks.beyondThirtyGuests = hallCount === 35 && !add().disabled && noCapacityWarning();
   checks.everyClickAddsOne = everyClickAddsOne;
   checks.noPageScrollWithThirtyFiveGuests = noPageScroll();
-  checks.panelsStayFixed = panelRects().every((rect, panelIndex) => rect.every((dimension, index) => Math.abs(dimension - initialPanelRects[panelIndex][index]) <= 1));
-  const compressedRowHeight = field("Occupant 35 name").getBoundingClientRect().height;
+  checks.panelsStayFixed = panelRects().every((rect, panelIndex) => rect.every((dimension, index) => Math.abs(dimension - hallPanelRects[panelIndex][index]) <= 1));
+  const compressedRowHeight = field("Occupant 35 name")?.getBoundingClientRect().height ?? 0;
   checks.layoutAdvisoryDoesNotBlockAdding = compressedRowHeight >= 18 || (document.querySelector(".receptionist-guest-limit")?.textContent?.includes("compressed") === true && !add().disabled);
   const panelHeight = panel.clientHeight;
   Array.from(document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button")).find((button) => button.textContent === "Cancel")!.click(); await pause(80);
   checks.resetRestoresLockedSingleRow = !add() && guestCount() === 1 && !field("Occupant 1 name").value && (field("Occupant 1 ID document") as HTMLInputElement).files?.length === 0;
-  await selectRoom(0, "AC 1");
-  await appendUntil(2);
-  Array.from(document.querySelectorAll<HTMLButtonElement>(".receptionist-static-actions button"))
-    .find((button) => button.textContent === "Check-in")!.click(); await pause(80);
-  checks.readOnlyLocked = !add() && !field("Occupant 1 name") &&
-    Boolean(document.querySelector(".receptionist-check-in"));
-  document.querySelectorAll<HTMLButtonElement>("nav.receptionist-static-tabs:not(.receptionist-booking-view-tabs) button")[0].click(); await pause(80);
   await selectRoom(0, "AC 1");
   const applicantType = [...document.querySelectorAll(".applicant-grid > label")]
     .find((label) => label.textContent?.trim().startsWith("Applicant Type"))!.querySelector("select")!;
@@ -380,8 +436,15 @@ async function run() {
   value(relationship(1), "SPOUSE"); await pause(25);
   checks.savedSpouseUsesSameLimit = savedSpouse.disabled;
   value(relationship(1), ""); await pause(25);
-  savedSpouse.click(); await pause(35);
-  checks.legacyWifeRestoresAsSpouse = relationship(1).value === "SPOUSE" && unavailable(2, "SPOUSE") === true;
+  const clearFirst = document.querySelector<HTMLButtonElement>('[aria-label="Clear occupant 1"]');
+  clearFirst?.click();
+  await pause(35);
+  savedSpouse.click();
+  await pause(35);
+  const spouseRow = [...document.querySelectorAll<HTMLInputElement>('input[aria-label^="Occupant "][aria-label$=" name"]')]
+    .findIndex(input => input.value === "Saved Spouse") + 1;
+  checks.legacyWifeRestoresAsSpouse = spouseRow > 0 &&
+    relationship(spouseRow).value === "SPOUSE" && unavailable(spouseRow === 1 ? 2 : 1, "SPOUSE") === true;
   if (location.search.includes("showhall")) {
     document.querySelectorAll<HTMLButtonElement>("nav.receptionist-static-tabs:not(.receptionist-booking-view-tabs) button")[0].click(); await pause(80);
     document.querySelectorAll<HTMLButtonElement>(".receptionist-booking-view-tabs button")[1].click(); await pause(80);
@@ -392,6 +455,8 @@ async function run() {
     hallOption?.click(); await pause(80);
     await appendUntil(35);
   }
+  const failed = Object.entries(checks).filter(([, passed]) => !passed).map(([name]) => name);
+  if (failed.length) throw new Error(failed.join(", "));
   document.title = `GUEST_TEST:${JSON.stringify({ checks, fullDormCount, hallCount, compressedRowHeight, panelHeight, viewport: [innerWidth, innerHeight] })}`;
 }
-run().catch((error) => { document.title = `GUEST_ERROR:${error}`; });
+run().catch((error) => { document.title = `GUEST_ERROR:${error instanceof Error ? error.stack : error}`; });

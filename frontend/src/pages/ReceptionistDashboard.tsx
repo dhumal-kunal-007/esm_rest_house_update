@@ -3110,7 +3110,7 @@ function ReceptionistDashboard({
                   const roomDisabled =
                     ["STORE", "MAINTENANCE", "OUT_OF_SERVICE"].includes(status) ||
                     (isBookingOperation && status === "AVAILABLE" &&
-                      Boolean(room.is_other_authority_room));
+                      room.can_book === false && !room.is_other_authority_room);
                   return (
                     <button
                       type="button"
@@ -3726,7 +3726,7 @@ function ReceptionistDashboard({
                   const roomDisabled =
                     ["STORE", "MAINTENANCE", "OUT_OF_SERVICE"].includes(status) ||
                     (isBookingOperation && status === "AVAILABLE" &&
-                      Boolean(room.is_other_authority_room));
+                      room.can_book === false && !room.is_other_authority_room);
                   const statusLabel = room.is_other_authority_room && status === "AVAILABLE"
                     ? "Authority approval required"
                     : roomStatusLabel(status);
@@ -4221,7 +4221,10 @@ function ReceptionistDashboard({
                         setApplicantLocalitySearch("");
                         setApplicantLocalityOptionsOpen(true);
                       }}
-                      onClick={() => setApplicantLocalityOptionsOpen(true)}
+                      onClick={() => {
+                        if (!applicantLocalityOptionsOpen) setApplicantLocalitySearch("");
+                        setApplicantLocalityOptionsOpen(true);
+                      }}
                       onChange={(event) => {
                         recordApplicantChange();
                         const value = event.target.value;
@@ -4612,7 +4615,7 @@ function ReceptionistDashboard({
             onClick={() => void submitBookingDetails()}>Generate Invoice</button>}
           <button type="button" className="primary-action" title="Generate an invoice before confirming the booking." disabled>Book</button>
         </>)}
-        {isCheckIn && bookingView !== "ROOMS" && <button type="button" className="primary-action" disabled={!selectedReservation?.pre_check_in_available || Boolean(blockingBooking) || selectedReservation?.housekeeping_incomplete || busy} onClick={() => void performCheckIn(true)}>Pre Check-in</button>}
+        {isCheckIn && <button type="button" className="primary-action" disabled={busy || !selectedReservation?.pre_check_in_available || Boolean(blockingBooking) || selectedReservation?.housekeeping_incomplete || busy} onClick={() => void performCheckIn(true)}>Pre Check-in</button>}
         {(bookingView !== "ROOMS" || isCheckIn) && <button
           type="button"
           className="primary-action"
