@@ -2,6 +2,12 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("electronAPI", {
   platform: process.platform,
+  getRememberedCredentials: () =>
+    ipcRenderer.invoke("auth:get-remembered-credentials"),
+  saveRememberedCredentials: (username, password) =>
+    ipcRenderer.invoke("auth:save-remembered-credentials", username, password),
+  clearRememberedCredentials: () =>
+    ipcRenderer.invoke("auth:clear-remembered-credentials"),
   getPdfSaveDirectories: () => ipcRenderer.invoke("pdf:get-save-directories"),
   selectPdfSaveDirectory: (category) =>
     ipcRenderer.invoke("pdf:select-save-directory", category),

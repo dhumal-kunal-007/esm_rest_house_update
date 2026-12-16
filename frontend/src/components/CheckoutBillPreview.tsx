@@ -1,0 +1,164 @@
+import { useState } from "react";
+import "./CheckoutHousekeepingStep.css";
+
+export interface CheckoutBillPreviewData {
+  id: string;
+  booking_id: string;
+  bill_number: string;
+  bill_date?: string;
+  booking_reference?: string;
+  booking_person_name?: string;
+  booking_guest_names?: string;
+  guest_name?: string;
+  mobile_number?: string;
+  room_number?: string;
+  bed_number?: number | null;
+  category_name?: string;
+  stay_days?: number;
+  room_charges: number | string;
+  food_charges: number | string;
+  other_charges: number | string;
+  discount_amount: number | string;
+  total_amount: number | string;
+  payment_status?: string;
+  payment_method?: string | null;
+}
+
+interface CheckoutBillPreviewProps {
+  bill: CheckoutBillPreviewData;
+  userRole: string;
+  onClose: () => void;
+}
+
+function money(value: number | string) {
+  return Number(value || 0).toFixed(2);
+}
+
+function CheckoutBillPreview({
+  bill,
+  userRole,
+  onClose,
+}: CheckoutBillPreviewProps) {
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+
+  const savePdf = async () => {
+    setSaving(true);
+    setError("");
+    setStatus("");
+    try {
+      if (!window.electronAPI?.saveBillPdf) {
+        window.print();
+        return;
+      }
+
+      const saved = await window.electronAPI.saveBillPdf(
+        bill.bill_number,
+        userRole === "ADMIN"
+      );
+      setStatus(`Bill saved: ${saved.filePath}`);
+    } catch (saveError) {
+      console.error("Checkout bill PDF save failed:", saveError);
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : "Unable to save the bill PDF."
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="checkout-followup-overlay checkout-followup-bill-overlay">
+      <section
+        className="checkout-followup-card checkout-followup-bill-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="checkout-bill-title"
+      >
+        <div className="checkout-followup-bill-toolbar">
+          <div>
+            <p className="checkout-followup-eyebrow">CHECK-OUT COMPLETE</p>
+            <h1 id="checkout-bill-title">Final Bill Preview</h1>
+          </div>
+          <div className="checkout-followup-actions">
+            <button type="button" className="checkout-followup-secondary" onClick={onClose}>
+              Done
+            </button>
+            <button type="button" className="checkout-followup-secondary" onClick={() => window.print()}>
+              Print
+            </button>
+            <button
+              type="button"
+              className="checkout-followup-primary"
+              onClick={() => void savePdf()}
+              disabled={saving}
+            >
+              {saving ? "Saving…" : "Save PDF"}
+            </button>
+          </div>
+        </div>
+
+        {(status || error) && (
+          <p className={error ? "checkout-followup-error" : "checkout-followup-saved"} role={error ? "alert" : "status"}>
+            {error || status}
+          </p>
+        )}
+
+        <article className="checkout-followup-bill-printable">
+          <header className="checkout-followup-bill-header">
+            <div>
+              <strong>ESM REST HOUSE</strong>
+              <span>Government Rest House</span>
+            </div>
+            <div>
+              <h2>FINAL BILL</h2>
+              <span>Bill No: {bill.bill_number}</span>
+              <span>Bill Date: {bill.bill_date?.slice(0, 10) || "—"}</span>
+            </div>
+          </header>
+
+          <section className="checkout-followup-bill-details">
+            <div>
+              <h3>GUEST DETAILS</h3>
+              <strong>{bill.booking_person_name || bill.guest_name || "—"}</strong>
+              {bill.booking_guest_names && <span>Guests: {bill.booking_guest_names}</span>}
+              <span>Mobile: {bill.mobile_number || "—"}</span>
+              <span>Booking Ref: {bill.booking_reference || "—"}</span>
+            </div>
+            <div>
+              <h3>STAY DETAILS</h3>
+              <span>Room: {bill.room_number || "—"}{bill.bed_number == null ? "" : ` · Bed ${bill.bed_number}`}</span>
+              <span>Category: {bill.category_name || "—"}</span>
+              <span>Billable days: {bill.stay_days ?? "—"}</span>
+            </div>
+          </section>
+
+          <table className="checkout-followup-bill-table">
+            <thead>
+              <tr><th>Description</th><th>Amount (₹)</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Accommodation charges</td><td>{money(bill.room_charges)}</td></tr>
+              <tr><td>Food charges</td><td>{money(bill.food_charges)}</td></tr>
+              <tr><td>Other charges</td><td>{money(bill.other_charges)}</td></tr>
+              <tr><td>Discount</td><td>−{money(bill.discount_amount)}</td></tr>
+            </tbody>
+            <tfoot>
+              <tr><th>Total payable</th><th>₹{money(bill.total_amount)}</th></tr>
+            </tfoot>
+          </table>
+
+          <p className="checkout-followup-bill-payment">
+            Payment status: <strong>{bill.payment_status || "PENDING"}</strong>
+            {bill.payment_method ? ` · Method: ${bill.payment_method}` : ""}
+          </p>
+        </article>
+      </section>
+    </div>
+  );
+}
+
+export default CheckoutBillPreview;

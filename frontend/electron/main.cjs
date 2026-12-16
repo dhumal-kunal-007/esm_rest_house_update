@@ -3,6 +3,7 @@ const {
   BrowserWindow,
   dialog,
   ipcMain,
+  safeStorage,
   utilityProcess,
 } = require("electron");
 const { autoUpdater } = require("electron-updater");
@@ -255,6 +256,86 @@ const pdfCategories = {
   feedback: "Feedback",
   "booking-documents": "Booking Documents",
 };
+
+function getRememberedCredentialsPath() {
+  return path.join(app.getPath("userData"), "remembered-login.json");
+}
+
+function assertCredentialText(value, label, maximumLength) {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > maximumLength
+  ) {
+    throw new Error(`A valid ${label} is required.`);
+  }
+}
+
+ipcMain.handle("auth:get-remembered-credentials", async () => {
+  const credentialsPath = getRememberedCredentialsPath();
+  let savedCredentials;
+
+  try {
+    savedCredentials = JSON.parse(await fs.readFile(credentialsPath, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return null;
+    }
+    throw new Error(`Unable to read saved login details: ${error.message}`);
+  }
+
+  if (
+    !savedCredentials ||
+    typeof savedCredentials.username !== "string" ||
+    typeof savedCredentials.encryptedPassword !== "string"
+  ) {
+    throw new Error("Saved login details are invalid. Clear them and try again.");
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error("Secure credential storage is unavailable on this computer.");
+  }
+
+  try {
+    const encryptedPassword = Buffer.from(
+      savedCredentials.encryptedPassword,
+      "base64"
+    );
+    return {
+      username: savedCredentials.username,
+      password: safeStorage.decryptString(encryptedPassword),
+    };
+  } catch (error) {
+    throw new Error(`Unable to decrypt saved login details: ${error.message}`);
+  }
+});
+
+ipcMain.handle(
+  "auth:save-remembered-credentials",
+  async (_event, username, password) => {
+    assertCredentialText(username, "username", 256);
+    assertCredentialText(password, "password", 1024);
+    if (!safeStorage.isEncryptionAvailable()) {
+      throw new Error("Secure credential storage is unavailable on this computer.");
+    }
+
+    const credentialsPath = getRememberedCredentialsPath();
+    const temporaryPath = `${credentialsPath}.tmp`;
+    const encryptedPassword = safeStorage
+      .encryptString(password)
+      .toString("base64");
+
+    await fs.writeFile(
+      temporaryPath,
+      JSON.stringify({ username, encryptedPassword }),
+      "utf8"
+    );
+    await fs.rename(temporaryPath, credentialsPath);
+  }
+);
+
+ipcMain.handle("auth:clear-remembered-credentials", async () => {
+  await fs.rm(getRememberedCredentialsPath(), { force: true });
+});
 
 async function readPdfSaveSettings() {
   const settingsPath = path.join(

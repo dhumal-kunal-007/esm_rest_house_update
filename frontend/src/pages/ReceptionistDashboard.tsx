@@ -5,9 +5,11 @@ import "./ReceptionistDashboard.css";
 import { apiFetch } from "../api";
 import { useDormitoryHolds } from "./useDormitoryHolds";
 import { checkoutTypeFor, checkoutTypeLabels, needsCheckoutRefundDecision } from "../checkoutTiming";
+import CheckoutBillPreview, { type CheckoutBillPreviewData } from "../components/CheckoutBillPreview";
 import BookingApplicationPrint from "../components/BookingApplicationPrint";
 import CheckoutEmailStatus from "../components/CheckoutEmailStatus";
 import BookingDocumentScan from "../components/BookingDocumentScan";
+import CheckoutHousekeepingStep from "../components/CheckoutHousekeepingStep";
 import ReceptionistBookingResume from "./ReceptionistBookingResume";
 import { formatExpectedStay as formatScheduledDateTime, formatActualStay as formatActualCheckIn } from "../stayTimes";
 import type { User } from "../App";
@@ -34,6 +36,15 @@ interface RoomHousekeepingCycle {
   booking_reference?: string;
   active_now?: boolean;
   blocks_requested_stay?: boolean;
+}
+
+interface CheckoutFollowup {
+  checkoutId: string;
+  bookingId: string;
+  guestId: string;
+  bookingComplete: boolean;
+  bookingReference: string;
+  roomLabel: string;
 }
 
 interface RoomOption {
@@ -609,6 +620,10 @@ function ReceptionistDashboard({
   const occupancyCardRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [checkoutFollowup, setCheckoutFollowup] = useState<CheckoutFollowup | null>(null);
+  const [checkoutBill, setCheckoutBill] = useState<CheckoutBillPreviewData | null>(null);
+  const [checkoutBillBusy, setCheckoutBillBusy] = useState(false);
+  const [checkoutBillError, setCheckoutBillError] = useState("");
   const existingDocumentsRequest = useRef(0);
   const [message, setMessage] = useState<ReactNode>("");
   const [showBookingIssues, setShowBookingIssues] = useState(false);
@@ -950,12 +965,16 @@ function ReceptionistDashboard({
   useEffect(() => {
     const dialog = housekeepingDialog.current;
     if (!dialog) return;
+    if (checkoutFollowup || checkoutBill) {
+      if (dialog.open) dialog.close();
+      return;
+    }
     if (!housekeepingReady || pendingHousekeepingCycle) {
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [housekeepingReady, pendingHousekeepingCycle]);
+  }, [checkoutFollowup, checkoutBill, housekeepingReady, pendingHousekeepingCycle]);
 
   useEffect(() => {
     const dialog = bookingTurnoverDialog.current;
@@ -2843,6 +2862,58 @@ function ReceptionistDashboard({
     }
   };
 
+  const continueCheckoutFollowup = async () => {
+    if (!checkoutFollowup || checkoutBillBusy) return;
+    const workflow = checkoutFollowup;
+
+    if (!workflow.bookingComplete) {
+      await loadPendingHousekeeping();
+      setCheckoutFollowup(null);
+      setMessage(
+        "Check-out and housekeeping step completed. The final bill will be available after the remaining guests check out."
+      );
+      return;
+    }
+
+    setCheckoutBillBusy(true);
+    setCheckoutBillError("");
+    try {
+      const response = await apiFetch("http://localhost:5000/api/bills/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          booking_id: workflow.bookingId,
+          guest_id: workflow.guestId,
+          check_out_id: workflow.checkoutId,
+          generated_by: user.id,
+          additional_person_count: 0,
+          other_relation_count: 0,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || "Check-out succeeded, but final bill generation failed.");
+      }
+      if (!data.bill) {
+        throw new Error("Final bill generation completed without returning bill details.");
+      }
+
+      setCheckoutBill({ ...data.bill, ...data.details });
+      setCheckoutFollowup(null);
+      setInventoryRevision((revision) => revision + 1);
+      await loadPendingHousekeeping();
+    } catch (error) {
+      console.error("Checkout bill generation failed:", error);
+      setCheckoutBillError(
+        error instanceof Error
+          ? error.message
+          : "Unable to generate the final bill."
+      );
+    } finally {
+      setCheckoutBillBusy(false);
+    }
+  };
+
   const performCheckOut = async () => {
     if (!selectedReservation || checkOutSubmitting.current) return;
     if (needsRefundChoice && refundChoice !== "NO") {
@@ -2852,7 +2923,8 @@ function ReceptionistDashboard({
     }
     checkOutSubmitting.current = true;
     setBusy(true);
-    let billWarning = "";
+    setCheckoutBill(null);
+    setCheckoutBillError("");
     try {
       const isRoomGroup = !selectedReservation.bed_id;
       const skipRefund = needsRefundChoice && refundChoice === "NO";
@@ -2900,48 +2972,24 @@ function ReceptionistDashboard({
         if (data.checkout_type) setInventoryRevision((revision) => revision + 1);
         throw new Error(data.message || "Check-out failed.");
       }
-      await loadPendingHousekeeping();
-      if (data.booking_complete === true) {
-        const checkoutRecords = Array.isArray(data.checkouts) ? data.checkouts as Array<{
-          id: string;
-          guest_id: string;
-        }> : [];
-        const checkoutRecord = checkoutRecords.find((item) => item.guest_id === selectedReservation.guest_id)
-          ?? data.checkout as { id?: string; guest_id?: string } | undefined;
-        if (checkoutRecord?.id) {
-          try {
-            await apiFetch("http://localhost:5000/api/bills/generate", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                booking_id: selectedReservation.booking_id,
-                guest_id: selectedReservation.guest_id,
-                check_out_id: checkoutRecord.id,
-                generated_by: user.id,
-                additional_person_count: 0,
-                other_relation_count: 0,
-              }),
-            }).then(async (billResponse) => {
-              const billData = await billResponse.json();
-              if (!billResponse.ok) throw new Error(billData.message || "Check-out succeeded, but final bill generation failed.");
-              const billNumber = billData?.bill?.bill_number;
-              if (billNumber && window.electronAPI?.saveBillPdf) {
-                await window.electronAPI.saveBillPdf(
-                  String(billNumber),
-                  user.role === "ADMIN",
-                ).catch((pdfError: unknown) => {
-                  billWarning = pdfError instanceof Error
-                    ? `Final bill generated, but PDF saving failed: ${pdfError.message}`
-                    : "Final bill generated, but PDF saving is pending.";
-                });
-              }
-            });
-          } catch (billError) {
-            billWarning = billError instanceof Error
-              ? billError.message
-              : "Final bill generation is pending.";
-          }
-        }
+      const checkoutRecords = Array.isArray(data.checkouts) ? data.checkouts as Array<{
+        id: string;
+        guest_id: string;
+      }> : [];
+      const checkoutRecord = checkoutRecords.find((item) => item.guest_id === selectedReservation.guest_id)
+        ?? data.checkout as { id?: string; guest_id?: string } | undefined;
+      const bookingComplete = data.booking_complete === true;
+      if (checkoutRecord?.id) {
+        setCheckoutFollowup({
+          checkoutId: checkoutRecord.id,
+          bookingId: selectedReservation.booking_id,
+          guestId: selectedReservation.guest_id,
+          bookingComplete,
+          bookingReference: selectedReservation.booking_reference,
+          roomLabel: isRoomGroup
+            ? `Room ${selectedReservation.room_number}`
+            : `Room ${selectedReservation.room_number} · Bed ${selectedReservation.bed_number}`,
+        });
       }
       startRoomBooking();
       checkOutRequestKey.current = "";
@@ -2949,7 +2997,13 @@ function ReceptionistDashboard({
       setMessage(
         <>
           {isRoomGroup ? selectedReservation.room_number : `Bed ${selectedReservation.bed_number}`} checked out successfully.
-          {billWarning ? ` ${billWarning}` : ""}
+          {checkoutRecord?.id
+            ? bookingComplete
+              ? " Assign housekeeping to continue to the final bill."
+              : " Assign housekeeping. The final bill will be available after the remaining guests check out."
+            : bookingComplete
+              ? " The final bill is pending because the checkout record was not returned."
+              : ""}
           <CheckoutEmailStatus key={selectedReservation.booking_id} bookingId={selectedReservation.booking_id} initialStatus={data.email_status} />
         </>
       );
@@ -4680,6 +4734,24 @@ function ReceptionistDashboard({
           </button>
         )}
       </dialog>
+      {checkoutFollowup && (
+        <CheckoutHousekeepingStep
+          checkoutId={checkoutFollowup.checkoutId}
+          bookingReference={checkoutFollowup.bookingReference}
+          roomLabel={checkoutFollowup.roomLabel}
+          bookingComplete={checkoutFollowup.bookingComplete}
+          busy={checkoutBillBusy}
+          billError={checkoutBillError}
+          onContinue={() => void continueCheckoutFollowup()}
+        />
+      )}
+      {checkoutBill && (
+        <CheckoutBillPreview
+          bill={checkoutBill}
+          userRole={user.role}
+          onClose={() => setCheckoutBill(null)}
+        />
+      )}
       {isBookingOperation && selectedRoom && !isRoomLocked && (
         <BookingApplicationPrint
           bookingType={operationLabels[operation]}
