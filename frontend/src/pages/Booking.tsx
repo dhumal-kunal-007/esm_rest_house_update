@@ -104,6 +104,7 @@ export interface Guest {
 }
 
 export interface DirectBookingDetails {
+  bedHoldId?: string;
   roomType: "ROOM" | "BED";
   roomId: string;
   bedIds: Record<string, string>;

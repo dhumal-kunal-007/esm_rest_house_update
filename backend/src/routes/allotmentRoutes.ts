@@ -12,6 +12,7 @@ import { datesOverlap } from "../services/dateOverlap.js";
 import { checkBedDateConflict } from "../services/bedDateConflict.js";
 import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 import { hasHousekeepingDateConflict, isHousekeepingApplicableCategory } from "../services/roomHousekeeping.js";
+import { competingHold } from "../services/dormitoryHolds.js";
 
 const router = Router();
 
@@ -389,6 +390,10 @@ async function checkRoomDateConflict(
     `,
     [roomId]
   );
+
+  if (await competingHold(client, roomId, null, bookingId)) {
+    throw new Error("Another booking is holding a bed in this room for the selected dates.");
+  }
 
   const result =
     await client.query(
@@ -3034,8 +3039,7 @@ router.post(
             AND ba.acceptance_status = 'ACCEPTED'
 
           ORDER BY
-            r.room_number,
-            g.guest_name
+            r.id, ba.bed_id, g.guest_name
           `,
           [booking_id]
         );

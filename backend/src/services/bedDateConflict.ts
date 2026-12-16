@@ -66,8 +66,17 @@ export async function checkBedDateConflict(
         'CANCELLED',
         'REJECTED'
       )
-    ORDER BY
-      b.check_in_date ASC
+    UNION ALL
+    SELECT b.booking_reference, b.check_in_date, b.expected_check_out_date
+    FROM booking_acceptances ba JOIN bookings b ON b.id=ba.booking_id
+    WHERE ba.room_id=$3 AND (ba.bed_id=$1 OR ba.bed_id IS NULL)
+      AND ba.booking_id<>$2 AND ba.acceptance_status='ACCEPTED'
+      AND b.approval_status<>'REJECTED' AND b.booking_status NOT IN ('CANCELLED','REJECTED','CHECKED_OUT')
+    UNION ALL
+    SELECT 'temporary hold', h.check_in_date, h.check_out_date
+    FROM receptionist_bed_holds h
+    WHERE h.bed_id=$1 AND h.booking_id IS DISTINCT FROM $2 AND h.expires_at>clock_timestamp()
+    ORDER BY check_in_date ASC
     `,
     [bedId, bookingId, roomId]
   );

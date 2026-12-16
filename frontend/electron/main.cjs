@@ -673,7 +673,7 @@ try {
 });
 
 ipcMain.handle("invoice:save-pdf", async (event, invoiceNumber, bookingReference, copyId) => {
-  if (typeof invoiceNumber !== "string" || !/^(?:\d{8}|ESM-\d{12,46})$/.test(invoiceNumber)) {
+  if (typeof invoiceNumber !== "string" || !/^(?:\d{8}|ESM-\d{12,}|DRAFT-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(invoiceNumber)) {
     throw new Error("A valid invoice number is required to save the invoice PDF.");
   }
 

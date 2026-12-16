@@ -371,7 +371,8 @@ export default function ReceptionistBookingResume({
     {confirmed && <button type="button" className="secondary-action" disabled={busy || !pdf?.path} onClick={printInvoice}>Print Invoice</button>}
     {confirmed && pdf?.error && <button type="button" className="secondary-action" disabled={busy} onClick={() => void saveInvoicePdf()}>Retry PDF Save</button>}
     {reloadRequired && <button type="button" className="secondary-action" disabled={busy} onClick={reload}>Refresh Booking</button>}
-    {!confirmed && step === "ROOM_LOCKED" && <button type="submit" className="primary-action" disabled={busy || reloadRequired || !receipt}>
+    {!confirmed && step === "ROOM_LOCKED" && <button type="submit" className="primary-action" disabled={busy || reloadRequired || !receipt}
+      title={busy ? "Saving booking…" : reloadRequired ? "Refresh booking before confirming." : !receipt ? "Waiting for the invoice." : undefined}>
       {busy ? "Saving…" : "Book"}
     </button>}
     {invoiceView && (confirmed ? createPortal(invoiceView, document.body) : <dialog ref={previewDialog} className="receptionist-invoice-preview" aria-label="Invoice preview">

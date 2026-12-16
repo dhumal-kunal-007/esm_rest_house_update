@@ -1196,6 +1196,7 @@ function AppContent() {
           if (pending.bookingId) throw new Error("Unable to confirm the existing booking. Retry from Recent Bookings.");
           const bookingPayload = {
               direct_booking_intent: bookingIntent(details, booking.guests.length),
+              bed_hold_id: details.bedHoldId,
               booking_type: booking.bookingType,
               check_in_date: booking.checkIn.split("T")[0],
               expected_check_out_date: booking.checkOut.split("T")[0],

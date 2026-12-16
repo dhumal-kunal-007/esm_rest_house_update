@@ -1,4 +1,5 @@
 import { acknowledgeOrClaimDirectStep } from "../services/receptionistBookingRequests.js";
+import { competingHold } from "../services/dormitoryHolds.js";
 import { Router, Request, Response } from "express";
 import { pool } from "../config/db.js";
 import { childSharingRoom } from "../services/roomOccupancy.js";
@@ -446,6 +447,10 @@ router.post("/", async (req: Request, res: Response) => {
     );
     const roomOccupantCapacity = Math.min(...configuredCapacities);
     const isDormitory = ["DM", "DORMITORY", "HALL"].includes(String(room.category_name).trim().toUpperCase());
+    if (isDormitory && await competingHold(client, roomId, bedId, bookingId)) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: "Another booking is holding this bed for the selected dates." });
+    }
 
     if (
       bedId &&
@@ -485,6 +490,8 @@ router.post("/", async (req: Request, res: Response) => {
           AND ba.room_id = $1
           AND ba.bed_id IS NOT NULL
           AND ba.guest_id <> $2
+          AND existing_booking.approval_status <> 'REJECTED'
+          AND existing_booking.booking_status NOT IN ('CHECKED_OUT','CANCELLED','REJECTED')
           AND existing_booking.check_in_date <
             GREATEST($4::DATE, $3::DATE + 1)
           AND GREATEST(
@@ -863,6 +870,9 @@ router.post("/", async (req: Request, res: Response) => {
      * ------------------------------------------------------------
      */
 
+    if (bedId && isDormitory) {
+      await client.query("DELETE FROM receptionist_bed_holds WHERE booking_id=$1 AND bed_id=$2", [bookingId, bedId]);
+    }
     const acceptanceSummary =
       await client.query(
         `
