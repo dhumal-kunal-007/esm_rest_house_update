@@ -1,5 +1,14 @@
 interface Window {
   electronAPI?: {
+    getRememberedCredentials: () => Promise<{
+      username: string;
+      password: string;
+    } | null>;
+    saveRememberedCredentials: (
+      username: string,
+      password: string
+    ) => Promise<void>;
+    clearRememberedCredentials: () => Promise<void>;
     getPdfSaveDirectories: () => Promise<{
       directories: Record<
         | "bills"

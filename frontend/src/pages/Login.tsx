@@ -40,69 +40,6 @@ interface LoginResponse {
 
 
 /* =========================================
-   LOGIN ROLES
-========================================= */
-
-const roles: {
-  value: UserRole;
-  label: string;
-  shortLabel: string;
-}[] = [
-
-  {
-    value: "ADMIN",
-    label: "Administrator",
-    shortLabel: "Administrator",
-  },
-
-  {
-    value: "DY_DIRECTOR",
-    label: "Deputy Director",
-    shortLabel: "Deputy Director",
-  },
-
-  {
-    value: "SUPERINTENDENT",
-    label: "Superintendent",
-    shortLabel: "Superintendent",
-  },
-
-  {
-    value: "WELFARE_ORGANISER",
-    label: "Welfare Organizer",
-    shortLabel: "Welfare Organizer",
-  },
-
-  {
-    value: "OLC_REST_HOUSE_MANAGER",
-    label: "OLC Rest House Manager",
-    shortLabel: "OLC Rest House Manager",
-  },
-
-  {
-    value: "RECEPTIONIST",
-    label: "Receptionist",
-    shortLabel: "Receptionist",
-  },
-
-];
-
-
-/* =========================================
-   LOCAL STORAGE KEYS
-========================================= */
-
-const SAVED_USERNAME_KEY =
-  "esm-saved-username";
-
-const REMEMBER_LOGIN_KEY =
-  "esm-remember-login";
-
-const SAVED_ROLE_KEY =
-  "esm-saved-role";
-
-
-/* =========================================
    COMPONENT
 ========================================= */
 
@@ -115,12 +52,6 @@ function Login({
     setLanguage,
     t,
   } = useLanguage();
-
-
-  const [
-    selectedRole,
-    setSelectedRole,
-  ] = useState<UserRole | "">("");
 
 
   const [
@@ -160,101 +91,43 @@ function Login({
 
 
   /* =========================================
-     TRANSLATION HELPERS
-  ========================================= */
-
-  const roleLabels: Record<UserRole, string> = {
-    ADMIN:
-      language === "mr"
-        ? "प्रशासक"
-        : "Administrator",
-
-    DY_DIRECTOR:
-      language === "mr"
-        ? "उपसंचालक"
-        : "Deputy Director",
-
-    SUPERINTENDENT:
-      language === "mr"
-        ? "अधीक्षक"
-        : "Superintendent",
-
-    WELFARE_ORGANISER:
-      language === "mr"
-        ? "कल्याण संघटक"
-        : "Welfare Organizer",
-
-    OLC_REST_HOUSE_MANAGER:
-      language === "mr"
-        ? "OLC विश्रामगृह व्यवस्थापक"
-        : "OLC Rest House Manager",
-
-    RECEPTIONIST:
-      language === "mr"
-        ? "स्वागत कक्ष अधिकारी"
-        : "Receptionist",
-  };
-
-
-  /* =========================================
      LOAD SAVED LOGIN
   ========================================= */
 
   useEffect(() => {
+    let isMounted = true;
 
-    const savedUsername =
-      localStorage.getItem(
-        SAVED_USERNAME_KEY
-      );
+    localStorage.removeItem("esm-saved-username");
+    localStorage.removeItem("esm-remember-login");
+    localStorage.removeItem("esm-saved-password");
 
-    const savedRemember =
-      localStorage.getItem(
-        REMEMBER_LOGIN_KEY
-      );
+    const loadRememberedCredentials = async () => {
+      try {
+        const credentials =
+          await window.electronAPI?.getRememberedCredentials();
 
-    const savedRole =
-      localStorage.getItem(
-        SAVED_ROLE_KEY
-      );
+        if (!isMounted || !credentials) {
+          return;
+        }
 
+        setUsername(credentials.username);
+        setPassword(credentials.password);
+        setRememberLogin(true);
+      } catch (loadError) {
+        console.error("Unable to load saved login details:", loadError);
+        if (isMounted) {
+          setError(
+            "Unable to load saved login details. Enter your credentials and try again."
+          );
+        }
+      }
+    };
 
-    if (savedRemember === "true") {
+    void loadRememberedCredentials();
 
-      // Initialize persisted login preference when the page first opens.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setRememberLogin(true);
-
-    }
-
-
-    if (savedUsername) {
-
-      setUsername(
-        savedUsername
-      );
-
-    }
-
-
-    localStorage.removeItem(
-      "esm-saved-password"
-    );
-
-
-    if (
-      savedRole &&
-      roles.some(
-        (role) =>
-          role.value === savedRole
-      )
-    ) {
-
-      setSelectedRole(
-        savedRole as UserRole
-      );
-
-    }
-
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
 
@@ -262,44 +135,23 @@ function Login({
      SAVE / CLEAR REMEMBERED LOGIN
   ========================================= */
 
-  const saveLoginDetails = () => {
-
-    if (!rememberLogin) {
-
-      localStorage.removeItem(
-        SAVED_USERNAME_KEY
-      );
-
-      localStorage.removeItem(
-        SAVED_ROLE_KEY
-      );
-
-      localStorage.setItem(
-        REMEMBER_LOGIN_KEY,
-        "false"
-      );
-
+  const saveLoginDetails = async () => {
+    if (!window.electronAPI) {
+      if (rememberLogin) {
+        throw new Error("Secure credential storage is unavailable.");
+      }
       return;
     }
 
+    if (!rememberLogin) {
+      await window.electronAPI.clearRememberedCredentials();
+      return;
+    }
 
-    localStorage.setItem(
-      SAVED_USERNAME_KEY,
-      username.trim()
+    await window.electronAPI.saveRememberedCredentials(
+      username.trim(),
+      password
     );
-
-
-    localStorage.setItem(
-      SAVED_ROLE_KEY,
-      selectedRole
-    );
-
-
-    localStorage.setItem(
-      REMEMBER_LOGIN_KEY,
-      "true"
-    );
-
   };
 
 
@@ -314,20 +166,6 @@ function Login({
     event.preventDefault();
 
     setError("");
-
-
-    /* -------------------------------
-       ROLE VALIDATION
-    -------------------------------- */
-
-    if (!selectedRole) {
-
-      setError(
-        t("login", "selectRoleError")
-      );
-
-      return;
-    }
 
 
     /* -------------------------------
@@ -428,28 +266,32 @@ function Login({
 
 
       /* -------------------------------
-         ROLE VERIFICATION
+         SAVE LOGIN
       -------------------------------- */
 
-      if (
-        data.user.role_name !==
-        selectedRole
-      ) {
-
+      try {
+        await saveLoginDetails();
+      } catch (saveError) {
+        console.error("Unable to save login details:", saveError);
+        const saveErrorMessage =
+          saveError instanceof Error ? saveError.message : "";
+        const restartRequired =
+          /no handler registered for ['"]?auth:save-remembered-credentials/i.test(
+            saveErrorMessage
+          );
         setError(
-          t("login", "roleMismatch")
+          restartRequired
+            ? language === "mr"
+              ? "सुरक्षित जतन सुविधा लोड करण्यासाठी ESM Rest House अॅप पूर्णपणे बंद करून पुन्हा सुरू करा."
+              : "Restart the ESM Rest House app completely to load secure credential storage."
+            : language === "mr"
+              ? "लॉगिन तपशील सुरक्षितपणे जतन करता आले नाहीत. पुन्हा प्रयत्न करा किंवा 'मला लक्षात ठेवा' बंद करा."
+              : "Unable to securely save login details. Try again or turn off Remember me."
         );
-
         return;
       }
 
       saveAuthToken(data.token);
-
-      /* -------------------------------
-         SAVE LOGIN
-      -------------------------------- */
-
-      saveLoginDetails();
 
 
       /* -------------------------------
@@ -827,72 +669,6 @@ function Login({
           >
 
 
-            {/* ROLE */}
-
-            <div className="modern-form-group">
-
-              <label htmlFor="role">
-                {language === "mr"
-                  ? "लॉगिन भूमिका"
-                  : "Login As"}
-              </label>
-
-              <div className="modern-input-wrapper">
-
-                <span className="modern-input-icon">
-                  ◉
-                </span>
-
-                <select
-                  id="role"
-                  value={selectedRole}
-                  onChange={(event) => {
-
-                    setSelectedRole(
-                      event.target.value as UserRole
-                    );
-
-                    setError("");
-
-                  }}
-                  disabled={isLoading}
-                  required
-                >
-
-                  <option value="">
-                    {language === "mr"
-                      ? "आपली अधिकृत भूमिका निवडा"
-                      : "Select your official role"}
-                  </option>
-
-                  {roles.map(
-                    (role) => (
-
-                      <option
-                        key={
-                          role.value
-                        }
-                        value={
-                          role.value
-                        }
-                      >
-                        {
-                          roleLabels[
-                            role.value
-                          ]
-                        }
-                      </option>
-
-                    )
-                  )}
-
-                </select>
-
-              </div>
-
-            </div>
-
-
             {/* USERNAME */}
 
             <div className="modern-form-group">
@@ -913,14 +689,6 @@ function Login({
                     onClick={() => {
 
                       setUsername("");
-
-                      if (!rememberLogin) {
-
-                        localStorage.removeItem(
-                          SAVED_USERNAME_KEY
-                        );
-
-                      }
 
                     }}
                     tabIndex={-1}
@@ -1078,27 +846,30 @@ function Login({
                     setRememberLogin(
                       checked
                     );
+                    setError("");
 
 
                     if (!checked) {
-
-                      localStorage.removeItem(
-                        SAVED_USERNAME_KEY
-                      );
-
-                      localStorage.removeItem(
-                        SAVED_ROLE_KEY
-                      );
-
-                      localStorage.setItem(
-                        REMEMBER_LOGIN_KEY,
-                        "false"
-                      );
-
+                      void window.electronAPI
+                        ?.clearRememberedCredentials()
+                        .catch((clearError: unknown) => {
+                          console.error(
+                            "Unable to clear saved login details:",
+                            clearError
+                          );
+                          setError(
+                            language === "mr"
+                              ? "जतन केलेले लॉगिन तपशील काढता आले नाहीत."
+                              : "Unable to clear saved login details."
+                          );
+                        });
                     }
 
                   }}
-                  disabled={isLoading}
+                  disabled={
+                    isLoading ||
+                    !window.electronAPI?.saveRememberedCredentials
+                  }
                 />
 
                 <span className="custom-checkbox">

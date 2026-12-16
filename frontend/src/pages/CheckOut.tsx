@@ -5,6 +5,7 @@ import { formatActualStay, formatExpectedStay } from "../stayTimes";
 import { checkoutTypeFor, needsCheckoutRefundDecision, type CheckoutType } from "../checkoutTiming";
 import { getWhatsAppChatUrl } from "../whatsapp";
 import BrandLogo from "../components/BrandLogo";
+import CheckoutHousekeepingStep from "../components/CheckoutHousekeepingStep";
 import CheckoutEmailStatus, { type EmailStatus } from "../components/CheckoutEmailStatus";
 import RefundMemo, {
   type RefundMemoData,
@@ -63,6 +64,13 @@ interface CheckoutRecord {
   guest_id: string;
   allotment_id: string;
   check_out_time: string;
+}
+
+interface PostCheckoutWorkflow {
+  checkoutId: string;
+  bookingReference: string;
+  roomLabel: string;
+  bookingComplete: boolean;
 }
 
 interface PendingBill {
@@ -284,6 +292,9 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
   const [completedCheckout, setCompletedCheckout] =
     useState<CheckoutRecord | null>(null);
+
+  const [postCheckoutWorkflow, setPostCheckoutWorkflow] =
+    useState<PostCheckoutWorkflow | null>(null);
 
   const [generatedBill, setGeneratedBill] =
     useState<BillDetails | null>(null);
@@ -743,6 +754,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
     resumePendingBillId.current = pendingBill.checkout_id;
     setSelectedGuest(guest);
+    setPostCheckoutWorkflow(null);
     setCheckoutType(
       pendingBill.has_delayed_checkout
         ? "DELAYED_CHECKOUT"
@@ -784,6 +796,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
     setSuccess("");
 
     setCompletedCheckout(null);
+    setPostCheckoutWorkflow(null);
     setGeneratedBill(null);
     setShowBillSection(false);
     setLegacyPricingRequired(false);
@@ -1175,9 +1188,12 @@ const CheckOut: React.FC<CheckOutProps> = ({
       }
 
       if (data.booking_complete !== true) {
-        setSuccess(
-          "Room check-out completed. The final bill and any booking refund will be processed after the remaining room/bed groups check out."
-        );
+        setPostCheckoutWorkflow({
+          checkoutId: checkout.id,
+          bookingReference: selectedGuest.booking_reference,
+          roomLabel: `Room ${selectedGuest.room_number}${selectedGuest.bed_number == null ? "" : ` · Bed ${selectedGuest.bed_number}`}`,
+          bookingComplete: false,
+        });
         setSelectedGuest(null);
         setCheckoutType(null);
         setPreCheckoutStep(null);
@@ -1190,6 +1206,12 @@ const CheckOut: React.FC<CheckOutProps> = ({
       }
 
       setCompletedCheckout({ ...checkout, email_status: data.email_status });
+      setPostCheckoutWorkflow({
+        checkoutId: checkout.id,
+        bookingReference: selectedGuest.booking_reference,
+        roomLabel: `Room ${selectedGuest.room_number}${selectedGuest.bed_number == null ? "" : ` · Bed ${selectedGuest.bed_number}`}`,
+        bookingComplete: true,
+      });
 
       if (
         checkoutType ===
@@ -1206,9 +1228,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
         );
       }
 
-      await generateBill(
-        checkout.id
-      );
     } catch (err: unknown) {
       console.error(
         "Checkout error:",
@@ -1234,9 +1253,9 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
   const generateBill = useCallback(async (
     checkoutId: string
-  ) => {
+  ): Promise<"GENERATED" | "LEGACY_PRICING_REQUIRED" | "FAILED"> => {
     if (!selectedGuest) {
-      return;
+      return "FAILED";
     }
 
     try {
@@ -1327,6 +1346,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
             ? "Delayed Check-Out and final bill completed successfully."
           : "Check-Out and final bill completed successfully."
       );
+      return "GENERATED";
     } catch (err: unknown) {
       console.error(
         "Bill generation error:",
@@ -1355,12 +1375,14 @@ const CheckOut: React.FC<CheckOutProps> = ({
         );
         setLegacyPricingRequired(true);
         setError("");
+        return "LEGACY_PRICING_REQUIRED";
       } else {
         setError(
           (err instanceof Error ? err.message : "") ||
             "Unable to generate final bill."
         );
       }
+      return "FAILED";
     } finally {
       setLoading(false);
     }
@@ -1386,6 +1408,26 @@ const CheckOut: React.FC<CheckOutProps> = ({
     setSuccess,
     userId,
   ]);
+
+  const continueAfterHousekeeping = async () => {
+    if (!postCheckoutWorkflow) return;
+
+    const workflow = postCheckoutWorkflow;
+    setError("");
+    if (!workflow.bookingComplete) {
+      setPostCheckoutWorkflow(null);
+      setSuccess(
+        "Check-out and housekeeping step completed. The final bill will be available after the remaining room/bed groups check out."
+      );
+      await loadEligibleGuests();
+      return;
+    }
+
+    const result = await generateBill(workflow.checkoutId);
+    if (result !== "FAILED") {
+      setPostCheckoutWorkflow(null);
+    }
+  };
 
   useEffect(() => {
     if (
@@ -1596,6 +1638,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
     setCheckoutType(null);
 
     setCompletedCheckout(null);
+    setPostCheckoutWorkflow(null);
 
     setGeneratedBill(null);
 
@@ -1655,6 +1698,17 @@ const CheckOut: React.FC<CheckOutProps> = ({
         color: "#17233c",
       }}
     >
+      {postCheckoutWorkflow && (
+        <CheckoutHousekeepingStep
+          checkoutId={postCheckoutWorkflow.checkoutId}
+          bookingReference={postCheckoutWorkflow.bookingReference}
+          roomLabel={postCheckoutWorkflow.roomLabel}
+          bookingComplete={postCheckoutWorkflow.bookingComplete}
+          busy={loading}
+          billError={error}
+          onContinue={() => void continueAfterHousekeeping()}
+        />
+      )}
       {/* HEADER */}
 
       <div
@@ -3642,8 +3696,8 @@ const CheckOut: React.FC<CheckOutProps> = ({
                 >
                   {checkoutType === "PRE_CHECKOUT"
                     ? preCheckoutRefundChoice === "NO"
-                      ? "Pre Check-Out → Feedback → Final Bill → WhatsApp Feedback"
-                      : "Pre Check-Out → Refund Memo → Feedback → Final Bill → WhatsApp Feedback"
+                      ? "Pre Check-Out → Housekeeping → Final Bill → WhatsApp Feedback"
+                      : "Pre Check-Out → Refund Memo → Housekeeping → Final Bill → WhatsApp Feedback"
                     : checkoutType === "DELAYED_CHECKOUT"
                       ? "Delayed Check-Out → Final Bill with delayed charges → WhatsApp Feedback"
                     : "Scheduled Check-Out → Final Bill → WhatsApp Feedback"}
