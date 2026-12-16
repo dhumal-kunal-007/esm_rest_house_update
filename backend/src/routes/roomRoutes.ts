@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { pool } from "../config/db.js";
+import { BedHoldConflict, syncBedHolds, validBedSelections } from "../services/dormitoryHolds.js";
+import { isRequestId } from "../services/receptionistBookingRequests.js";
 
 const router = Router();
 const AUTHORITY_ROLES = [
@@ -2724,6 +2726,33 @@ GET BEDS FOR A ROOM
 =========================================================
 */
 
+router.put("/dormitory/bed-holds", async (req, res) => {
+  if (req.authUser?.role !== "RECEPTIONIST") {
+    return res.status(403).json({ message: "Only receptionists can hold dormitory beds." });
+  }
+  const { holdId, selections } = req.body ?? {};
+  const dates = readRequestedDateRange({ query: req.body ?? {} });
+  if (!isRequestId(holdId) || !validBedSelections(selections) ||
+      (selections.length && (!dates?.checkIn || !dates.checkOut || dates.checkIn >= dates.checkOut))) {
+    return res.status(400).json({ message: "Provide valid stay dates and one distinct bed per guest." });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await syncBedHolds(client, req.authUser.id, holdId, selections, dates?.checkIn ?? "", dates?.checkOut ?? "");
+    await client.query("COMMIT");
+    return res.json({ held: selections.length });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    if (error instanceof BedHoldConflict) {
+      return res.status(409).json({ message: error.message, unavailable: error.bedIds });
+    }
+    return res.status(503).json({ message: "Unable to confirm bed availability. Please retry." });
+  } finally {
+    client.release();
+  }
+});
+
 router.get(
   "/:roomId/beds",
   async (req, res) => {
@@ -2883,13 +2912,25 @@ router.get(
                 'CLEANING',
                 'OUT',
                 'OUT_OF_SERVICE',
-                'OUT OF SERVICE'
+                'OUT OF SERVICE', 'BLOCKED', 'MAINTENANCE', 'STORE'
               )
                 THEN UPPER(b.bed_status)
+              WHEN EXISTS (
+                SELECT 1 FROM receptionist_bed_holds h
+                WHERE h.bed_id=b.id AND h.expires_at>clock_timestamp()
+                  AND h.check_in_date < GREATEST($3::date, $2::date + 1) AND h.check_out_date > $2::date
+                  AND NOT (h.hold_id IS NOT DISTINCT FROM $4::uuid AND h.created_by IS NOT DISTINCT FROM $5::uuid)
+              ) THEN 'HELD'
               ELSE 'AVAILABLE'
             END AS bed_status,
             assignment.allotment_id,
             assignment.booking_id,
+            CASE WHEN assignment.booking_id IS NULL OR $6::text <> 'RECEPTIONIST' THEN NULL
+              WHEN COALESCE(received.amount,0) <= 0 THEN 'Unpaid'
+              WHEN pricing.total_amount IS NULL THEN 'Payment received'
+              WHEN received.amount < pricing.total_amount THEN 'Partially paid'
+              ELSE 'Paid'
+            END AS payment_status,
             assignment.booking_reference,
             assignment.guest_name,
             assignment.mobile_number,
@@ -2974,6 +3015,11 @@ router.get(
               selection.selected_at DESC NULLS LAST, bk.booking_reference
             LIMIT 1
           ) assignment ON TRUE
+          LEFT JOIN booking_pricing pricing ON pricing.booking_id=assignment.booking_id
+          LEFT JOIN LATERAL (
+            SELECT SUM(p.amount) AS amount FROM payments p
+            WHERE p.booking_id=assignment.booking_id AND UPPER(p.payment_status) IN ('SUCCESS','COMPLETED','PAID','RECEIVED')
+          ) received ON TRUE
 
           WHERE
             b.room_id = $1
@@ -2993,6 +3039,9 @@ router.get(
             roomId,
             requestedDates.checkIn,
             requestedDates.checkOut,
+            isRequestId(req.get("X-Bed-Hold")) ? req.get("X-Bed-Hold") : null,
+            req.authUser?.id ?? null,
+            req.authUser?.role ?? "",
           ]
         );
 

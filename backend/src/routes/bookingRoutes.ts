@@ -1,4 +1,5 @@
 import { invoiceGeneratedAtSql } from "../services/invoiceGeneratedAt.js";
+import { BedHoldConflict, syncBedHolds, validBedSelections } from "../services/dormitoryHolds.js";
 import { randomUUID } from "node:crypto";
 import { Router, type RequestHandler } from "express";
 import type { PoolClient } from "pg";
@@ -1339,6 +1340,17 @@ router.post("/", parseBookingFiles, async (req, res) => {
         ========================================= */
 
         if (requestKey !== undefined) {
+            if (directIntent?.selections.some(s => s.bedId !== null)) {
+                const holdId = requestBody.bed_hold_id;
+                const selections = directIntent.selections;
+                if (!validBedSelections(selections) || (holdId !== undefined && !isRequestId(holdId))) {
+                    throw new BedHoldConflict("Select a different bed for each guest.");
+                }
+                await syncBedHolds(client, created_by, holdId ?? requestKey, selections, checkInDate, checkOutDate, {
+                    bookingId: booking.id, requireHold: holdId !== undefined,
+                    genders: guests.map((guest: { gender: string }) => guest.gender),
+                });
+            }
             await client.query(
                 `INSERT INTO receptionist_booking_requests (request_key, booking_id, created_by, intent, guest_ids)
                  VALUES ($1, $2, $3, $4, $5)`,
@@ -1369,6 +1381,9 @@ router.post("/", parseBookingFiles, async (req, res) => {
         );
 
         directTransactionOpen = false;
+        if (error instanceof BedHoldConflict) {
+            return res.status(409).json({ message: error.message, unavailable: error.bedIds });
+        }
         console.error(
             "Booking creation error:",
             error

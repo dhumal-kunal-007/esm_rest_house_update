@@ -834,7 +834,7 @@ router.post(
 
             await client.query(
                 `
-                SELECT id, booking_id, guest_id, allotment_id, check_out_time
+                SELECT id
                 FROM rooms
                 WHERE id = $1
                 FOR UPDATE
