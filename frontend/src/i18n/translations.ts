@@ -55,7 +55,6 @@ export const translations = {
       approvals: "Approvals",
       checkIn: "Check-In",
       checkOut: "Check-Out",
-      housekeeping: "Housekeeping",
       createUser: "Create User",
       totalRooms: "Total Rooms",
       availableRooms: "Available Rooms",
@@ -176,20 +175,6 @@ export const translations = {
       noOccupants: "There are no current occupants.",
     },
 
-    // Housekeeping
-    housekeeping: {
-      title: "Housekeeping",
-      assignToHousekeeping: "Assign to Housekeeping",
-      cleaningInProgress: "Cleaning in Progress",
-      cleaningCompleted: "Cleaning Completed",
-      needsCleaning: "Needs Cleaning",
-      cleaning: "Cleaning",
-      cleared: "Cleared",
-      taskAssigned: "Housekeeping task assigned successfully.",
-      taskCompleted: "Cleaning completed successfully.",
-      noTasks: "There are no housekeeping tasks.",
-    },
-
     // Rooms
     rooms: {
       room: "Room",
@@ -274,7 +259,6 @@ export const translations = {
       approvals: "मंजुरी",
       checkIn: "चेक-इन",
       checkOut: "चेक-आउट",
-      housekeeping: "हाऊसकीपिंग",
       createUser: "वापरकर्ता तयार करा",
       totalRooms: "एकूण खोल्या",
       availableRooms: "उपलब्ध खोल्या",
@@ -393,20 +377,6 @@ export const translations = {
       remarks: "शेरा",
       confirmCheckout: "चेक-आउटची पुष्टी करा",
       noOccupants: "सध्या कोणतेही रहिवासी नाहीत.",
-    },
-
-    // Housekeeping
-    housekeeping: {
-      title: "हाऊसकीपिंग",
-      assignToHousekeeping: "हाऊसकीपिंगकडे सोपवा",
-      cleaningInProgress: "साफसफाई सुरू आहे",
-      cleaningCompleted: "साफसफाई पूर्ण",
-      needsCleaning: "साफसफाई आवश्यक",
-      cleaning: "साफसफाई",
-      cleared: "स्वच्छ",
-      taskAssigned: "हाऊसकीपिंग कार्य यशस्वीरीत्या सोपवले.",
-      taskCompleted: "साफसफाई यशस्वीरीत्या पूर्ण झाली.",
-      noTasks: "कोणतीही हाऊसकीपिंग कामे नाहीत.",
     },
 
     // Rooms

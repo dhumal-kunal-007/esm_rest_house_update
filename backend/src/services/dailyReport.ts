@@ -611,7 +611,7 @@ export const buildDailyReportSnapshot = async (
       f.comments,
       f.feedback_status,
       f.submitted_at
-    FROM booking_checkout_feedback f
+    FROM legacy_booking_checkout_feedback_archive f
     INNER JOIN bookings b ON b.id = f.booking_id
     LEFT JOIN booking_service_members sm ON sm.booking_id = b.id
     WHERE f.submitted_at >= $1::TIMESTAMPTZ

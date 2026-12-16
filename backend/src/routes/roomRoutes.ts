@@ -1,5 +1,8 @@
 import { Router } from "express";
 import { pool } from "../config/db.js";
+import { getSuccessfulPaymentStatus } from "../services/successfulPaymentStatus.js";
+import { completeExpiredHousekeepingCycles } from "../services/roomHousekeeping.js";
+import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 
 const router = Router();
 const AUTHORITY_ROLES = [
@@ -769,9 +772,10 @@ router.put("/:roomId/identity", async (req, res) => {
       UNION ALL
 
       SELECT 1
-      FROM housekeeping_tasks ht
-      WHERE ht.room_id = $1
-        AND UPPER(REPLACE(ht.task_status, ' ', '_')) <> 'CLEARED'
+      FROM room_housekeeping_cycles cycle
+      WHERE cycle.room_id = $1
+        AND cycle.state IN ('PENDING_ASSIGNMENT', 'CLEANING')
+        AND (cycle.state = 'PENDING_ASSIGNMENT' OR cycle.auto_available_at > CURRENT_TIMESTAMP)
       LIMIT 1
       `,
       [roomId]
@@ -1001,9 +1005,10 @@ router.put("/:roomId/customization", async (req, res) => {
       )
       OR EXISTS (
         SELECT 1
-        FROM housekeeping_tasks ht
-        WHERE ht.room_id = $1
-          AND UPPER(REPLACE(ht.task_status, ' ', '_')) <> 'CLEARED'
+        FROM room_housekeeping_cycles cycle
+        WHERE cycle.room_id = $1
+          AND cycle.state IN ('PENDING_ASSIGNMENT', 'CLEANING')
+          AND (cycle.state = 'PENDING_ASSIGNMENT' OR cycle.auto_available_at > CURRENT_TIMESTAMP)
       ) AS has_live_use
       `,
       [roomId]
@@ -1464,9 +1469,10 @@ router.put("/:roomId/gender-restriction", async (req, res) => {
         )
         OR EXISTS (
           SELECT 1
-          FROM housekeeping_tasks ht
-          WHERE ht.room_id = $1
-            AND UPPER(REPLACE(ht.task_status, ' ', '_')) <> 'CLEARED'
+          FROM room_housekeeping_cycles cycle
+          WHERE cycle.room_id = $1
+            AND cycle.state IN ('PENDING_ASSIGNMENT', 'CLEANING')
+            AND (cycle.state = 'PENDING_ASSIGNMENT' OR cycle.auto_available_at > CURRENT_TIMESTAMP)
         ) AS has_live_use
         `,
         [roomId]
@@ -1553,6 +1559,7 @@ router.get("/", async (req, res) => {
         message: "Authenticated user is required",
       });
     }
+    await completeExpiredHousekeepingCycles(pool);
 
     /*
     =====================================================
@@ -1648,6 +1655,9 @@ router.get("/", async (req, res) => {
         (room) => room.id
       );
 
+    const successfulPaymentStatus = roomIds.length > 0
+      ? await getSuccessfulPaymentStatus(pool)
+      : "";
     const assignmentResult =
       roomIds.length > 0
         ? await pool.query(
@@ -1658,8 +1668,10 @@ router.get("/", async (req, res) => {
               a.id AS allotment_id,
               a.allotment_status,
               b.booking_reference,
+              b.id AS booking_id,
               g.id AS guest_id,
               g.guest_name,
+              g.relationship,
               g.mobile_number,
               b.check_in_date::text,
               b.expected_check_out_date::text,
@@ -1677,7 +1689,19 @@ router.get("/", async (req, res) => {
                 WHEN ci.id IS NULL
                   THEN 'NOT_CHECKED_IN'
                 ELSE 'CHECKED_IN'
-              END AS check_in_status
+              END AS check_in_status,
+              b.approval_status,
+              b.acceptance_status,
+              b.booking_status,
+              EXISTS (
+                SELECT 1
+                FROM payments p
+                INNER JOIN booking_invoices bi
+                  ON bi.payment_id = p.id
+                 AND bi.booking_id = p.booking_id
+                WHERE p.booking_id = b.id
+                  AND p.payment_status = $4
+              ) AS has_successful_payment_invoice
             FROM allotments a
             INNER JOIN bookings b
               ON b.id = a.booking_id
@@ -1734,8 +1758,10 @@ router.get("/", async (req, res) => {
               NULL,
               'ACCEPTED',
               b.booking_reference,
+              b.id,
               g.id,
               g.guest_name,
+              g.relationship,
               g.mobile_number,
               b.check_in_date::text,
               b.expected_check_out_date::text,
@@ -1746,7 +1772,19 @@ router.get("/", async (req, res) => {
               NULLIF(wp.progress_data ->> 'expected_check_out_time', ''),
               NULL,
               NULL,
-              'NOT_CHECKED_IN'
+              'NOT_CHECKED_IN',
+              b.approval_status,
+              b.acceptance_status,
+              b.booking_status,
+              EXISTS (
+                SELECT 1
+                FROM payments p
+                INNER JOIN booking_invoices bi
+                  ON bi.payment_id = p.id
+                 AND bi.booking_id = p.booking_id
+                WHERE p.booking_id = b.id
+                  AND p.payment_status = $4
+              )
             FROM booking_acceptances ba
             INNER JOIN bookings b ON b.id = ba.booking_id
             INNER JOIN guests g ON g.id = ba.guest_id
@@ -1771,9 +1809,46 @@ router.get("/", async (req, res) => {
               )
             ORDER BY room_id, check_in_time DESC NULLS LAST, booking_reference, guest_name
             `,
-            [roomIds, requestedDates.checkIn, requestedDates.checkOut]
+            [roomIds, requestedDates.checkIn, requestedDates.checkOut, successfulPaymentStatus]
           )
         : { rows: [] };
+
+    const housekeepingResult = roomIds.length > 0
+      ? await pool.query(
+          `
+          SELECT DISTINCT ON (cycle.room_id)
+            cycle.id,
+            cycle.room_id,
+            cycle.booking_id,
+            cycle.checkout_id,
+            cycle.state,
+            cycle.assigned_at,
+            cycle.auto_available_at,
+            cycle.completed_at,
+            cycle.completion_type,
+            booking.booking_reference,
+            (cycle.state = 'PENDING_ASSIGNMENT' OR cycle.auto_available_at > CURRENT_TIMESTAMP) AS active_now,
+            CASE
+              WHEN $2::date IS NULL
+                THEN cycle.state = 'PENDING_ASSIGNMENT' OR cycle.auto_available_at > CURRENT_TIMESTAMP
+              ELSE cycle.state = 'PENDING_ASSIGNMENT'
+                OR cycle.auto_available_at > (
+                  ($2::date::text || ' ' || $3::text)::timestamp AT TIME ZONE $4::text
+                )
+            END AS blocks_requested_stay
+          FROM room_housekeeping_cycles cycle
+          INNER JOIN bookings booking ON booking.id = cycle.booking_id
+          WHERE cycle.room_id = ANY($1::uuid[])
+            AND cycle.state IN ('PENDING_ASSIGNMENT', 'CLEANING')
+            AND (cycle.state = 'PENDING_ASSIGNMENT' OR cycle.auto_available_at > CURRENT_TIMESTAMP)
+          ORDER BY cycle.room_id, cycle.created_at DESC
+          `,
+          [roomIds, requestedDates.checkIn, BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE],
+        )
+      : { rows: [] };
+    const housekeepingByRoom = new Map(
+      housekeepingResult.rows.map((cycle) => [cycle.room_id, cycle]),
+    );
 
     const assignmentsByRoom =
       new Map<string, typeof assignmentResult.rows>();
@@ -1981,33 +2056,9 @@ router.get("/", async (req, res) => {
       -----------------------------------------------------
       */
 
-      const housekeepingResult =
-        await pool.query(
-          `
-          SELECT
-            task_status,
-            assigned_at
-
-          FROM housekeeping_tasks
-
-          WHERE room_id = $1
-
-          ORDER BY assigned_at DESC
-
-          LIMIT 1
-          `,
-          [room.id]
-        );
-
-      const latestHousekeeping =
-        housekeepingResult.rows[0] || null;
-
-      const housekeepingStatus =
-        latestHousekeeping?.task_status
-          ? String(
-              latestHousekeeping.task_status
-            ).toUpperCase()
-          : null;
+      const activeHousekeeping = housekeepingByRoom.get(room.id) ?? null;
+      const housekeepingBlocksRequestedStay =
+        activeHousekeeping?.blocks_requested_stay === true;
       const storedRoomStatus = String(
         room.room_status || ""
       ).toUpperCase();
@@ -2045,38 +2096,10 @@ router.get("/", async (req, res) => {
         calculatedRoomStatus =
           "OUT_OF_SERVICE";
       }
-
-      /*
-      Priority 2:
-      HOUSEKEEPING CURRENTLY IN PROGRESS
-      */
-
-      else if (
-        housekeepingStatus === "CLEANING" ||
-        housekeepingStatus ===
-          "HOUSEKEEPING" ||
-        housekeepingStatus ===
-          "HOUSEKEEPING / CLEANING"
-      ) {
-        calculatedRoomStatus =
-          "CLEANING";
-      }
-
-      /*
-      Priority 3:
-      ROOM NEEDS CLEANING
-      */
-
-      else if (
-        housekeepingStatus ===
-          "NEEDS CLEANING" ||
-        housekeepingStatus ===
-          "NEEDS_CLEANING" ||
-        storedRoomStatus === "NEEDS CLEANING" ||
-        storedRoomStatus === "NEEDS_CLEANING"
-      ) {
-        calculatedRoomStatus =
-          "NEEDS_CLEANING";
+      else if (housekeepingBlocksRequestedStay) {
+        calculatedRoomStatus = activeHousekeeping?.state === "PENDING_ASSIGNMENT"
+          ? "NEEDS_CLEANING"
+          : "CLEANING";
       }
 
       /*
@@ -2281,6 +2304,7 @@ router.get("/", async (req, res) => {
         active_allotment_count:
           activeAllotmentCount,
 
+        housekeeping_cycle: activeHousekeeping,
         assignments: overlappingAssignments,
         departing_assignments: roomAssignments.filter(isDepartingOnArrival),
 

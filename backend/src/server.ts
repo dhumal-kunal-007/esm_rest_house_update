@@ -12,6 +12,7 @@ import checkOutRoutes from "./routes/checkOutRoutes.js";
 import checkoutEmailRoutes from "./routes/checkoutEmailRoutes.js";
 import { startCheckoutMailer } from "./services/checkoutEmailQueue.js";
 import housekeepingRoutes from "./routes/housekeepingRoutes.js";
+import { startHousekeepingExpiryScheduler } from "./services/roomHousekeeping.js";
 import dashboardRoutes from "./routes/dashboardRoutes.js";
 import approvalRoutes from "./routes/approvalRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
@@ -22,7 +23,6 @@ import paymentRoutes from "./routes/paymentRoutes.js";
 import invoiceRoutes from "./routes/invoiceRoutes.js";
 import refundRoutes from "./routes/refundRoutes.js";
 import feedbackRoutes from "./routes/feedbackRoutes.js";
-import checkoutFeedbackRoutes from "./routes/checkoutFeedbackRoutes.js";
 import bookingCancellationRoutes from "./routes/bookingCancellationRoutes.js";
 import { requireAuth } from "./auth/authMiddleware.js";
 import { startDailyReportScheduler } from "./services/dailyReport.js";
@@ -44,7 +44,7 @@ app.use("/api/auth", authRoutes);
 app.get("/api/health", async (_req, res) => {
     try {
         const result = await pool.query(
-            "SELECT NOW() AS current_time"
+            "SELECT NOW() AS current_time, current_setting('TimeZone') AS database_timezone"
         );
 
         res.json({
@@ -52,6 +52,7 @@ app.get("/api/health", async (_req, res) => {
             message: "ESM Rest House Backend is running",
             database: "PostgreSQL connected",
             databaseTime: result.rows[0].current_time,
+            databaseTimeZone: result.rows[0].database_timezone,
         });
     } catch (error) {
         console.error(
@@ -89,10 +90,6 @@ app.use(
   feedbackRoutes
 );
 app.use(
-  "/api/checkout-feedback",
-  checkoutFeedbackRoutes
-);
-app.use(
   "/api/booking-cancellations",
   bookingCancellationRoutes
 );
@@ -107,4 +104,5 @@ app.listen(PORT, () => {
     );
     startDailyReportScheduler();
     startCheckoutMailer();
+    startHousekeepingExpiryScheduler();
 });

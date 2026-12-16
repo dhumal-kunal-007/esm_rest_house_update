@@ -24,7 +24,6 @@ import BrandLogo from "./components/BrandLogo";
 import BookingCancellation from "./pages/BookingCancellation";
 import DailyReport from "./pages/DailyReport";
 import FinancialReport from "./pages/FinancialReport";
-import Housekeeping from "./pages/Housekeeping";
 import LostAndFound from "./pages/LostAndFound";
 import RecentBookings from "./pages/RecentBookings";
 
@@ -181,7 +180,7 @@ export interface User {
 }
 
 const receptionistMenuPages = [
-  "housekeeping", "lost-and-found", "daily-report", "financial-report", "booking-cancellation", "recent-bookings",
+  "lost-and-found", "daily-report", "financial-report", "booking-cancellation", "recent-bookings",
 ] as const;
 type ReceptionistMenuPage = (typeof receptionistMenuPages)[number];
 const receptionistMenuPageKey = "esm-receptionist-menu-page";
@@ -340,7 +339,6 @@ function AppContent() {
     | "authority-room-management"
     | "check-in"
     | "check-out"
-    | "housekeeping"
     | "approvals"
     | "lost-and-found"
     | "booking-cancellation"
@@ -3431,12 +3429,6 @@ const handleRoomLockedContinue = async (
     );
   };
 
-  const handleHousekeeping = () => {
-    setCurrentPage(
-      "housekeeping"
-    );
-  };
-
   const handleApprovals = () => {
     setCurrentPage(
       "approvals"
@@ -3703,7 +3695,6 @@ const handleRoomLockedContinue = async (
           <ReceptionistDashboard
             user={loggedInUser}
             onLogout={handleLogout}
-            onHousekeeping={() => openReceptionistMenuPage("housekeeping")}
             onLostAndFound={() => openReceptionistMenuPage("lost-and-found")}
             onDailyReport={() => openReceptionistMenuPage("daily-report")}
             onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
@@ -5339,39 +5330,6 @@ const handleRoomLockedContinue = async (
     );
   }
 
-  if (
-    loggedInUser.role ===
-      "RECEPTIONIST" &&
-    currentPage ===
-      "housekeeping"
-  ) {
-
-    return (
-      <>
-        <Housekeeping
-          userId={
-            loggedInUser.id
-          }
-
-          userName={
-            loggedInUser.name
-          }
-
-          userRole={
-            loggedInUser.role
-          }
-
-          onBack={
-            handleBackToDashboard
-          }
-        />
-
-        {renderModal()}
-      </>
-    );
-
-  }
-
   /* =========================================
      OTHER AUTHORITY ROOMS
   ========================================= */
@@ -5506,7 +5464,6 @@ const handleRoomLockedContinue = async (
         <ReceptionistDashboard
           user={loggedInUser}
           onLogout={handleLogout}
-          onHousekeeping={() => openReceptionistMenuPage("housekeeping")}
           onLostAndFound={() => openReceptionistMenuPage("lost-and-found")}
           onDailyReport={() => openReceptionistMenuPage("daily-report")}
           onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
@@ -5571,10 +5528,6 @@ const handleRoomLockedContinue = async (
 
         onCheckOut={
           handleCheckOut
-        }
-
-        onHousekeeping={
-          handleHousekeeping
         }
 
         onApprovals={

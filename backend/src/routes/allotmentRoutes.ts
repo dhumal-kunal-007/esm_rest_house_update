@@ -10,6 +10,8 @@ import { pool } from "../config/db.js";
 import { effectiveRoomGenderRestriction, isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
 import { datesOverlap } from "../services/dateOverlap.js";
 import { checkBedDateConflict } from "../services/bedDateConflict.js";
+import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
+import { hasHousekeepingDateConflict, isHousekeepingApplicableCategory } from "../services/roomHousekeeping.js";
 
 const router = Router();
 
@@ -2788,8 +2790,8 @@ router.post(
             booking_type,
             approval_status,
             acceptance_status,
-            check_in_date,
-            expected_check_out_date
+            check_in_date::text AS check_in_date,
+            expected_check_out_date::text AS expected_check_out_date
           FROM bookings
           WHERE id = $1
           FOR UPDATE
@@ -3175,6 +3177,21 @@ router.post(
         if (!room.is_active) {
           throw new Error(
             `Room ${room.room_number} is inactive.`
+          );
+        }
+
+        if (
+          isHousekeepingApplicableCategory(String(room.category_name)) &&
+          await hasHousekeepingDateConflict(
+            client,
+            roomId,
+            booking.check_in_date,
+            BOOKING_CHECK_IN_TIME,
+            BOOKING_TIME_ZONE,
+          )
+        ) {
+          throw new Error(
+            `Room ${room.room_number} is awaiting housekeeping or will still be cleaning at the scheduled check-in time.`,
           );
         }
 

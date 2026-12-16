@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { pool } from "../config/db.js";
 import { resolveActualCheckInTimestamp } from "../services/checkInAccounting.js";
 import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
+import { getSuccessfulPaymentStatus } from "../services/successfulPaymentStatus.js";
 
 const router = Router();
 
@@ -25,45 +26,6 @@ async function lockBookingForCheckIn(client: PoolClient, bookingId: string, res:
     return;
   }
   return booking;
-}
-
-async function getSuccessfulPaymentStatus(
-  client: any
-): Promise<string> {
-  const result = await client.query(
-    `
-    SELECT pg_get_constraintdef(oid) AS definition
-    FROM pg_constraint
-    WHERE
-      conname = 'payments_status_check'
-      AND conrelid = 'payments'::regclass
-    LIMIT 1
-    `
-  );
-
-  if (result.rowCount === 0) {
-    throw new Error(
-      "payments_status_check constraint was not found."
-    );
-  }
-
-  const definition = String(result.rows[0].definition);
-  const allowedStatuses = (definition.match(/'([^']+)'/g) || [])
-    .map((value: string) => value.substring(1, value.length - 1));
-  const successfulStatus = [
-    "SUCCESS",
-    "COMPLETED",
-    "PAID",
-    "RECEIVED",
-  ].find((status) => allowedStatuses.includes(status));
-
-  if (!successfulStatus) {
-    throw new Error(
-      `No successful payment status was found in payments_status_check. Allowed statuses: ${allowedStatuses.join(", ")}`
-    );
-  }
-
-  return successfulStatus;
 }
 
 /* =========================================
@@ -131,18 +93,20 @@ router.get(
             AND (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::time < $3::time AS pre_check_in_available,
           current_stay.booking_reference AS blocking_booking_reference,
           current_stay.details AS blocking_reservation,
-          r.room_status IN ('NEEDS_CLEANING', 'NEEDS CLEANING', 'CLEANING') AND a.bed_id IS NULL
-            OR EXISTS (
-              SELECT 1 FROM housekeeping_tasks task
-              LEFT JOIN allotments previous_allotment ON previous_allotment.id = task.allotment_id
-              LEFT JOIN bookings previous_booking ON previous_booking.id = previous_allotment.booking_id
-              WHERE task.room_id = a.room_id AND task.task_status <> 'CLEARED'
-                AND (a.bed_id IS NULL OR (
-                  previous_allotment.booking_id <> a.booking_id
-                  AND previous_booking.expected_check_out_date <= b.check_in_date
-                  AND (previous_allotment.bed_id IS NULL OR previous_allotment.bed_id = a.bed_id)
-                ))
-            ) AS housekeeping_incomplete,
+          EXISTS (
+            SELECT 1
+            FROM room_housekeeping_cycles cycle
+            WHERE cycle.room_id = a.room_id
+              AND cycle.state IN ('PENDING_ASSIGNMENT', 'CLEANING')
+              AND (
+                cycle.state = 'PENDING_ASSIGNMENT'
+                OR cycle.auto_available_at > (
+                  (b.check_in_date::text || ' ' ||
+                    COALESCE(NULLIF(stay.progress_data ->> 'check_in_time', ''), $3::text)
+                  )::timestamp AT TIME ZONE $2::text
+                )
+              )
+          ) AS housekeeping_incomplete,
 
           b.approval_status,
           b.acceptance_status,
@@ -346,9 +310,13 @@ router.post(
           ) AS previous_guest_present,
           EXISTS (
             SELECT 1
-            FROM housekeeping_tasks ht
-            WHERE ht.room_id = $3
-              AND ht.task_status <> 'CLEARED'
+            FROM room_housekeeping_cycles cycle
+            WHERE cycle.room_id = $3
+              AND cycle.state IN ('PENDING_ASSIGNMENT', 'CLEANING')
+              AND (
+                cycle.state = 'PENDING_ASSIGNMENT'
+                OR cycle.auto_available_at > CURRENT_TIMESTAMP
+              )
           ) AS housekeeping_incomplete
         `,
         [booking.check_in_date, BOOKING_TIME_ZONE, room_id, booking_id, BOOKING_CHECK_IN_TIME]
@@ -1283,20 +1251,15 @@ router.post(
           ) AS previous_guest_still_in_accommodation,
           EXISTS (
             SELECT 1
-            FROM housekeeping_tasks task
-            INNER JOIN allotments previous_allotment
-              ON previous_allotment.id = task.allotment_id
-            INNER JOIN bookings previous_booking
-              ON previous_booking.id =
-                previous_allotment.booking_id
-            WHERE task.room_id = $3
-              AND previous_allotment.booking_id <> $5
-              AND previous_booking.expected_check_out_date <= $1::date
-              AND task.task_status <> 'CLEARED'
+            FROM room_housekeeping_cycles cycle
+            WHERE cycle.room_id = $3
+              AND cycle.booking_id <> $5
+              AND cycle.state IN ('PENDING_ASSIGNMENT', 'CLEANING')
               AND (
-                $4::uuid IS NULL
-                OR previous_allotment.bed_id IS NULL
-                OR previous_allotment.bed_id = $4::uuid
+                cycle.state = 'PENDING_ASSIGNMENT'
+                OR cycle.auto_available_at > (
+                  ($1::date::text || ' ' || $6::text)::timestamp AT TIME ZONE $2::text
+                )
               )
           ) AS housekeeping_incomplete
         `,

@@ -6,10 +6,6 @@ import { checkoutTypeFor, needsCheckoutRefundDecision, type CheckoutType } from 
 import { getWhatsAppChatUrl } from "../whatsapp";
 import BrandLogo from "../components/BrandLogo";
 import CheckoutEmailStatus, { type EmailStatus } from "../components/CheckoutEmailStatus";
-import CheckoutFeedback, {
-  type CheckoutFeedbackContext,
-  type CheckoutFeedbackValues,
-} from "./CheckoutFeedback";
 import RefundMemo, {
   type RefundMemoData,
   type RefundMemoDraft,
@@ -251,7 +247,6 @@ type PreCheckoutStep =
   | "REFUND_CHOICE"
   | "REFUND_CALCULATION"
   | "REFUND_MEMO"
-  | "FEEDBACK"
   | "CHECKOUT"
   | "WHATSAPP"
   | null;
@@ -380,12 +375,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
   const [preCheckoutRefundChoice, setPreCheckoutRefundChoice] =
     useState<RefundChoice>(null);
-
-  const [checkoutFeedbackContext, setCheckoutFeedbackContext] =
-    useState<CheckoutFeedbackContext | null>(null);
-
-  const [checkoutFeedbackDraft, setCheckoutFeedbackDraft] =
-    useState<CheckoutFeedbackValues | null>(null);
 
   useEffect(() => {
     if (generatedBill && showBillSection) {
@@ -816,9 +805,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
     setPreCheckoutStep(null);
     setPreCheckoutRefundChoice(null);
 
-    setCheckoutFeedbackContext(null);
-    setCheckoutFeedbackDraft(null);
-
     try {
       setLoading(true);
 
@@ -858,89 +844,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
     } else if (type === "PRE_CHECKOUT") {
       setPreCheckoutStep("CHECKOUT");
     } else {
-      await openFinalCheckoutFeedback();
-    }
-  };
-
-  const openFinalCheckoutFeedback = async () => {
-    if (!selectedGuest) {
-      setError("Please select a guest.");
-      return;
-    }
-
-    try {
-      setLoading(true);
-      setError("");
-      const response = await apiFetch(
-        `http://localhost:5000/api/checkout-feedback/${selectedGuest.booking_id}/context`
-      );
-      const data = await readJson(response);
-      const context = data?.context as CheckoutFeedbackContext & {
-        is_final_guest_checkout?: boolean;
-      };
-      if (!context || !Array.isArray(context.guests)) {
-        throw new Error("Booking feedback details were not returned.");
-      }
-
-      setCheckoutFeedbackContext(context);
-      setPreCheckoutStep(
-        context.is_final_guest_checkout && !context.feedback
-          ? "FEEDBACK"
-          : "CHECKOUT"
-      );
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to prepare the final checkout step."
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const saveCheckoutFeedback = async (
-    values?: CheckoutFeedbackValues
-  ) => {
-    if (!selectedGuest) {
-      setError("Please select a guest.");
-      return;
-    }
-
-    try {
-      setLoading(true);
-      setError("");
-      const response = await apiFetch(
-        `http://localhost:5000/api/checkout-feedback/${selectedGuest.booking_id}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(
-            values
-              ? {
-                  ...values,
-                  comments: values.comments.trim() || null,
-                }
-              : { skip: true }
-          ),
-        }
-      );
-      const data = await readJson(response);
-      if (!data?.feedback) {
-        throw new Error("Checkout feedback was not saved.");
-      }
-      setCheckoutFeedbackContext((current) =>
-        current ? { ...current, feedback: data.feedback } : current
-      );
       setPreCheckoutStep("CHECKOUT");
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to save checkout feedback."
-      );
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -1129,7 +1033,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
         "Refund memo generated successfully."
       );
 
-      await openFinalCheckoutFeedback();
+      setPreCheckoutStep("CHECKOUT");
     } catch (err: unknown) {
       console.error(
         "Refund memo error:",
@@ -1277,8 +1181,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
         setSelectedGuest(null);
         setCheckoutType(null);
         setPreCheckoutStep(null);
-        setCheckoutFeedbackContext(null);
-        setCheckoutFeedbackDraft(null);
         setPayment(null);
         setRefund(null);
         setRefundMemo(null);
@@ -1312,14 +1214,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
         "Checkout error:",
         err
       );
-
-      if (
-        err instanceof Error && err.message ===
-        "Complete or skip the booking feedback form before the final guest checkout."
-      ) {
-        await openFinalCheckoutFeedback();
-        return;
-      }
 
       if (err instanceof Error && "checkoutType" in err && err.checkoutType) {
         const updatedGuests = await loadEligibleGuests();
@@ -1740,10 +1634,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
     setPreCheckoutStep(null);
 
     setPreCheckoutRefundChoice(null);
-
-    setCheckoutFeedbackContext(null);
-
-    setCheckoutFeedbackDraft(null);
 
     setError("");
 
@@ -2697,7 +2587,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                     onClick={() => {
                       setPreCheckoutRefundChoice("NO");
                       setError("");
-                      void openFinalCheckoutFeedback();
+                      setPreCheckoutStep("CHECKOUT");
                     }}
                     style={{
                       border: "1px solid #cbd5e1",
@@ -2988,7 +2878,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                 }
                 loading={loading}
                 continueLabel="SAVE REFUND MEMO & CONTINUE →"
-                nextStageDescription="The refund memo will be saved before continuing to guest feedback and pre-checkout."
+                nextStageDescription="The refund memo will be saved before continuing to pre-checkout."
                 calculationRemarks={
                   refundRemarks.trim() ||
                   refundReason.trim() ||
@@ -3002,31 +2892,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
                 onContinue={(memo) =>
                   void createRefundMemo(memo)
                 }
-              />
-            )}
-
-          {/* ------------------------------------------------ */}
-          {/* FINAL GUEST FEEDBACK */}
-          {/* ------------------------------------------------ */}
-
-          {preCheckoutStep === "FEEDBACK" &&
-            checkoutFeedbackContext &&
-            !completedCheckout && (
-              <CheckoutFeedback
-                context={checkoutFeedbackContext}
-                loading={loading}
-                draft={checkoutFeedbackDraft}
-                onDraftChange={setCheckoutFeedbackDraft}
-                onBack={
-                  checkoutType === "SCHEDULED"
-                    ? () => {
-                        setPreCheckoutStep(null);
-                        setCheckoutType(null);
-                      }
-                    : undefined
-                }
-                onSubmit={(values) => void saveCheckoutFeedback(values)}
-                onSkip={() => void saveCheckoutFeedback()}
               />
             )}
 

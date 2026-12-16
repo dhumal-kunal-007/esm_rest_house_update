@@ -60,14 +60,13 @@ try {
   await sql("SET LOCAL TIME ZONE 'Asia/Kolkata'");
   await sql("SET LOCAL statement_timeout='6s'");
   for (const table of ["bookings", "booking_service_members", "rooms", "beds", "allotments", "payments",
-    "check_ins", "check_outs", "bills", "housekeeping_tasks", "checkout_email_settings", "checkout_email_queue"]) {
+    "check_ins", "check_outs", "bills", "checkout_email_settings", "checkout_email_queue"]) {
     await sql(`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING ALL)`);
   }
   await sql("INSERT INTO checkout_email_settings DEFAULT VALUES");
   await sql("CREATE TEMP TABLE users AS SELECT $1::uuid AS id, 'Test' AS full_name, true AS is_active", [actor]);
   await sql("CREATE TEMP TABLE room_categories AS SELECT 1 AS id, 'DORMITORY' AS category_name");
   await sql("CREATE TEMP TABLE delayed_checkout_rate_cards (rate_category text, hourly_rate numeric)");
-  await sql("CREATE TEMP TABLE booking_checkout_feedback (booking_id uuid, feedback_status text)");
   await sql("CREATE TEMP TABLE booking_workflow_progress (booking_id uuid, progress_data jsonb)");
   const query = (statement, ...params) => {
     if (statement === "BEGIN") return sql("SAVEPOINT api");
@@ -114,7 +113,6 @@ try {
       VALUES ($1,'ADVANCE',CURRENT_DATE-1,CURRENT_DATE,$2,'CHECKED_IN') RETURNING id`, [reference, actor]);
     await sql(`INSERT INTO booking_service_members(booking_id,service_number,rank,full_name,address,email)
       VALUES ($1,$2,'Test','Sample Applicant','Test',$3)`, [id, reference, email]);
-    await sql("INSERT INTO booking_checkout_feedback VALUES ($1,'SKIPPED')", [id]);
     await sql(`INSERT INTO booking_workflow_progress VALUES ($1,'{"expected_check_out_time":"23:59"}')`, [id]);
     await sql(`INSERT INTO payments (booking_id,amount,payment_method,received_by,payment_status)
       VALUES ($1,200,'CASH',$2,'PAID'),($1,50,'CASH',$2,'PARTIAL'),($1,100,'CASH',$2,'FAILED')`, [id, actor]);

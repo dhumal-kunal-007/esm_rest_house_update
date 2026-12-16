@@ -5,6 +5,7 @@ import { calculateDelayedCheckoutFine } from "../services/delayedCheckoutFine.js
 import { queueCheckoutEmail, wakeCheckoutMailer } from "../services/checkoutEmailQueue.js";
 import { BOOKING_CHECK_OUT_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 import { getCheckoutWindow } from "../services/checkoutWindow.js";
+import { isHousekeepingApplicableCategory } from "../services/roomHousekeeping.js";
 
 const router = express.Router();
 
@@ -175,10 +176,6 @@ router.get(
                     to_char(ci.check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS actual_check_in_at,
 
                     'CHECKED_IN' AS check_in_status,
-                    EXISTS (
-                        SELECT 1 FROM booking_checkout_feedback feedback
-                        WHERE feedback.booking_id = b.id
-                    ) AS feedback_recorded,
                     EXISTS (
                         SELECT 1 FROM refunds refund
                         JOIN refund_memos memo ON memo.refund_id = refund.id
@@ -353,8 +350,11 @@ router.post(
                     a.guest_id,
                     a.room_id,
                     a.allotment_status,
+                    category.category_name,
                     ci.id AS check_in_id
                 FROM allotments a
+                INNER JOIN rooms room ON room.id = a.room_id
+                INNER JOIN room_categories category ON category.id = room.category_id
                 INNER JOIN check_ins ci ON ci.allotment_id = a.id
                 LEFT JOIN check_outs co ON co.allotment_id = a.id
                 WHERE a.booking_id = $1
@@ -385,7 +385,15 @@ router.post(
                          WHERE ci.booking_id = $1 AND co.id IS NULL`,
                         [booking_id],
                     );
+                    const housekeepingResult = await client.query(
+                        `SELECT id, state, assigned_at, auto_available_at, completed_at, completion_type
+                         FROM room_housekeeping_cycles
+                         WHERE booking_id = $1 AND room_id = $2
+                         ORDER BY created_at DESC LIMIT 1`,
+                        [booking_id, room_id],
+                    );
                     await client.query("COMMIT");
+                    const housekeepingCycle = housekeepingResult.rows[0] ?? null;
                     res.status(201).json({
                         replayed: true,
                         email_status: null,
@@ -394,8 +402,10 @@ router.post(
                         checkouts: [replay],
                         checked_out_count: 1,
                         booking_complete: Number(remainingResult.rows[0].remaining_count) === 0,
-                        room_status: "NEEDS_CLEANING",
-                        housekeeping_status: "NEEDS_CLEANING",
+                        room_status: housekeepingCycle?.state === "CLEANING" ||
+                          housekeepingCycle?.state === "PENDING_ASSIGNMENT" ? "CLEANING" : "AVAILABLE",
+                        housekeeping_required: Boolean(housekeepingCycle),
+                        housekeeping_cycle: housekeepingCycle,
                     });
                     return;
                 }
@@ -544,21 +554,6 @@ router.post(
                 return;
             }
 
-            if (isFinalBookingCheckout) {
-                const feedbackResult = await client.query(
-                    "SELECT feedback_status FROM booking_checkout_feedback WHERE booking_id = $1",
-                    [booking_id]
-                );
-                if (feedbackResult.rowCount === 0) {
-                    await client.query("ROLLBACK");
-                    res.status(409).json({
-                        success: false,
-                        message: "Complete or skip the booking feedback form before the final guest checkout.",
-                    });
-                    return;
-                }
-            }
-
             const checkouts = [];
             for (const allotment of allotmentsResult.rows) {
                 const checkoutResult = await client.query(
@@ -593,29 +588,58 @@ router.post(
                 [booking_id, room_id]
             );
 
-            await client.query(
-                `
-                INSERT INTO housekeeping_tasks (
-                    id, room_id, allotment_id, assigned_to, task_status, assigned_at, remarks
-                )
-                VALUES ($1, $2, $3, $4, 'NEEDS CLEANING', CURRENT_TIMESTAMP, $5)
-                `,
-                [
-                    randomUUID(),
-                    room_id,
-                    allotmentsResult.rows[0].allotment_id,
-                    checked_out_by,
-                    remarks ? `Checkout housekeeping: ${String(remarks).trim()}` : "Checkout housekeeping required.",
-                ]
+            const housekeepingRequired = isHousekeepingApplicableCategory(
+                String(allotmentsResult.rows[0].category_name ?? ""),
             );
+            let housekeepingCycle = null;
+            if (housekeepingRequired) {
+                const cycleResult = await client.query(
+                    `
+                    INSERT INTO room_housekeeping_cycles (
+                        id, room_id, booking_id, checkout_id, state
+                    )
+                    VALUES ($1, $2, $3, $4, 'PENDING_ASSIGNMENT')
+                    ON CONFLICT DO NOTHING
+                    RETURNING id, state, assigned_at, auto_available_at, completed_at, completion_type
+                    `,
+                    [randomUUID(), room_id, booking_id, checkouts[0].id],
+                );
+                housekeepingCycle = cycleResult.rows[0] ?? null;
+                if (!housekeepingCycle) {
+                    const existingCycle = await client.query(
+                        `SELECT id, state, assigned_at, auto_available_at, completed_at, completion_type
+                         FROM room_housekeeping_cycles
+                         WHERE checkout_id = $1`,
+                        [checkouts[0].id],
+                    );
+                    housekeepingCycle = existingCycle.rows[0] ?? null;
+                    if (!housekeepingCycle) {
+                        throw new Error("Unable to persist the pending housekeeping assignment.");
+                    }
+                }
+            }
 
+            const currentOccupantsResult = await client.query(
+                `
+                SELECT COUNT(*)::INTEGER AS current_count
+                FROM check_ins ci
+                INNER JOIN allotments active_allotment ON active_allotment.id = ci.allotment_id
+                LEFT JOIN check_outs co ON co.allotment_id = ci.allotment_id
+                WHERE active_allotment.room_id = $1 AND co.id IS NULL
+                `,
+                [room_id],
+            );
+            const currentOccupantCount = Number(currentOccupantsResult.rows[0].current_count);
+            const roomStatus = currentOccupantCount > 0
+                ? "OCCUPIED"
+                : housekeepingCycle ? "CLEANING" : "AVAILABLE";
             await client.query(
                 `
                 UPDATE rooms
-                SET room_status = 'NEEDS_CLEANING', updated_at = CURRENT_TIMESTAMP
-                WHERE id = $1 AND room_status <> 'STORE'
+                SET room_status = $2, updated_at = CURRENT_TIMESTAMP
+                WHERE id = $1 AND room_status <> 'STORE' AND is_under_maintenance = FALSE
                 `,
-                [room_id]
+                [room_id, roomStatus]
             );
 
             const remainingGuestsResult = await client.query(
@@ -648,8 +672,9 @@ router.post(
                 checkouts,
                 checked_out_count: checkouts.length,
                 booking_complete: bookingComplete,
-                room_status: "NEEDS_CLEANING",
-                housekeeping_status: "NEEDS_CLEANING",
+                room_status: roomStatus,
+                housekeeping_required: housekeepingRequired,
+                housekeeping_cycle: housekeepingCycle,
             });
         } catch (error) {
             await client.query("ROLLBACK");
@@ -734,6 +759,7 @@ router.post(
                     a.bed_id,
                     a.allotment_status,
                     r.room_number,
+                    rc.category_name,
                     delayed_rate.hourly_rate
                         AS delayed_checkout_hourly_rate
 
@@ -899,6 +925,12 @@ router.post(
 
             if (existingCheckout.rows.length > 0) {
                 const replay = existingCheckout.rows[0];
+                const housekeepingResult = await client.query(
+                    `SELECT id, state, assigned_at, auto_available_at, completed_at, completion_type
+                     FROM room_housekeeping_cycles
+                     WHERE checkout_id = $1`,
+                    [replay.id],
+                );
                 const remainingResult = await client.query(
                     `SELECT COUNT(*)::INTEGER AS remaining_count
                      FROM check_ins ci
@@ -917,8 +949,9 @@ router.post(
                     checkouts: [replay],
                     checked_out_count: 1,
                     booking_complete: replayBookingComplete,
-                    room_status: "AVAILABLE",
-                    housekeeping_status: "NEEDS_CLEANING",
+                    room_status: housekeepingResult.rows[0] ? "CLEANING" : "AVAILABLE",
+                    housekeeping_required: Boolean(housekeepingResult.rows[0]),
+                    housekeeping_cycle: housekeepingResult.rows[0] ?? null,
                 });
                 return;
             }
@@ -1059,27 +1092,6 @@ router.post(
                 return;
             }
 
-            if (isFinalBookingCheckout) {
-                const feedbackResult = await client.query(
-                    `
-                    SELECT feedback_status
-                    FROM booking_checkout_feedback
-                    WHERE booking_id = $1
-                    `,
-                    [booking_id]
-                );
-
-                if (feedbackResult.rowCount === 0) {
-                    await client.query("ROLLBACK");
-                    res.status(409).json({
-                        success: false,
-                        message:
-                            "Complete or skip the booking feedback form before the final guest checkout.",
-                    });
-                    return;
-                }
-            }
-
             /*
              * CREATE CHECKOUT
              */
@@ -1154,46 +1166,12 @@ router.post(
                     `
                     UPDATE beds
                     SET
-                        bed_status = 'NEEDS_CLEANING'
+                        bed_status = 'AVAILABLE'
                     WHERE id = $1
                     `,
                     [allotment.bed_id]
                 );
             }
-
-            const housekeepingTaskResult =
-                await client.query(
-                    `
-                    INSERT INTO housekeeping_tasks (
-                        id,
-                        room_id,
-                        allotment_id,
-                        assigned_to,
-                        task_status,
-                        assigned_at,
-                        remarks
-                    )
-                    VALUES (
-                        $1,
-                        $2,
-                        $3,
-                        $4,
-                        'NEEDS CLEANING',
-                        CURRENT_TIMESTAMP,
-                        $5
-                    )
-                    RETURNING id
-                    `,
-                    [
-                        randomUUID(),
-                        allotment.room_id,
-                        allotment_id,
-                        checked_out_by,
-                        remarks
-                            ? `Checkout housekeeping: ${String(remarks).trim()}`
-                            : "Checkout housekeeping required.",
-                    ]
-                );
 
             /*
              * CHECK WHETHER ANOTHER REAL
@@ -1225,6 +1203,27 @@ router.post(
                     currentOccupantsResult.rows[0]
                         .current_count
                 );
+            const housekeepingRequired =
+                currentOccupantCount === 0 &&
+                isHousekeepingApplicableCategory(String(allotment.category_name ?? ""));
+            let housekeepingCycle = null;
+            if (housekeepingRequired) {
+                const cycleResult = await client.query(
+                    `
+                    INSERT INTO room_housekeeping_cycles (
+                        id, room_id, booking_id, checkout_id, state
+                    )
+                    VALUES ($1, $2, $3, $4, 'PENDING_ASSIGNMENT')
+                    ON CONFLICT DO NOTHING
+                    RETURNING id, state, assigned_at, auto_available_at, completed_at, completion_type
+                    `,
+                    [randomUUID(), allotment.room_id, booking_id, checkoutResult.rows[0].id],
+                );
+                housekeepingCycle = cycleResult.rows[0] ?? null;
+                if (!housekeepingCycle) {
+                    throw new Error("Unable to persist the pending housekeeping assignment.");
+                }
+            }
 
             /*
              * NO OTHER CHECKED-IN GUEST:
@@ -1236,7 +1235,7 @@ router.post(
             const newRoomStatus =
                 currentOccupantCount > 0
                     ? "OCCUPIED"
-                    : "NEEDS_CLEANING";
+                    : housekeepingCycle ? "CLEANING" : "AVAILABLE";
 
             await client.query(
                 `
@@ -1307,8 +1306,9 @@ router.post(
 
             res.status(201).json({
                 email_status: emailStatus,
-                message:
-                    "Guest checked out successfully. The released accommodation requires housekeeping before reuse.",
+                message: housekeepingRequired
+                    ? "Guest checked out successfully. Assign housekeeping before reusing this room."
+                    : "Guest checked out successfully.",
 
                 checkout:
                     checkoutResult.rows[0],
@@ -1319,16 +1319,9 @@ router.post(
                 room_status:
                     newRoomStatus,
 
-                housekeeping_task_id:
-                    housekeepingTaskResult.rows[0].id,
-
-                bed_status:
-                    allotment.bed_id !== null
-                        ? "NEEDS_CLEANING"
-                        : null,
-
-                housekeeping_status:
-                    "NEEDS_CLEANING",
+                housekeeping_required: housekeepingRequired,
+                housekeeping_cycle: housekeepingCycle,
+                bed_status: allotment.bed_id !== null ? "AVAILABLE" : null,
             });
 
         } catch (error) {

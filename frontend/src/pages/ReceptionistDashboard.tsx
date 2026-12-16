@@ -14,14 +14,26 @@ import type { BookingDraft, DirectBookingDetails, Guest } from "./Booking";
 import {
   isBedRoom, MAX_BOOKING_GUESTS, normalizeRelationship, relationshipAvailable, relationshipOptions, roomGuestCapacity,
 } from "./receptionistGuests";
-import CheckoutFeedback, {
-  type CheckoutFeedbackContext,
-  type CheckoutFeedbackValues,
-} from "./CheckoutFeedback";
-
 const CheckOut = lazy(() => import("./CheckOut"));
 type Operation = "CURRENT" | "ADVANCE" | "CHECK_IN" | "CHECK_OUT";
 type BookingView = "ROOMS" | "DORMITORY";
+
+interface RoomHousekeepingCycle {
+  id: string;
+  room_id: string;
+  booking_id: string;
+  checkout_id: string;
+  state: "PENDING_ASSIGNMENT" | "CLEANING" | "COMPLETED";
+  assigned_at: string | null;
+  auto_available_at: string | null;
+  completed_at: string | null;
+  completion_type: "MANUAL" | "AUTOMATIC" | null;
+  room_number?: string;
+  category_name?: string;
+  booking_reference?: string;
+  active_now?: boolean;
+  blocks_requested_stay?: boolean;
+}
 
 interface RoomOption {
   id: string;
@@ -40,14 +52,18 @@ interface RoomOption {
   civilian_room_rate?: number | null;
   allowed_gender?: string | null;
   gender_restriction?: string | null;
+  housekeeping_cycle?: RoomHousekeepingCycle | null;
   assignments?: RoomAssignment[];
   departing_assignments?: RoomAssignment[];
 }
 
 interface RoomAssignment {
+  allotment_id?: string | null;
+  booking_id?: string;
   booking_reference?: string;
   booking_person_name?: string;
   booking_person_mobile?: string;
+  relationship?: string | null;
   guest_name?: string;
   mobile_number?: string;
   guest_address?: string;
@@ -57,6 +73,18 @@ interface RoomAssignment {
   expected_check_in_time?: string;
   expected_check_out_time?: string;
   check_in_status?: string;
+  approval_status?: string;
+  acceptance_status?: string;
+  booking_status?: string;
+  allotment_status?: string;
+  has_successful_payment_invoice?: boolean;
+}
+
+interface RoomTimeConflict {
+  room: RoomOption;
+  assignment: RoomAssignment;
+  requestedCheckInDate: string;
+  requestedCheckInTime: string;
 }
 
 interface BedOption {
@@ -133,8 +161,6 @@ interface Reservation {
   is_checkout_grace_period?: boolean;
   has_prior_early_checkout?: boolean;
   delayed_checkout_estimate?: { billableHours: number; amount: number } | null;
-  is_final_checkout_group?: boolean;
-  feedback_recorded?: boolean;
   has_approved_refund_memo?: boolean;
 }
 
@@ -248,7 +274,6 @@ interface SavedServiceMemberProfile {
 interface ReceptionistDashboardProps {
   user: User;
   onLogout: () => void;
-  onHousekeeping: () => void;
   onLostAndFound: () => void;
   onDailyReport: () => void;
   onBookingCancellation: () => void;
@@ -440,8 +465,54 @@ const roomStatusLabel = (status: string) => {
   return "Available";
 };
 
+const getRoomCheckInIneligibilityReasons = (assignment: RoomAssignment): string[] => {
+  const reasons: string[] = [];
+  const approvalStatus = assignment.approval_status?.trim().toUpperCase();
+  const acceptanceStatus = assignment.acceptance_status?.trim().toUpperCase();
+  const bookingStatus = assignment.booking_status?.trim().toUpperCase();
+
+  if (approvalStatus && approvalStatus !== "APPROVED") {
+    reasons.push(approvalStatus === "REJECTED"
+      ? "Booking approval was rejected."
+      : "Booking approval is pending.");
+  }
+  if (acceptanceStatus && acceptanceStatus !== "ACCEPTED") {
+    reasons.push(acceptanceStatus === "REJECTED"
+      ? "Guest acceptance was rejected."
+      : "Guest acceptance is pending.");
+  }
+  if (bookingStatus && ["CANCELLED", "REJECTED", "CHECKED_OUT", "NO_SHOW"].includes(bookingStatus)) {
+    reasons.push("This booking is no longer active.");
+  }
+  if (assignment.allotment_status && assignment.allotment_status !== "ALLOTTED") {
+    reasons.push("Final room allotment is not complete.");
+  }
+  if (assignment.check_in_status === "CHECKED_IN") {
+    reasons.push("Guest is already checked in; use Check-out.");
+  }
+  if (assignment.has_successful_payment_invoice === false) {
+    reasons.push("Successful payment and invoice are required before check-in.");
+  }
+  return reasons.length > 0
+    ? reasons
+    : ["Check-in is unavailable. Ask an administrator to verify this booking's status."];
+};
+
 const hasReservationStatus = (status: string) =>
   ["BOOKED", "RESERVED", "OCCUPIED", "PENDING_APPROVAL"].includes(status);
+
+const getRoomTimeConflict = (
+  room: RoomOption,
+  checkInDate: string,
+  checkInTime: string,
+): RoomAssignment | undefined =>
+  room.departing_assignments?.find((assignment) => {
+    const checkoutDate = assignment.expected_check_out_date?.slice(0, 10);
+    const checkoutTime = assignment.expected_check_out_time?.match(/^(?:[01]\d|2[0-3]):[0-5]\d/)?.[0] ?? "13:00";
+    return Boolean(assignment.actual_check_in_at) &&
+      checkoutDate === checkInDate &&
+      `${checkoutDate}T${checkoutTime}` > `${checkInDate}T${checkInTime.slice(0, 5)}`;
+  });
 
 const statusClass = (status: string) => {
   const value = status.toLowerCase().replaceAll("_", "-");
@@ -476,7 +547,6 @@ const dmSortOrder = (room: RoomOption) => {
 function ReceptionistDashboard({
   user,
   onLogout,
-  onHousekeeping,
   onLostAndFound,
   onDailyReport,
   onBookingCancellation,
@@ -520,10 +590,138 @@ function ReceptionistDashboard({
   const [message, setMessage] = useState<ReactNode>("");
   const [showBookingIssues, setShowBookingIssues] = useState(false);
   const bookingValidationDialog = useRef<HTMLDialogElement>(null);
+  const roomTimeConflictDialog = useRef<HTMLDialogElement>(null);
+  const bookingTurnoverDialog = useRef<HTMLDialogElement>(null);
+  const [roomTimeConflict, setRoomTimeConflict] = useState<RoomTimeConflict | null>(null);
+  const [bookingTurnoverNotice, setBookingTurnoverNotice] = useState<RoomTimeConflict | null>(null);
   const bookingSubmitting = useRef(false);
   const checkInSubmitting = useRef(false);
   const checkOutSubmitting = useRef(false);
   const checkOutRequestKey = useRef("");
+  const roomInventoryError = useRef("");
+  const [housekeepingReady, setHousekeepingReady] = useState(false);
+  const [pendingHousekeepingCycle, setPendingHousekeepingCycleState] = useState<RoomHousekeepingCycle | null>(null);
+  const pendingHousekeepingCycleRef = useRef<RoomHousekeepingCycle | null>(null);
+  const [housekeepingBusy, setHousekeepingBusy] = useState(false);
+  const [housekeepingError, setHousekeepingError] = useState("");
+  const [cleaningClockNow, setCleaningClockNow] = useState(0);
+  const housekeepingDialog = useRef<HTMLDialogElement>(null);
+  const housekeepingSyncRevision = useRef(0);
+
+  const setPendingHousekeepingCycle = (cycle: RoomHousekeepingCycle | null) => {
+    pendingHousekeepingCycleRef.current = cycle;
+    setPendingHousekeepingCycleState(cycle);
+  };
+
+  const loadPendingHousekeeping = useCallback(async () => {
+    const revision = ++housekeepingSyncRevision.current;
+    try {
+      const response = await apiFetch("http://localhost:5000/api/housekeeping/pending");
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to load pending housekeeping assignments.");
+      }
+      if (revision !== housekeepingSyncRevision.current) return;
+
+      const pending = Array.isArray(data.pending) ? data.pending as RoomHousekeepingCycle[] : [];
+      const current = pendingHousekeepingCycleRef.current;
+      let next = current ? pending.find((cycle) => cycle.id === current.id) ?? null : null;
+
+      if (!next && current) {
+        const detailResponse = await apiFetch(`http://localhost:5000/api/housekeeping/${encodeURIComponent(current.id)}`);
+        const detail = await detailResponse.json();
+        if (!detailResponse.ok) {
+          throw new Error(detail.message || "Unable to verify the housekeeping assignment.");
+        }
+        if (revision !== housekeepingSyncRevision.current) return;
+        if (detail.cycle?.state === "PENDING_ASSIGNMENT") {
+          next = detail.cycle as RoomHousekeepingCycle;
+        } else {
+          setInventoryRevision((revision) => revision + 1);
+        }
+      }
+
+      setPendingHousekeepingCycle(next ?? pending[0] ?? null);
+      setHousekeepingError("");
+      setHousekeepingReady(true);
+    } catch (error) {
+      if (revision === housekeepingSyncRevision.current) {
+        setHousekeepingError(error instanceof Error ? error.message : "Unable to load housekeeping assignments.");
+      }
+    }
+  }, []);
+
+  const assignHousekeeping = async () => {
+    const cycle = pendingHousekeepingCycleRef.current;
+    if (!cycle || housekeepingBusy) return;
+    housekeepingSyncRevision.current += 1;
+    setHousekeepingBusy(true);
+    setHousekeepingError("");
+    try {
+      const response = await apiFetch(`http://localhost:5000/api/housekeeping/${encodeURIComponent(cycle.id)}/assign`, {
+        method: "POST",
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to assign housekeeping.");
+      }
+      setPendingHousekeepingCycle(null);
+      setInventoryRevision((revision) => revision + 1);
+      await loadPendingHousekeeping();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to assign housekeeping.";
+      try {
+        const response = await apiFetch(`http://localhost:5000/api/housekeeping/${encodeURIComponent(cycle.id)}`);
+        const data = await response.json();
+        if (response.ok && data.cycle?.state !== "PENDING_ASSIGNMENT") {
+          setPendingHousekeepingCycle(null);
+          setInventoryRevision((revision) => revision + 1);
+          await loadPendingHousekeeping();
+          return;
+        }
+      } catch {
+        setHousekeepingError(`${message} Verify the assignment and retry.`);
+        return;
+      }
+      setHousekeepingError(message);
+    } finally {
+      setHousekeepingBusy(false);
+    }
+  };
+
+  const completeHousekeeping = async (cycle: RoomHousekeepingCycle) => {
+    if (housekeepingBusy) return;
+    setHousekeepingBusy(true);
+    setMessage("");
+    try {
+      const response = await apiFetch(`http://localhost:5000/api/housekeeping/${encodeURIComponent(cycle.id)}/complete`, {
+        method: "POST",
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to complete housekeeping.");
+      }
+      setInventoryRevision((revision) => revision + 1);
+      setMessage("Housekeeping completed. Room availability has been refreshed.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to complete housekeeping.";
+      try {
+        const response = await apiFetch(`http://localhost:5000/api/housekeeping/${encodeURIComponent(cycle.id)}`);
+        const data = await response.json();
+        if (response.ok && data.cycle?.state === "COMPLETED") {
+          setInventoryRevision((revision) => revision + 1);
+          setMessage("Housekeeping completed. Room availability has been refreshed.");
+          return;
+        }
+      } catch {
+        setMessage(`${message} Refresh the room list to verify its status.`);
+        return;
+      }
+      setMessage(message);
+    } finally {
+      setHousekeepingBusy(false);
+    }
+  };
 
   const [applicantType, setApplicantType] = useState("EX_SERVICEMAN");
   const isGovernmentApplicant = applicantType === "GOVT_EMPLOYEE";
@@ -560,12 +758,6 @@ function ReceptionistDashboard({
   const [invoiceDate, setInvoiceDate] = useState("");
   const [refundChoice, setRefundChoice] = useState<"" | "YES" | "NO">("");
   const [processingRefund, setProcessingRefund] = useState(false);
-  const [checkoutFeedbackContext, setCheckoutFeedbackContext] =
-    useState<CheckoutFeedbackContext | null>(null);
-  const [checkoutFeedbackOpen, setCheckoutFeedbackOpen] = useState(false);
-  const [checkoutFeedbackDraft, setCheckoutFeedbackDraft] =
-    useState<CheckoutFeedbackValues | null>(null);
-  const [feedbackLoading, setFeedbackLoading] = useState(false);
   const [childrenBelowTwelve, setChildrenBelowTwelve] = useState("0");
   const [occupants, setOccupants] = useState<OccupantRow[]>(() => [emptyGuest()]);
   const [applicantUndoHistory, setApplicantUndoHistory] = useState<ApplicantSnapshot[]>([]);
@@ -720,6 +912,44 @@ function ReceptionistDashboard({
   };
 
   useEffect(() => {
+    const initialLoad = window.setTimeout(() => void loadPendingHousekeeping(), 0);
+    const timer = window.setInterval(() => {
+      void loadPendingHousekeeping();
+      setInventoryRevision((revision) => revision + 1);
+    }, 10_000);
+    return () => {
+      window.clearTimeout(initialLoad);
+      window.clearInterval(timer);
+    };
+  }, [loadPendingHousekeeping]);
+
+  useEffect(() => {
+    const dialog = housekeepingDialog.current;
+    if (!dialog) return;
+    if (!housekeepingReady || pendingHousekeepingCycle) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [housekeepingReady, pendingHousekeepingCycle]);
+
+  useEffect(() => {
+    const dialog = bookingTurnoverDialog.current;
+    if (!dialog) return;
+    if (bookingTurnoverNotice) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [bookingTurnoverNotice]);
+
+  useEffect(() => {
+    if (!rooms.some((room) => room.housekeeping_cycle?.state === "CLEANING")) return;
+    const timer = window.setInterval(() => setCleaningClockNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [rooms]);
+
+  useEffect(() => {
     const handleUndoShortcut = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z") return;
       const target = event.target as HTMLElement | null;
@@ -794,8 +1024,12 @@ function ReceptionistDashboard({
   const isCheckIn = operation === "CHECK_IN";
   const isCheckOut = operation === "CHECK_OUT";
   const showStayDetails = isCheckIn || isCheckOut;
+  const isRoomStayFlow = bookingView === "ROOMS" && showStayDetails;
   const baseStayReservations = isCheckIn
     ? reservations.filter((item) => {
+        if (bookingView === "ROOMS" && selectedRoomId) {
+          return item.room_id === selectedRoomId;
+        }
         const arrival = item.check_in_date.slice(0, 10);
         return dateMode === "TODAY" ? arrival <= selectedDate : arrival === selectedDate;
       })
@@ -825,8 +1059,23 @@ function ReceptionistDashboard({
       room_status: status, total_beds: 1, available_beds: 0, assignments,
     });
   }
-  const selectableRooms = showStayDetails ? [...stayRooms.values()] : rooms;
+  const selectableRooms = bookingView === "ROOMS"
+    ? rooms
+    : showStayDetails ? [...stayRooms.values()] : rooms;
   const selectedRoom = selectableRooms.find((room) => room.id === selectedRoomId) ?? null;
+  const roomAssignmentsForDetails = selectedRoom?.assignments ?? [];
+  const fallbackRoomAssignment = roomAssignmentsForDetails[0] ?? null;
+  const fallbackRoomActionReasons = fallbackRoomAssignment
+    ? isCheckOut
+      ? ["Check-out is unavailable because no eligible active check-in record was found."]
+      : getRoomCheckInIneligibilityReasons(fallbackRoomAssignment)
+    : [];
+  const canContinueCheckInAllotment =
+    isCheckIn &&
+    !selectedReservation &&
+    fallbackRoomAssignment?.allotment_status === "ACCEPTED" &&
+    fallbackRoomActionReasons.length === 1 &&
+    fallbackRoomActionReasons[0] === "Final room allotment is not complete.";
   const isHallSelected = selectedRoom?.category_name.trim().toUpperCase() === "HALL";
   const roomReservations = stayReservations.filter((item) => item.room_id === selectedRoomId);
   const stayReservationsByBooking = new Map<string, Reservation>();
@@ -871,11 +1120,21 @@ function ReceptionistDashboard({
   const requestedBedRooms = isBedBooking
     ? [...new Set([selectedRoomId, ...occupantRooms.flatMap((room) => room ? [room.id] : [])])].sort().join(",")
     : "";
+  const hasAcceptedRoomTimeConflict = Boolean(
+    bookingTurnoverNotice &&
+    bookingTurnoverNotice.room.id === selectedRoomId &&
+    bookingTurnoverNotice.requestedCheckInDate === selectedDate &&
+    bookingTurnoverNotice.requestedCheckInTime === expectedCheckInTime &&
+    ["AVAILABLE", "OCCUPIED", "RESERVED", "BOOKED", "PENDING_APPROVAL"].includes(
+      selectedRoom?.room_status.toUpperCase() ?? ""
+    )
+  );
   const isRoomLocked =
     !selectedRoomId ||
     (showStayDetails && !selectedReservationId) ||
     (isBookingOperation && !isBedBooking &&
-      selectedRoom?.room_status.toUpperCase() !== "AVAILABLE");
+      selectedRoom?.room_status.toUpperCase() !== "AVAILABLE" &&
+      !hasAcceptedRoomTimeConflict);
   useEffect(() => {
     if (isRoomLocked || !isBookingOperation || !/^[1-9][0-9]{5}$/.test(applicantPincode)) return;
     const controller = new AbortController();
@@ -907,12 +1166,6 @@ function ReceptionistDashboard({
 
   const needsRefundChoice = isCheckOut && Boolean(selectedReservation &&
     needsCheckoutRefundDecision(selectedReservation) && !selectedReservation.has_approved_refund_memo);
-  const feedbackRequired =
-    isCheckOut &&
-    Boolean(selectedReservation?.is_final_checkout_group) &&
-    !selectedReservation?.feedback_recorded &&
-    !(checkoutFeedbackContext?.booking_reference === selectedReservation?.booking_reference &&
-      checkoutFeedbackContext?.feedback);
   const checkoutType = selectedReservation ? checkoutTypeFor(selectedReservation) : "SCHEDULED";
   const checkoutEstimate = selectedReservation?.delayed_checkout_estimate;
   const checkoutBookingTotal = selectedReservation?.booking_total;
@@ -1212,9 +1465,6 @@ function ReceptionistDashboard({
     setSelectedDetailsBedId("");
     setOpenRoomGroup(null);
     setHoverDetails(null);
-    setCheckoutFeedbackContext(null);
-    setCheckoutFeedbackDraft(null);
-    setCheckoutFeedbackOpen(false);
     setMessage("");
   };
 
@@ -1260,6 +1510,7 @@ function ReceptionistDashboard({
   };
 
   const startNewBooking = (reference: string) => {
+    const turnoverNotice = bookingTurnoverNotice;
     bookingViewDrafts.current.clear();
     setOperation("CURRENT");
     setDateMode("TODAY");
@@ -1272,11 +1523,50 @@ function ReceptionistDashboard({
     setInventoryRevision((revision) => revision + 1);
     onLeaveResume?.();
     setMessage(`Booking ${reference} confirmed.`);
+    if (turnoverNotice) setBookingTurnoverNotice({ ...turnoverNotice });
   };
 
   useEffect(() => {
     if (resumeBookingId) return;
     let cancelled = false;
+    const loadRoomInventory = async () => {
+      if (!selectedDate || !checkOutDate || selectedDate >= checkOutDate) return;
+      const query = new URLSearchParams({ check_in_date: selectedDate, expected_check_out_date: checkOutDate });
+      const [roomResponse, capacityResponse] = await Promise.all([
+        apiFetch(`http://localhost:5000/api/rooms?${query}`, { cache: "no-store" }),
+        apiFetch("http://localhost:5000/api/rooms/capacities", { cache: "no-store" }),
+      ]);
+      const [roomData, capacityData] = await Promise.all([
+        roomResponse.json(),
+        capacityResponse.json(),
+      ]);
+      if (!roomResponse.ok || !capacityResponse.ok) {
+        throw new Error(roomData.message || capacityData.message || "Unable to load rooms.");
+      }
+      const capacities = new Map<string, Record<string, number | null>>(
+        (capacityData.capacities ?? []).map((item: Record<string, unknown>) => [
+          String(item.room_id),
+          {
+            room_capacity: item.room_capacity == null ? null : Number(item.room_capacity),
+            bed_capacity: item.bed_capacity == null ? null : Number(item.bed_capacity),
+            esm_room_rate: item.esm_room_rate == null ? null : Number(item.esm_room_rate),
+            serving_room_rate: item.serving_room_rate == null ? null : Number(item.serving_room_rate),
+            civilian_room_rate: item.civilian_room_rate == null ? null : Number(item.civilian_room_rate),
+          },
+        ])
+      );
+      const nextRooms = Array.from(
+        new Map<string, RoomOption>(
+          (roomData.rooms ?? [])
+            .filter((room: RoomOption) => room.room_status !== "STORE")
+            .map((room: RoomOption) => [
+              room.id,
+              { ...room, ...capacities.get(room.id) },
+            ])
+        ).values()
+      );
+      if (!cancelled) setRooms(nextRooms);
+    };
     const load = async () => {
       setLoading(true);
       try {
@@ -1285,7 +1575,10 @@ function ReceptionistDashboard({
             operation === "CHECK_IN"
               ? "http://localhost:5000/api/check-ins/eligible"
               : "http://localhost:5000/api/check-outs/eligible";
-          const response = await apiFetch(endpoint, { cache: "no-store" });
+          const [response] = await Promise.all([
+            apiFetch(endpoint, { cache: "no-store" }),
+            bookingView === "ROOMS" ? loadRoomInventory() : Promise.resolve(),
+          ]);
           const data = await response.json();
           if (!response.ok) throw new Error(data.message || "Unable to load reservations.");
           const list = Array.isArray(data)
@@ -1295,52 +1588,26 @@ function ReceptionistDashboard({
             : Array.isArray(data.value)
             ? data.value
             : [];
-          if (!cancelled) {
-            setReservations(list);
-          }
+          if (!cancelled) setReservations(list);
         } else {
-          if (!selectedDate || !checkOutDate || selectedDate >= checkOutDate) return;
-          const query = new URLSearchParams({ check_in_date: selectedDate, expected_check_out_date: checkOutDate });
-          const [roomResponse, capacityResponse] = await Promise.all([
-            apiFetch(`http://localhost:5000/api/rooms?${query}`, { cache: "no-store" }),
-            apiFetch("http://localhost:5000/api/rooms/capacities", { cache: "no-store" }),
-          ]);
-          const [roomData, capacityData] = await Promise.all([
-            roomResponse.json(),
-            capacityResponse.json(),
-          ]);
-          if (!roomResponse.ok || !capacityResponse.ok) {
-            throw new Error(roomData.message || capacityData.message || "Unable to load rooms.");
-          }
-          const capacities = new Map<string, Record<string, number | null>>(
-            (capacityData.capacities ?? []).map((item: Record<string, unknown>) => [
-              String(item.room_id),
-              {
-                room_capacity: item.room_capacity == null ? null : Number(item.room_capacity),
-                bed_capacity: item.bed_capacity == null ? null : Number(item.bed_capacity),
-                esm_room_rate: item.esm_room_rate == null ? null : Number(item.esm_room_rate),
-                serving_room_rate: item.serving_room_rate == null ? null : Number(item.serving_room_rate),
-                civilian_room_rate: item.civilian_room_rate == null ? null : Number(item.civilian_room_rate),
-              },
-            ])
-          );
-          const nextRooms = Array.from(
-            new Map<string, RoomOption>(
-              (roomData.rooms ?? [])
-                .filter((room: RoomOption) => room.room_status !== "STORE")
-                .map((room: RoomOption) => [
-                  room.id,
-                  { ...room, ...capacities.get(room.id) },
-                ])
-            ).values()
-          );
-          if (!cancelled) setRooms(nextRooms);
+          await loadRoomInventory();
+        }
+        if (!cancelled) {
+          const previousError = roomInventoryError.current;
+          roomInventoryError.current = "";
+          setMessage((current) => current === previousError ||
+            current === "Failed to fetch" ||
+            current === "Unable to fetch rooms"
+            ? ""
+            : current);
         }
       } catch (error) {
         if (!cancelled) {
+          const errorMessage = error instanceof Error ? error.message : "Unable to load data.";
+          roomInventoryError.current = errorMessage;
           setRooms([]);
           setReservations([]);
-          setMessage(error instanceof Error ? error.message : "Unable to load data.");
+          setMessage(errorMessage);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -1350,7 +1617,7 @@ function ReceptionistDashboard({
     return () => {
       cancelled = true;
     };
-  }, [operation, selectedDate, checkOutDate, inventoryRevision, resumeBookingId]);
+  }, [operation, bookingView, selectedDate, checkOutDate, inventoryRevision, resumeBookingId]);
 
   useEffect(() => {
     const normalized = serviceNumber.trim();
@@ -1461,6 +1728,18 @@ function ReceptionistDashboard({
         resetDependentState();
       }
     }
+  };
+
+  const startRoomBooking = (roomId?: string) => {
+    resetBookingFields();
+    resetDependentState();
+    setReservations([]);
+    setOperation("CURRENT");
+    setDateMode("TODAY");
+    setSelectedDate(currentDate);
+    setCheckOutDate(addDays(currentDate, 1));
+    if (roomId) setSelectedRoomId(roomId);
+    setInventoryRevision((revision) => revision + 1);
   };
 
   const openStayOperation = (next: "CHECK_IN" | "CHECK_OUT") => {
@@ -1721,7 +2000,20 @@ function ReceptionistDashboard({
         setInventoryRevision((revision) => revision + 1);
         return;
       }
-      setMessage("No active booking or eligible check-in reservation was found for this accommodation.");
+      resetBookingFields();
+      resetDependentState();
+      setSelectedRoomId(room.id);
+      setSelectedReservationId("");
+      if (bookingView === "ROOMS") {
+        const hasCheckedInAssignment = room.assignments?.some((item) => Boolean(item.actual_check_in_at)) ?? false;
+        setOperation(hasCheckedInAssignment ? "CHECK_OUT" : "CHECK_IN");
+        setReservations([]);
+        setMessage(hasCheckedInAssignment
+          ? "Occupant details loaded. Check-out is not currently eligible for this accommodation."
+          : "Booking details loaded. Check-in is not currently eligible for this accommodation.");
+      } else {
+        setMessage("No active booking or eligible check-in reservation was found for this accommodation.");
+      }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Unable to load the existing booking.");
     } finally {
@@ -1729,11 +2021,41 @@ function ReceptionistDashboard({
     }
   };
 
-  const selectRoom = (roomId: string) => {
+  const selectRoom = (roomId: string, allowTimeOverlap = false) => {
     const room = selectableRooms.find((item) => item.id === roomId) ?? null;
     setOpenRoomGroup(null);
-    if (isBookingOperation && room && ["OCCUPIED", "RESERVED", "BOOKED", "PENDING_APPROVAL"].includes(room.room_status.toUpperCase())) {
+    if (isBookingOperation && room && !allowTimeOverlap) {
+      const assignment = getRoomTimeConflict(room, selectedDate, expectedCheckInTime);
+      if (assignment) {
+        if (!isBedRoom(room) &&
+            occupants.filter((guest) => !guest.extraChild && hasGuestDetails(guest)).length > roomGuestCapacity(room, false)) {
+          setHoverDetails(null);
+          setMessage("Clear guest details that exceed the selected room’s bed capacity before changing rooms.");
+          return;
+        }
+        setSelectedRoomId("");
+        setSelectedReservationId("");
+        setSelectedDetailsBedId("");
+        setHoverDetails(null);
+        setBookingTurnoverNotice(null);
+        setRoomTimeConflict({
+          room,
+          assignment,
+          requestedCheckInDate: selectedDate,
+          requestedCheckInTime: expectedCheckInTime,
+        });
+        if (!roomTimeConflictDialog.current?.open) roomTimeConflictDialog.current?.showModal();
+        return;
+      }
+    }
+    if (!allowTimeOverlap && bookingView === "ROOMS" && room &&
+        ["OCCUPIED", "RESERVED", "BOOKED", "PENDING_APPROVAL"].includes(room.room_status.toUpperCase())) {
       void loadExistingStayForRoom(room);
+      return;
+    }
+    if (bookingView === "ROOMS" && showStayDetails && room &&
+        room.room_status.toUpperCase() === "AVAILABLE") {
+      startRoomBooking(roomId);
       return;
     }
     if (isBookingOperation && room && !isBedRoom(room) &&
@@ -1742,6 +2064,7 @@ function ReceptionistDashboard({
       setMessage("Clear guest details that exceed the selected room’s bed capacity before changing rooms.");
       return;
     }
+    if (!allowTimeOverlap) setBookingTurnoverNotice(null);
     setSelectedRoomId(roomId);
     selectStayReservation();
     if (!isBedRoom(room)) {
@@ -1839,9 +2162,6 @@ function ReceptionistDashboard({
     clearApplicantUndoHistory();
     setRefundChoice("");
     setSelectedReservationId(reservation?.allotment_id ?? "");
-    setCheckoutFeedbackContext(null);
-    setCheckoutFeedbackDraft(null);
-    setCheckoutFeedbackOpen(false);
     if (!reservation) return;
 
     const structuredAddress = reservation.booking_person_structured_address;
@@ -1898,71 +2218,6 @@ function ReceptionistDashboard({
         }))
       : [emptyGuest()]);
     void loadExistingBookingDocuments(reservation.booking_id);
-  };
-
-  const loadCheckoutFeedback = async (bookingId: string) => {
-    setFeedbackLoading(true);
-    setCheckoutFeedbackContext(null);
-    setCheckoutFeedbackDraft(null);
-    try {
-      const response = await apiFetch(
-        `http://localhost:5000/api/checkout-feedback/${bookingId}/context`,
-        { cache: "no-store" }
-      );
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.message || "Unable to load checkout feedback.");
-      }
-      setCheckoutFeedbackContext(data.context as CheckoutFeedbackContext);
-    } catch (error) {
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Unable to load checkout feedback."
-      );
-    } finally {
-      setFeedbackLoading(false);
-    }
-  };
-
-  const saveCheckoutFeedback = async (
-    values?: CheckoutFeedbackValues
-  ) => {
-    if (!selectedReservation) return;
-    setFeedbackLoading(true);
-    setMessage("");
-    try {
-      const response = await apiFetch(
-        `http://localhost:5000/api/checkout-feedback/${selectedReservation.booking_id}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(values ? values : { skip: true }),
-        }
-      );
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.message || "Unable to save checkout feedback.");
-      }
-      setCheckoutFeedbackContext((current) =>
-        current ? { ...current, feedback: data.feedback } : current
-      );
-      setCheckoutFeedbackDraft(null);
-      setCheckoutFeedbackOpen(false);
-      setMessage(
-        values
-          ? "Feedback saved. Click Check-out to finish."
-          : "Feedback skipped. Click Check-out to finish."
-      );
-    } catch (error) {
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "Unable to save checkout feedback."
-      );
-    } finally {
-      setFeedbackLoading(false);
-    }
   };
 
   const paymentIssues = new Set<string>();
@@ -2149,16 +2404,23 @@ function ReceptionistDashboard({
       transactionNumber,
       roomCategory: occupantRooms[0]?.category_name ?? selectedRoom!.category_name,
     };
+    const acceptedRoomTimeConflict = bookingTurnoverNotice &&
+      bookingTurnoverNotice.room.id === selectedRoom?.id &&
+      bookingTurnoverNotice.requestedCheckInDate === selectedDate &&
+      bookingTurnoverNotice.requestedCheckInTime === expectedCheckInTime
+      ? bookingTurnoverNotice
+      : null;
     bookingSubmitting.current = true;
     setBusy(true);
     try {
       const result = await onDirectContinue(booking, details);
       if (result === false) return;
       if (result === true) return;
-      resetBookingFields();
-      resetDependentState();
-      if (requiresAuthorityApproval) setMessage("Booking sent for approval.");
-      setInventoryRevision((revision) => revision + 1);
+      startRoomBooking();
+      setMessage(requiresAuthorityApproval ? "Booking sent for approval." : "Booking completed successfully.");
+      if (acceptedRoomTimeConflict) {
+        setBookingTurnoverNotice({ ...acceptedRoomTimeConflict });
+      }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Booking failed.");
     } finally {
@@ -2167,16 +2429,20 @@ function ReceptionistDashboard({
     }
   };
 
-  const performCheckIn = async (preCheckIn = false) => {
-    if (!selectedReservation || checkInSubmitting.current) return;
-    if (selectedReservation.check_in_status === "CHECKED_IN") {
+  const performCheckIn = async (
+    preCheckIn = false,
+    reservationOverride?: Reservation,
+  ) => {
+    const reservation = reservationOverride ?? selectedReservation;
+    if (!reservation || checkInSubmitting.current) return;
+    if (reservation.check_in_status === "CHECKED_IN") {
       setMessage("This booking accommodation is already checked in.");
       return;
     }
     checkInSubmitting.current = true;
     setBusy(true);
     try {
-      const isRoomGroup = !selectedReservation.bed_id;
+      const isRoomGroup = !reservation.bed_id;
       const response = await apiFetch(
         isRoomGroup ? "http://localhost:5000/api/check-ins/room" : "http://localhost:5000/api/check-ins",
         {
@@ -2185,17 +2451,17 @@ function ReceptionistDashboard({
           body: JSON.stringify(
             isRoomGroup
               ? {
-                  booking_id: selectedReservation.booking_id,
-                  room_id: selectedReservation.room_id,
+                  booking_id: reservation.booking_id,
+                  room_id: reservation.room_id,
                   checked_in_by: user.id,
                   pre_check_in: preCheckIn,
                 }
               : {
-                  allotment_id: selectedReservation.allotment_id,
-                  booking_id: selectedReservation.booking_id,
-                  guest_id: selectedReservation.guest_id,
-                  room_id: selectedReservation.room_id,
-                  bed_id: selectedReservation.bed_id,
+                  allotment_id: reservation.allotment_id,
+                  booking_id: reservation.booking_id,
+                  guest_id: reservation.guest_id,
+                  room_id: reservation.room_id,
+                  bed_id: reservation.bed_id,
                   checked_in_by: user.id,
                   pre_check_in: preCheckIn,
                 }
@@ -2206,18 +2472,75 @@ function ReceptionistDashboard({
       if (!response.ok) throw new Error(data.message || "Check-in failed.");
       setReservations((current) =>
         current.filter((item) => isRoomGroup
-          ? item.booking_id !== selectedReservation.booking_id ||
-            item.room_id !== selectedReservation.room_id || Boolean(item.bed_id)
-          : item.allotment_id !== selectedReservation.allotment_id
+          ? item.booking_id !== reservation.booking_id ||
+            item.room_id !== reservation.room_id || Boolean(item.bed_id)
+          : item.allotment_id !== reservation.allotment_id
         )
       );
-      resetDependentState();
       const actualCheckIn = (isRoomGroup ? data.checkIns?.[0] : data.checkIn)?.actual_check_in_at;
-      setMessage(`${preCheckIn ? "Pre Check-in" : "Check-in"} completed successfully.${actualCheckIn ? ` Actual Check-in: ${formatActualCheckIn(actualCheckIn)} IST.` : ""}`);
+      const completionMessage = `${preCheckIn ? "Pre Check-in" : "Check-in"} completed successfully.${actualCheckIn ? ` Actual Check-in: ${formatActualCheckIn(actualCheckIn)} IST.` : ""}`;
+      startRoomBooking();
+      setMessage(completionMessage);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Check-in failed.");
     } finally {
       checkInSubmitting.current = false;
+      setBusy(false);
+    }
+  };
+
+  const continueCheckInAfterAllotment = async () => {
+    if (
+      !canContinueCheckInAllotment ||
+      !fallbackRoomAssignment?.booking_id ||
+      !selectedRoom ||
+      checkInSubmitting.current
+    ) return;
+
+    setBusy(true);
+    setMessage("");
+    try {
+      const allotmentResponse = await apiFetch(
+        "http://localhost:5000/api/allotments/lock",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            booking_id: fallbackRoomAssignment.booking_id,
+            allotted_by: user.id,
+            remarks: "Final room allotment completed from the check-in flow.",
+          }),
+        }
+      );
+      const allotmentData = await allotmentResponse.json();
+      if (!allotmentResponse.ok) {
+        throw new Error(allotmentData.message || "Unable to complete final room allotment.");
+      }
+
+      const response = await apiFetch(
+        "http://localhost:5000/api/check-ins/eligible",
+        { cache: "no-store" }
+      );
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Unable to refresh check-in eligibility.");
+      const eligibleReservations = Array.isArray(data)
+        ? data as Reservation[]
+        : Array.isArray(data.guests) ? data.guests as Reservation[] : [];
+      const reservation = eligibleReservations.find((item) =>
+        item.booking_id === fallbackRoomAssignment.booking_id &&
+        item.room_id === selectedRoom.id &&
+        !item.bed_id
+      );
+      if (!reservation) {
+        throw new Error("Allotment completed, but this booking is not yet eligible for check-in.");
+      }
+
+      setReservations(eligibleReservations);
+      setSelectedReservationId(reservation.allotment_id);
+      await performCheckIn(false, reservation);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Unable to complete check-in.");
+    } finally {
       setBusy(false);
     }
   };
@@ -2227,11 +2550,6 @@ function ReceptionistDashboard({
     if (needsRefundChoice && refundChoice !== "NO") {
       if (refundChoice === "YES") setProcessingRefund(true);
       else setMessage("Choose No refund or Process refund in the Check-out Estimate.");
-      return;
-    }
-    if (feedbackRequired) {
-      setCheckoutFeedbackOpen(true);
-      await loadCheckoutFeedback(selectedReservation.booking_id);
       return;
     }
     checkOutSubmitting.current = true;
@@ -2284,6 +2602,7 @@ function ReceptionistDashboard({
         if (data.checkout_type) setInventoryRevision((revision) => revision + 1);
         throw new Error(data.message || "Check-out failed.");
       }
+      await loadPendingHousekeeping();
       if (data.booking_complete === true) {
         const checkoutRecords = Array.isArray(data.checkouts) ? data.checkouts as Array<{
           id: string;
@@ -2326,25 +2645,7 @@ function ReceptionistDashboard({
           }
         }
       }
-      setReservations((current) => {
-        const remaining = current.filter((item) => isRoomGroup
-          ? item.booking_id !== selectedReservation.booking_id ||
-            item.room_id !== selectedReservation.room_id || Boolean(item.bed_id)
-          : item.allotment_id !== selectedReservation.allotment_id
-        );
-        const remainingBookingGuests = remaining.filter((item) => item.booking_id === selectedReservation.booking_id);
-        return remaining.map((item) => item.booking_id === selectedReservation.booking_id
-          ? {
-              ...item,
-              is_final_checkout_group: remainingBookingGuests.every((guest) => item.bed_id
-                ? item.allotment_id === guest.allotment_id
-                : item.room_id === guest.room_id && !guest.bed_id),
-              has_prior_early_checkout: item.has_prior_early_checkout || selectedReservation.is_early_checkout,
-            }
-          : item
-        );
-      });
-      resetDependentState();
+      startRoomBooking();
       checkOutRequestKey.current = "";
       setMessage(
         <>
@@ -2368,9 +2669,9 @@ function ReceptionistDashboard({
           item.allotment_id === selectedReservation.allotment_id
         );
         if (!reconcile.ok || stillEligible) throw error;
-        resetDependentState();
+        startRoomBooking();
         checkOutRequestKey.current = "";
-        setInventoryRevision((revision) => revision + 1);
+        await loadPendingHousekeeping();
         setMessage("Check-out was completed successfully. The accommodation availability has been refreshed.");
       } catch {
         setMessage(error instanceof Error ? error.message : "Check-out failed.");
@@ -2382,6 +2683,7 @@ function ReceptionistDashboard({
   };
 
   const cancel = () => {
+    setBookingTurnoverNotice(null);
     resetBookingFields();
     resetDependentState();
     if (showStayDetails) selectOperation("CURRENT");
@@ -2400,7 +2702,8 @@ function ReceptionistDashboard({
     ...group,
     rooms: selectableRooms
       .filter((room) => roomGroupKey(room) === group.key)
-      .filter((room) => !showStayDetails || stayReservations.some((item) => item.room_id === room.id))
+      .filter((room) => bookingView === "ROOMS" || !showStayDetails ||
+        stayReservations.some((item) => item.room_id === room.id))
       .sort((first, second) => {
         if (
           group.key === "FEMALE_DM" ||
@@ -2461,7 +2764,6 @@ function ReceptionistDashboard({
             </button>
             {moreOptionsOpen && (
               <div className="receptionist-more-options-menu">
-                <button type="button" onClick={(event) => openMoreOption(event, onHousekeeping)}>Housekeeping</button>
                 <button type="button" onClick={(event) => openMoreOption(event, onLostAndFound)}>Lost &amp; Found</button>
                 <button type="button" onClick={(event) => openMoreOption(event, onDailyReport)}>Reports</button>
                 <button type="button" onClick={(event) => openMoreOption(event, onBookingCancellation)}>Booking Cancellation</button>
@@ -2545,19 +2847,23 @@ function ReceptionistDashboard({
         ) : operation === "CHECK_IN" || operation === "CHECK_OUT" ? (
           <div className="receptionist-scheduled-range">
             <div>
-              <span>{isCheckOut ? "Actual Check-in" : "Expected Check-in"}</span>
+            <span>{isCheckOut || (!selectedReservation && fallbackRoomAssignment?.actual_check_in_at)
+              ? "Actual Check-in" : "Expected Check-in"}</span>
               <strong>
-                {isCheckOut
-                  ? formatActualCheckIn(selectedReservation?.actual_check_in_at)
-                  : formatScheduledDateTime(selectedReservation?.check_in_date, selectedReservation?.expected_check_in_time)}
+              {isCheckOut || (!selectedReservation && fallbackRoomAssignment?.actual_check_in_at)
+                ? formatActualCheckIn(selectedReservation?.actual_check_in_at ?? fallbackRoomAssignment?.actual_check_in_at)
+                : formatScheduledDateTime(
+                    selectedReservation?.check_in_date ?? fallbackRoomAssignment?.check_in_date,
+                    selectedReservation?.expected_check_in_time ?? fallbackRoomAssignment?.expected_check_in_time
+                  )}
               </strong>
             </div>
             <div>
               <span>Expected Check-out</span>
               <strong>
                 {formatScheduledDateTime(
-                  selectedReservation?.expected_check_out_date,
-                  selectedReservation?.expected_check_out_time ?? undefined
+                selectedReservation?.expected_check_out_date ?? fallbackRoomAssignment?.expected_check_out_date,
+                selectedReservation?.expected_check_out_time ?? fallbackRoomAssignment?.expected_check_out_time
                 )}
               </strong>
             </div>
@@ -2572,6 +2878,7 @@ function ReceptionistDashboard({
                 disabled={operation === "CURRENT"}
                 min={currentDate}
                 onChange={(value) => {
+                  setBookingTurnoverNotice(null);
                   setSelectedDate(value);
                   if (value && checkOutDate <= value) setCheckOutDate(addDays(value, 1));
                   setRooms([]);
@@ -2581,7 +2888,10 @@ function ReceptionistDashboard({
             </label>
             <label>Time
               <input type="time" aria-label="Expected Check-in Time" value={expectedCheckInTime} aria-invalid={invalid("arrival-time")}
-                onChange={(event) => setExpectedCheckInTime(event.target.value)} required />
+                onChange={(event) => {
+                  setBookingTurnoverNotice(null);
+                  setExpectedCheckInTime(event.target.value);
+                }} required />
             </label>
           </div>
         )}
@@ -2593,6 +2903,7 @@ function ReceptionistDashboard({
                 value={checkOutDate} invalid={invalid("departure")}
                 min={addDays(selectedDate, 1)}
                 onChange={(value) => {
+                  setBookingTurnoverNotice(null);
                   setCheckOutDate(value);
                   setRooms([]);
                   resetDependentState();
@@ -2601,7 +2912,10 @@ function ReceptionistDashboard({
             </label>
             <label>Time
               <input type="time" aria-label="Expected Check-out Time" value={expectedCheckOutTime} aria-invalid={invalid("departure-time")}
-                onChange={(event) => setExpectedCheckOutTime(event.target.value)} required />
+                onChange={(event) => {
+                  setBookingTurnoverNotice(null);
+                  setExpectedCheckOutTime(event.target.value);
+                }} required />
             </label>
           </div>
         )}
@@ -2609,87 +2923,129 @@ function ReceptionistDashboard({
         </div>
         <div className="receptionist-controls-bottom">
         <>
-            <div className="receptionist-room-groups">
-              {roomGroups.map((group) => {
-                const selectedInGroup =
-                  selectedRoom &&
-                  roomGroupKey(selectedRoom) === group.key;
-                return (
-                  <div className="receptionist-room-picker" key={group.key} ref={openRoomGroup === group.key ? activeRoomPicker : undefined}>
-                    <span>{group.label}</span>
+            {bookingView === "ROOMS" ? (
+              <div className="receptionist-room-card-grid" role="listbox" aria-label="Select a room">
+                {roomGroups.flatMap((group) => group.rooms.map((room) => {
+                  const status = room.room_status.toUpperCase();
+                  const showRoomDetails = !isBedRoom(room) && (hasReservationStatus(status) ||
+                    (status === "AVAILABLE" && Boolean(room.departing_assignments?.length)));
+                  const roomDisabled =
+                    ["STORE", "MAINTENANCE", "OUT_OF_SERVICE"].includes(status) ||
+                    (isBookingOperation && status === "AVAILABLE" &&
+                      Boolean(room.is_other_authority_room));
+                  const statusLabel = room.is_other_authority_room && status === "AVAILABLE"
+                    ? "Authority approval required"
+                    : roomStatusLabel(status);
+                  return (
                     <button
                       type="button"
-                      className={selectedInGroup ? "selected" : ""}
-                      aria-expanded={openRoomGroup === group.key}
+                      role="option"
+                      aria-label={`${room.room_number}: ${statusLabel}`}
+                      aria-selected={room.id === selectedRoomId}
+                      aria-disabled={roomDisabled}
+                      className={`receptionist-room-card ${statusClass(status)}`}
+                      key={room.id}
+                      title={`${group.label} · ${room.room_number} · ${statusLabel}`}
+                      onMouseEnter={(event) => {
+                        if (showRoomDetails) showHoverDetails(event, status, room, null);
+                      }}
+                      onFocus={(event) => {
+                        if (showRoomDetails) showHoverDetails(event, status, room, null);
+                      }}
+                      onMouseLeave={() => setHoverDetails(null)}
+                      onBlur={() => setHoverDetails(null)}
                       onClick={() => {
-                        setHoverDetails(null);
-                        if (isBookingOperation && openRoomGroup !== group.key) {
-                          setInventoryRevision((revision) => revision + 1);
-                        }
-                        setOpenRoomGroup((current) =>
-                          current === group.key ? null : group.key
-                        );
+                        if (!roomDisabled) selectRoom(room.id);
                       }}
                     >
-                      {selectedInGroup
-                        ? selectedRoom?.room_number
-                        : "Select room"}
+                      {room.room_number}
                     </button>
-                    {openRoomGroup === group.key && (
-                      <div className="receptionist-room-options" role="listbox">
-                        {group.rooms.map((room) => {
-                          const status = room.room_status.toUpperCase();
-                          const showRoomDetails = !isBedRoom(room) && (hasReservationStatus(status) ||
-                            (status === "AVAILABLE" && Boolean(room.departing_assignments?.length)));
-                          const roomDisabled =
-                            ["STORE", "MAINTENANCE", "OUT_OF_SERVICE"].includes(status) ||
-                            (isBookingOperation && status === "AVAILABLE" &&
-                              Boolean(room.is_other_authority_room));
-                          return (
-                            <button
-                              type="button"
-                              role="option"
-                              aria-selected={room.id === selectedRoomId}
-                              className={statusClass(status)}
-                              key={room.id}
-                              aria-disabled={roomDisabled}
-                              onMouseEnter={(event) => {
-                                if (showRoomDetails) {
-                                  showHoverDetails(event, status, room, null);
-                                }
-                              }}
-                              onFocus={(event) => {
-                                if (showRoomDetails) {
-                                  showHoverDetails(event, status, room, null);
-                                }
-                              }}
-                              onMouseLeave={() => setHoverDetails(null)}
-                              onBlur={() => setHoverDetails(null)}
-                              onClick={() => {
-                                if (!roomDisabled) selectRoom(room.id);
-                              }}
-                            >
-                              <strong>{room.room_number}</strong>
-                              <span>
-                                {room.is_other_authority_room && status === "AVAILABLE"
-                                  ? "Authority approval required"
-                                  : roomStatusLabel(status)}
-                                {!showStayDetails && ` · Capacity ${room.room_capacity ??
-                                  room.bed_capacity ??
-                                  room.total_beds}`}
-                                {(group.key === "FEMALE_DM" ||
-                                  group.key === "MALE_DM_HALL") &&
-                                  ` · ${roomGender(room)}`}
-                              </span>
-                            </button>
+                  );
+                }))}
+              </div>
+            ) : (
+              <div className="receptionist-room-groups">
+                {roomGroups.map((group) => {
+                  const selectedInGroup =
+                    selectedRoom &&
+                    roomGroupKey(selectedRoom) === group.key;
+                  return (
+                    <div className="receptionist-room-picker" key={group.key} ref={openRoomGroup === group.key ? activeRoomPicker : undefined}>
+                      <span>{group.label}</span>
+                      <button
+                        type="button"
+                        className={selectedInGroup ? "selected" : ""}
+                        aria-expanded={openRoomGroup === group.key}
+                        onClick={() => {
+                          setHoverDetails(null);
+                          if (isBookingOperation && openRoomGroup !== group.key) {
+                            setInventoryRevision((revision) => revision + 1);
+                          }
+                          setOpenRoomGroup((current) =>
+                            current === group.key ? null : group.key
                           );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                        }}
+                      >
+                        {selectedInGroup
+                          ? selectedRoom?.room_number
+                          : "Select room"}
+                      </button>
+                      {openRoomGroup === group.key && (
+                        <div className="receptionist-room-options" role="listbox">
+                          {group.rooms.map((room) => {
+                            const status = room.room_status.toUpperCase();
+                            const showRoomDetails = !isBedRoom(room) && (hasReservationStatus(status) ||
+                              (status === "AVAILABLE" && Boolean(room.departing_assignments?.length)));
+                            const roomDisabled =
+                              ["STORE", "MAINTENANCE", "OUT_OF_SERVICE"].includes(status) ||
+                              (isBookingOperation && status === "AVAILABLE" &&
+                                Boolean(room.is_other_authority_room));
+                            return (
+                              <button
+                                type="button"
+                                role="option"
+                                aria-selected={room.id === selectedRoomId}
+                                className={statusClass(status)}
+                                key={room.id}
+                                aria-disabled={roomDisabled}
+                                onMouseEnter={(event) => {
+                                  if (showRoomDetails) {
+                                    showHoverDetails(event, status, room, null);
+                                  }
+                                }}
+                                onFocus={(event) => {
+                                  if (showRoomDetails) {
+                                    showHoverDetails(event, status, room, null);
+                                  }
+                                }}
+                                onMouseLeave={() => setHoverDetails(null)}
+                                onBlur={() => setHoverDetails(null)}
+                                onClick={() => {
+                                  if (!roomDisabled) selectRoom(room.id);
+                                }}
+                              >
+                                <strong>{room.room_number}</strong>
+                                <span>
+                                  {room.is_other_authority_room && status === "AVAILABLE"
+                                    ? "Authority approval required"
+                                    : roomStatusLabel(status)}
+                                  {!showStayDetails && ` · Capacity ${room.room_capacity ??
+                                    room.bed_capacity ??
+                                    room.total_beds}`}
+                                  {(group.key === "FEMALE_DM" ||
+                                    group.key === "MALE_DM_HALL") &&
+                                    ` · ${roomGender(room)}`}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {roomUsesBedSelection && (
               <div className="receptionist-bed-picker" ref={openRoomGroup === "BEDS" ? activeRoomPicker : undefined}>
                 <span>Bed / Seat</span>
@@ -2835,6 +3191,46 @@ function ReceptionistDashboard({
           : "Reservation selected. Review details and continue.")}
       </section>
 
+      {selectedRoom?.housekeeping_cycle &&
+        selectedRoom.housekeeping_cycle.state !== "COMPLETED" && (
+          <section className="receptionist-housekeeping-status" aria-live="polite">
+            <div>
+              <strong>Room cleaning {selectedRoom.housekeeping_cycle.state === "CLEANING" ? "in progress" : "awaiting assignment"}</strong>
+              {selectedRoom.housekeeping_cycle.booking_reference && (
+                <span>Checkout {selectedRoom.housekeeping_cycle.booking_reference}</span>
+              )}
+              {selectedRoom.housekeeping_cycle.assigned_at && (
+                <span>Assigned {new Date(selectedRoom.housekeeping_cycle.assigned_at).toLocaleString()}</span>
+              )}
+              {selectedRoom.housekeeping_cycle.auto_available_at && (
+                <>
+                  <span>Automatic availability {new Date(selectedRoom.housekeeping_cycle.auto_available_at).toLocaleString()}</span>
+                  <span>
+                    {cleaningClockNow === 0
+                      ? "Syncing remaining time…"
+                      : Math.max(0, new Date(selectedRoom.housekeeping_cycle.auto_available_at).getTime() - cleaningClockNow) > 0
+                        ? `Time remaining ${Math.floor(Math.max(0, new Date(selectedRoom.housekeeping_cycle.auto_available_at).getTime() - cleaningClockNow) / 60_000)} min`
+                        : "Automatic availability is due; syncing with the server."}
+                  </span>
+                </>
+              )}
+            </div>
+            {selectedRoom.housekeeping_cycle.state === "CLEANING" && (
+              <button
+                type="button"
+                className="primary-action"
+                disabled={housekeepingBusy}
+                onClick={() => {
+                  const cycle = selectedRoom.housekeeping_cycle;
+                  if (cycle) void completeHousekeeping(cycle);
+                }}
+              >
+                {housekeepingBusy ? "Saving…" : "Cleaning Done"}
+              </button>
+            )}
+          </section>
+        )}
+
       {showStayDetails ? (
         <section className="receptionist-static-workspace receptionist-check-in">
           <div className="receptionist-applicant-panel">
@@ -2869,6 +3265,43 @@ function ReceptionistDashboard({
                 )}
               </dl>
             )}
+            {!selectedReservation && stayChoices.length === 0 && fallbackRoomAssignment && (
+              <dl className="receptionist-check-in-details">
+                <div><dt>Booking Reference</dt><dd>{fallbackRoomAssignment.booking_reference || "Not available"}</dd></div>
+                <div><dt>Room</dt><dd>{selectedRoom?.room_number || "Not available"}</dd></div>
+                <div><dt>Booking Person</dt><dd>{fallbackRoomAssignment.booking_person_name || "Not available"}</dd></div>
+                <div><dt>Mobile</dt><dd>{fallbackRoomAssignment.booking_person_mobile || "Not available"}</dd></div>
+                <div>
+                  <dt>{fallbackRoomAssignment.actual_check_in_at ? "Actual Check-in" : "Expected Check-in"}</dt>
+                  <dd>{fallbackRoomAssignment.actual_check_in_at
+                    ? formatActualCheckIn(fallbackRoomAssignment.actual_check_in_at)
+                    : formatScheduledDateTime(fallbackRoomAssignment.check_in_date, fallbackRoomAssignment.expected_check_in_time)}</dd>
+                </div>
+                <div><dt>Expected Check-out</dt><dd>{formatScheduledDateTime(fallbackRoomAssignment.expected_check_out_date, fallbackRoomAssignment.expected_check_out_time)}</dd></div>
+                {fallbackRoomAssignment.guest_address && (
+                  <div><dt>Address</dt><dd>{fallbackRoomAssignment.guest_address}</dd></div>
+                )}
+              </dl>
+            )}
+            {!selectedReservation && !fallbackRoomAssignment && (
+              <p>No booking details are available for this room.</p>
+            )}
+            {!selectedReservation && fallbackRoomAssignment && (
+              <div className="receptionist-check-in-blocked" role="status">
+                <strong>{isCheckOut ? "Check-out unavailable" : "Why Check-in is unavailable"}</strong>
+                <ul>
+                  {fallbackRoomActionReasons.map((reason) => <li key={reason}>{reason}</li>)}
+                </ul>
+                {canContinueCheckInAllotment && <button
+                  type="button"
+                  className="secondary-action"
+                  disabled={busy}
+                  onClick={() => void continueCheckInAfterAllotment()}
+                >
+                  Continue
+                </button>}
+              </div>
+            )}
           </div>
           <div className="receptionist-occupants-panel">
             <h2>Guest / Occupant Details</h2>
@@ -2887,6 +3320,26 @@ function ReceptionistDashboard({
                   ))}
                 </tbody>
               </table>
+            )}
+            {!selectedReservation && roomAssignmentsForDetails.length > 0 && (
+              <table className="receptionist-check-in-guests">
+                <thead><tr><th scope="col">Name</th><th scope="col">Relationship</th><th scope="col">Mobile</th><th scope="col">Room</th>{roomAssignmentsForDetails.some((item) => item.actual_check_in_at) && <th scope="col">Actual Check-in</th>}</tr></thead>
+                <tbody>
+                  {roomAssignmentsForDetails.map((item, index) => (
+                    <tr key={item.allotment_id ?? `${item.booking_reference ?? "booking"}-${index}`}>
+                      <td>{item.guest_name || "—"}</td>
+                      <td>{item.relationship || "—"}</td>
+                      <td>{item.mobile_number || "—"}</td>
+                      <td>{selectedRoom?.room_number || "—"}</td>
+                      {roomAssignmentsForDetails.some((assignment) => assignment.actual_check_in_at) &&
+                        <td>{item.actual_check_in_at ? formatActualCheckIn(item.actual_check_in_at) : "—"}</td>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {!selectedReservation && roomAssignmentsForDetails.length === 0 && (
+              <p>No guest details are available for this room.</p>
             )}
           </div>
           {isCheckOut && selectedReservation && (
@@ -3495,16 +3948,16 @@ function ReceptionistDashboard({
             : selectedReservation?.check_in_available === false ? "Check-in opens on the scheduled arrival date." : ""
           : ""}</span>
         <button type="button" className="secondary-action" disabled={busy} onClick={cancel}>Cancel</button>
-        <button type="button" className="secondary-action" disabled={busy || (!isBookingOperation && !showStayDetails)} onClick={() => window.print()}>Print Application</button>
-        {requiresAuthorityApproval ? (
+        {!isRoomStayFlow && <button type="button" className="secondary-action" disabled={busy || (!isBookingOperation && !showStayDetails)} onClick={() => window.print()}>Print Application</button>}
+        {!isRoomStayFlow && (requiresAuthorityApproval ? (
           <button type="button" className="primary-action" disabled={!isBookingOperation || busy} onClick={() => void submitBookingDetails()}>Request Approval</button>
         ) : <>
           {isBookingOperation && <button type="button" className="primary-action" disabled={isRoomLocked || busy || paymentIssues.size > 0 || !(total > 0)}
             onClick={() => void submitBookingDetails()}>Generate Invoice</button>}
           <button type="button" className="primary-action" disabled>Book</button>
-        </>}
-        {isCheckIn && <button type="button" className="primary-action" disabled={!selectedReservation?.pre_check_in_available || Boolean(blockingBooking) || selectedReservation?.housekeeping_incomplete || busy} onClick={() => void performCheckIn(true)}>Pre Check-in</button>}
-        <button
+        </>)}
+        {isCheckIn && bookingView !== "ROOMS" && <button type="button" className="primary-action" disabled={!selectedReservation?.pre_check_in_available || Boolean(blockingBooking) || selectedReservation?.housekeeping_incomplete || busy} onClick={() => void performCheckIn(true)}>Pre Check-in</button>}
+        {(bookingView !== "ROOMS" || isCheckIn) && <button
           type="button"
           className="primary-action"
           disabled={busy || (isCheckIn
@@ -3513,16 +3966,115 @@ function ReceptionistDashboard({
           onClick={() => isCheckIn ? void performCheckIn() : openStayOperation("CHECK_IN")}
         >
           Check-in
-        </button>
-        <button type="button" className="primary-action" disabled={busy || (isCheckOut ? (!selectedReservation || missingLateRate) : false)}
+        </button>}
+        {(bookingView !== "ROOMS" || isCheckOut) && <button type="button" className="primary-action" disabled={busy || (isCheckOut ? (!selectedReservation || missingLateRate) : false)}
           onClick={() => isCheckOut ? void performCheckOut() : openStayOperation("CHECK_OUT")}>
           {needsRefundChoice && refundChoice === "YES" ? "Process refund" : "Check-out"}
-        </button>
+        </button>}
       </footer>}
       <dialog ref={bookingValidationDialog} className="receptionist-booking-validation" aria-labelledby="booking-validation-title">
         <h2 id="booking-validation-title">Fill Mandatory Information !!!</h2>
         <p>Check the fields marked in red.</p>
         <button type="button" className="primary-action" onClick={() => bookingValidationDialog.current?.close()}>OK</button>
+      </dialog>
+      <dialog
+        ref={roomTimeConflictDialog}
+        className="receptionist-room-time-conflict"
+        aria-labelledby="room-time-conflict-title"
+        onClose={() => setRoomTimeConflict(null)}
+      >
+        <h2 id="room-time-conflict-title">Room checkout overlaps</h2>
+        {roomTimeConflict && (
+          <>
+            <p><strong>{roomTimeConflict.room.room_number}</strong> is currently occupied.</p>
+            <p>
+              Expected checkout: {formatScheduledDateTime(
+                roomTimeConflict.assignment.expected_check_out_date,
+                roomTimeConflict.assignment.expected_check_out_time
+              )}
+            </p>
+            <p>Requested check-in: {formatScheduledDateTime(selectedDate, expectedCheckInTime)}</p>
+            <p>You can continue the booking form, but the room may not be ready at your check-in time.</p>
+          </>
+        )}
+        <div className="receptionist-room-time-conflict-actions">
+          <button
+            type="button"
+            className="secondary-action"
+            onClick={() => roomTimeConflictDialog.current?.close()}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="primary-action"
+            onClick={() => {
+              const conflict = roomTimeConflict;
+              roomTimeConflictDialog.current?.close();
+              if (conflict) {
+                setBookingTurnoverNotice(conflict);
+                selectRoom(conflict.room.id, true);
+              }
+            }}
+          >
+            Continue booking
+          </button>
+        </div>
+      </dialog>
+      <dialog
+        ref={bookingTurnoverDialog}
+        className="receptionist-room-time-conflict"
+        aria-labelledby="booking-turnover-title"
+        onClose={() => setBookingTurnoverNotice(null)}
+      >
+        {bookingTurnoverNotice && (
+          <>
+            <h2 id="booking-turnover-title">Booking received</h2>
+            <p>
+              {bookingTurnoverNotice.room.room_number} is booked. The previous guest is expected to check out at{" "}
+              <strong>{formatScheduledDateTime(
+                bookingTurnoverNotice.assignment.expected_check_out_date,
+                bookingTurnoverNotice.assignment.expected_check_out_time
+              )}</strong>.
+            </p>
+            <p>The new guest can check in only after the previous guest has checked out and the room is ready.</p>
+          </>
+        )}
+        <div className="receptionist-room-time-conflict-actions">
+          <button type="button" className="primary-action" onClick={() => bookingTurnoverDialog.current?.close()}>
+            OK
+          </button>
+        </div>
+      </dialog>
+      <dialog
+        ref={housekeepingDialog}
+        className="receptionist-housekeeping-dialog"
+        aria-labelledby="housekeeping-dialog-title"
+        onCancel={(event) => event.preventDefault()}
+      >
+        <h2 id="housekeeping-dialog-title">Required room cleaning</h2>
+        {pendingHousekeepingCycle ? (
+          <>
+            <p>
+              Room {pendingHousekeepingCycle.room_number} · {pendingHousekeepingCycle.category_name}
+              {pendingHousekeepingCycle.booking_reference && ` · ${pendingHousekeepingCycle.booking_reference}`}
+            </p>
+            <p>Assign cleaning now. The room stays unavailable until marked done or two hours after assignment.</p>
+          </>
+        ) : (
+          <p>{housekeepingReady ? "No pending cleaning assignments." : "Checking for pending cleaning assignments…"}</p>
+        )}
+        {housekeepingError && <p className="receptionist-housekeeping-error" role="alert">{housekeepingError}</p>}
+        {!pendingHousekeepingCycle && (
+          <button type="button" className="secondary-action" onClick={() => void loadPendingHousekeeping()}>
+            Retry
+          </button>
+        )}
+        {pendingHousekeepingCycle && (
+          <button type="button" className="primary-action" disabled={housekeepingBusy} onClick={() => void assignHousekeeping()}>
+            {housekeepingBusy ? "Assigning…" : "Assign cleaning"}
+          </button>
+        )}
       </dialog>
       {isBookingOperation && selectedRoom && !isRoomLocked && (
         <BookingApplicationPrint
@@ -3546,45 +4098,6 @@ function ReceptionistDashboard({
           total={total}
         />
       )}
-      {isCheckOut && checkoutFeedbackOpen && selectedReservation && feedbackRequired && (
-          <div
-            className="receptionist-feedback-overlay"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Final checkout guest feedback"
-          >
-            <div className="receptionist-feedback-dialog">
-              {feedbackLoading && !checkoutFeedbackContext ? (
-                <p>Loading checkout feedback form...</p>
-              ) : checkoutFeedbackContext ? (
-                <CheckoutFeedback
-                  context={checkoutFeedbackContext}
-                  loading={feedbackLoading}
-                  draft={checkoutFeedbackDraft}
-                  onDraftChange={setCheckoutFeedbackDraft}
-                  onBack={() => setCheckoutFeedbackOpen(false)}
-                  onSubmit={(values) => void saveCheckoutFeedback(values)}
-                  onSkip={() => void saveCheckoutFeedback()}
-                />
-              ) : (
-                <div className="receptionist-feedback-error">
-                  <p>Unable to load the checkout feedback form.</p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void loadCheckoutFeedback(selectedReservation.booking_id)
-                    }
-                  >
-                    Retry
-                  </button>
-                  <button type="button" onClick={() => setCheckoutFeedbackOpen(false)}>
-                    Back to Check-out
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
       </>}
     </main>
   );

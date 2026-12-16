@@ -486,6 +486,79 @@
   min-width: 0;
 }
 
+.receptionist-room-card-grid {
+  display: grid;
+  grid-template-columns: repeat(13, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  width: 100%;
+  height: 60px;
+  min-width: 0;
+  align-self: center;
+}
+
+.receptionist-room-state {
+  height: 60px;
+  align-self: center;
+}
+
+.receptionist-room-card {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid #cbd4c7;
+  border-left: 4px solid #2f7d3a;
+  border-radius: 5px;
+  padding: 2px;
+  background: #f0f7ef;
+  color: #263327;
+  font-size: 11px;
+  font-weight: 800;
+  text-align: center;
+  text-overflow: clip;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.receptionist-room-card.booked {
+  border-left-color: #28719e;
+  background: #e6f2fb;
+  color: #244e71;
+}
+
+.receptionist-room-card.reserved {
+  border-left-color: #28719e;
+  background: #e6f2fb;
+  color: #244e71;
+}
+
+.receptionist-room-card.needs-cleaning {
+  border-left-color: #b56820;
+  background: #fff4e5;
+  color: #774514;
+}
+
+.receptionist-room-card.occupied {
+  border-left-color: #9f2f28;
+  background: #c8463f;
+  color: #ffffff;
+}
+
+.receptionist-room-card:hover:not([aria-disabled="true"]) {
+  filter: brightness(0.94);
+}
+
+.receptionist-room-card[aria-selected="true"],
+.receptionist-room-card:focus-visible {
+  outline: 2px solid #263f29;
+  outline-offset: -2px;
+}
+
+.receptionist-room-card[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .receptionist-room-groups label {
   width: auto;
   min-width: 0;
@@ -592,6 +665,12 @@
 }
 
 .receptionist-room-options button.needs-cleaning {
+  border-left: 4px solid #b56820;
+  background: #fff4e5;
+  color: #774514;
+}
+
+.receptionist-room-options button.cleaning {
   border-left: 4px solid #b56820;
   background: #fff4e5;
   color: #774514;
@@ -789,6 +868,28 @@
   font-weight: 700;
 }
 
+.receptionist-housekeeping-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid #d5b67e;
+  border-radius: 6px;
+  background: #fff7e8;
+  color: #543c1c;
+}
+
+.receptionist-housekeeping-status > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.receptionist-housekeeping-status span {
+  font-size: 12px;
+}
+
 .receptionist-static-workspace {
   min-height: 0;
   display: grid;
@@ -836,6 +937,20 @@
   color: #263327;
   font-weight: 700;
   overflow-wrap: anywhere;
+}
+
+.receptionist-check-in-blocked {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-left: 4px solid #c23b32;
+  border-radius: 4px;
+  background: #fff1ef;
+  color: #76251f;
+}
+
+.receptionist-check-in-blocked ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
 }
 
 .receptionist-check-in-guests {
@@ -1229,6 +1344,39 @@
 
 .receptionist-booking-validation::backdrop { background: rgb(24 38 28 / 55%); }
 .receptionist-booking-validation h2 { margin: 0; font-size: 18px; }
+
+.receptionist-housekeeping-dialog {
+  width: min(460px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid #b9cbb4;
+  border-radius: 8px;
+  color: #253528;
+}
+
+.receptionist-housekeeping-dialog::backdrop { background: rgb(24 38 28 / 65%); }
+.receptionist-housekeeping-dialog h2 { margin: 0 0 12px; font-size: 19px; }
+.receptionist-housekeeping-dialog p { margin: 8px 0 14px; }
+.receptionist-housekeeping-dialog .primary-action,
+.receptionist-housekeeping-dialog .secondary-action { margin-top: 8px; }
+.receptionist-housekeeping-error { color: #a12621; font-weight: 700; }
+
+.receptionist-room-time-conflict {
+  width: min(460px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid #d5b67e;
+  border-radius: 8px;
+  color: #3d3526;
+}
+
+.receptionist-room-time-conflict::backdrop { background: rgb(24 38 28 / 55%); }
+.receptionist-room-time-conflict h2 { margin: 0 0 12px; font-size: 19px; }
+.receptionist-room-time-conflict p { margin: 8px 0; }
+.receptionist-room-time-conflict-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
 
 .receptionist-payment-summary {
   display: grid;

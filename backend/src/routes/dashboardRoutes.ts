@@ -127,178 +127,18 @@ router.get("/summary", async (req, res) => {
         )::INTEGER AS todays_check_ins,
 
 
-        /* Current housekeeping state per room / bed, not stale inventory status */
-        (
-          (
-            WITH latest_units AS (
-              SELECT DISTINCT ON (a.room_id, a.bed_id)
-                a.room_id,
-                a.bed_id,
-                UPPER(REPLACE(ht.task_status, ' ', '_')) AS task_status
-              FROM housekeeping_tasks ht
-              INNER JOIN allotments a
-                ON a.id = ht.allotment_id
-              INNER JOIN rooms r
-                ON r.id = a.room_id
-              WHERE
-                r.is_active = TRUE
-                AND r.room_usage = 'GUEST'
-              ORDER BY
-                a.room_id,
-                a.bed_id,
-                COALESCE(ht.completed_at, ht.assigned_at) DESC,
-                ht.id DESC
-            )
-            SELECT COUNT(*)::INTEGER
-            FROM latest_units
-            WHERE task_status = 'NEEDS_CLEANING'
-          ) +
-          (
-            SELECT COUNT(*)::INTEGER
-            FROM beds b
-            INNER JOIN rooms r
-              ON r.id = b.room_id
-            WHERE
-              b.is_active = TRUE
-              AND r.is_active = TRUE
-              AND r.room_usage = 'GUEST'
-              AND UPPER(b.bed_status) = 'NEEDS_CLEANING'
-              AND NOT EXISTS (
-                SELECT 1
-                FROM housekeeping_tasks ht
-                INNER JOIN allotments a
-                  ON a.id = ht.allotment_id
-                WHERE a.room_id = b.room_id
-                  AND a.bed_id = b.id
-              )
-          ) +
-          (
-            WITH latest_room_tasks AS (
-              SELECT DISTINCT ON (a.room_id)
-                a.room_id,
-                UPPER(REPLACE(ht.task_status, ' ', '_')) AS task_status
-              FROM housekeeping_tasks ht
-              INNER JOIN allotments a
-                ON a.id = ht.allotment_id
-              INNER JOIN rooms r
-                ON r.id = a.room_id
-              WHERE
-                a.bed_id IS NULL
-                AND r.is_active = TRUE
-                AND r.room_usage = 'GUEST'
-              ORDER BY
-                a.room_id,
-                COALESCE(ht.completed_at, ht.assigned_at) DESC,
-                ht.id DESC
-            )
-            SELECT COUNT(*)::INTEGER
-            FROM latest_room_tasks
-            WHERE task_status = 'NEEDS_CLEANING'
-          ) +
-          (
-            SELECT COUNT(*)::INTEGER
-            FROM rooms r
-            WHERE
-              r.is_active = TRUE
-              AND r.room_usage = 'GUEST'
-              AND UPPER(r.room_status) = 'NEEDS_CLEANING'
-              AND NOT EXISTS (
-                SELECT 1
-                FROM housekeeping_tasks ht
-                INNER JOIN allotments a
-                  ON a.id = ht.allotment_id
-                WHERE a.room_id = r.id
-                  AND a.bed_id IS NULL
-              )
-          )
-        )::INTEGER AS needs_cleaning_beds,
+        (SELECT COUNT(*)::INTEGER
+         FROM room_housekeeping_cycles cycle
+         INNER JOIN rooms room ON room.id = cycle.room_id
+         WHERE room.is_active = TRUE AND room.room_usage = 'GUEST'
+           AND cycle.state = 'PENDING_ASSIGNMENT') AS needs_cleaning_beds,
 
-
-        /* Current cleaning tasks, excluding stale stored inventory statuses */
-        (
-          (
-            WITH latest_units AS (
-              SELECT DISTINCT ON (a.room_id, a.bed_id)
-                a.room_id,
-                a.bed_id,
-                UPPER(REPLACE(ht.task_status, ' ', '_')) AS task_status
-              FROM housekeeping_tasks ht
-              INNER JOIN allotments a
-                ON a.id = ht.allotment_id
-              INNER JOIN rooms r
-                ON r.id = a.room_id
-              WHERE
-                r.is_active = TRUE
-                AND r.room_usage = 'GUEST'
-              ORDER BY
-                a.room_id,
-                a.bed_id,
-                COALESCE(ht.completed_at, ht.assigned_at) DESC,
-                ht.id DESC
-            )
-            SELECT COUNT(*)::INTEGER
-            FROM latest_units
-            WHERE task_status = 'CLEANING'
-          ) +
-          (
-            SELECT COUNT(*)::INTEGER
-            FROM beds b
-            INNER JOIN rooms r
-              ON r.id = b.room_id
-            WHERE
-              b.is_active = TRUE
-              AND r.is_active = TRUE
-              AND r.room_usage = 'GUEST'
-              AND UPPER(b.bed_status) = 'CLEANING'
-              AND NOT EXISTS (
-                SELECT 1
-                FROM housekeeping_tasks ht
-                INNER JOIN allotments a
-                  ON a.id = ht.allotment_id
-                WHERE a.room_id = b.room_id
-                  AND a.bed_id = b.id
-              )
-          ) +
-          (
-            WITH latest_room_tasks AS (
-              SELECT DISTINCT ON (a.room_id)
-                a.room_id,
-                UPPER(REPLACE(ht.task_status, ' ', '_')) AS task_status
-              FROM housekeeping_tasks ht
-              INNER JOIN allotments a
-                ON a.id = ht.allotment_id
-              INNER JOIN rooms r
-                ON r.id = a.room_id
-              WHERE
-                a.bed_id IS NULL
-                AND r.is_active = TRUE
-                AND r.room_usage = 'GUEST'
-              ORDER BY
-                a.room_id,
-                COALESCE(ht.completed_at, ht.assigned_at) DESC,
-                ht.id DESC
-            )
-            SELECT COUNT(*)
-            FROM latest_room_tasks
-            WHERE task_status = 'CLEANING'
-          ) +
-          (
-            SELECT COUNT(*)
-            FROM rooms r
-            WHERE
-              r.is_active = TRUE
-              AND r.room_usage = 'GUEST'
-              AND UPPER(r.room_status) = 'CLEANING'
-              AND NOT EXISTS (
-                SELECT 1
-                FROM housekeeping_tasks ht
-                INNER JOIN allotments a
-                  ON a.id = ht.allotment_id
-                WHERE a.room_id = r.id
-                  AND a.bed_id IS NULL
-              )
-          )
-        )::INTEGER AS cleaning_beds
+        (SELECT COUNT(*)::INTEGER
+         FROM room_housekeeping_cycles cycle
+         INNER JOIN rooms room ON room.id = cycle.room_id
+         WHERE room.is_active = TRUE AND room.room_usage = 'GUEST'
+           AND cycle.state = 'CLEANING'
+           AND cycle.auto_available_at > CURRENT_TIMESTAMP) AS cleaning_beds
 
     `);
 

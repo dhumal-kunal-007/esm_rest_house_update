@@ -12,11 +12,11 @@ const remainingUsage = `
       AND (a.allotment_status = 'ALLOTTED' OR ci.id IS NOT NULL)
       AND co.id IS NULL
   ), cleaning AS (
-    SELECT h.room_id, a.bed_id, h.task_status
-    FROM housekeeping_tasks h
-    LEFT JOIN allotments a ON a.id = h.allotment_id
-    WHERE h.room_id = ANY($1::uuid[])
-      AND h.task_status IN ('NEEDS CLEANING', 'NEEDS_CLEANING', 'CLEANING')
+    SELECT cycle.room_id, NULL::uuid AS bed_id, cycle.state AS cleaning_state
+    FROM room_housekeeping_cycles cycle
+    WHERE cycle.room_id = ANY($1::uuid[])
+      AND cycle.state IN ('PENDING_ASSIGNMENT', 'CLEANING')
+      AND (cycle.state = 'PENDING_ASSIGNMENT' OR cycle.auto_available_at > CURRENT_TIMESTAMP)
   )
 `;
 
@@ -55,7 +55,7 @@ export async function releaseCancelledBooking(
        WHEN EXISTS (SELECT 1 FROM stays s WHERE s.room_id = b.room_id
          AND (s.bed_id IS NULL OR s.bed_id = b.id) AND s.occupied) THEN 'OCCUPIED'
        WHEN EXISTS (SELECT 1 FROM cleaning c WHERE c.room_id = b.room_id
-         AND (c.bed_id IS NULL OR c.bed_id = b.id) AND c.task_status = 'CLEANING') THEN 'CLEANING'
+         AND (c.bed_id IS NULL OR c.bed_id = b.id) AND c.cleaning_state = 'CLEANING') THEN 'CLEANING'
        WHEN EXISTS (SELECT 1 FROM cleaning c WHERE c.room_id = b.room_id
          AND (c.bed_id IS NULL OR c.bed_id = b.id)) THEN 'NEEDS_CLEANING'
        WHEN EXISTS (SELECT 1 FROM stays s WHERE s.room_id = b.room_id
@@ -74,7 +74,7 @@ export async function releaseCancelledBooking(
     `${remainingUsage}
      UPDATE rooms r SET room_status = CASE
        WHEN EXISTS (SELECT 1 FROM stays s WHERE s.room_id = r.id AND s.occupied) THEN 'OCCUPIED'
-       WHEN EXISTS (SELECT 1 FROM cleaning c WHERE c.room_id = r.id AND c.task_status = 'CLEANING') THEN 'CLEANING'
+       WHEN EXISTS (SELECT 1 FROM cleaning c WHERE c.room_id = r.id AND c.cleaning_state = 'CLEANING') THEN 'CLEANING'
        WHEN EXISTS (SELECT 1 FROM cleaning c WHERE c.room_id = r.id) THEN 'NEEDS_CLEANING'
        WHEN EXISTS (SELECT 1 FROM stays s WHERE s.room_id = r.id AND s.bed_id IS NULL) THEN 'BOOKED'
        WHEN EXISTS (SELECT 1 FROM stays s WHERE s.room_id = r.id)

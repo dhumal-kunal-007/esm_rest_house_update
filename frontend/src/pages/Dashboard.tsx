@@ -22,7 +22,6 @@ interface DashboardProps {
   onOpenOtherAuthorityRooms: () => void;
   onCheckIn: () => void;
   onCheckOut: () => void;
-  onHousekeeping: () => void;
   onApprovals: () => void;
   onLostAndFound: () => void;
   onDailyReport: () => void;
@@ -168,7 +167,6 @@ function Dashboard({
   onOpenOtherAuthorityRooms,
   onCheckIn,
   onCheckOut,
-  onHousekeeping,
   onApprovals,
   onLostAndFound,
   onDailyReport,
@@ -1274,7 +1272,7 @@ function Dashboard({
         )}
 
         {/* ============================================================
-            HOUSEKEEPING STATUS
+            ROOM CLEANING STATUS
         ============================================================ */}
 
         <section className="dashboard-attention-grid">
@@ -1285,8 +1283,8 @@ function Dashboard({
 
               <span>
                 {language === "mr"
-                  ? "हाऊसकीपिंग"
-                  : "HOUSEKEEPING"}
+                  ? "खोली स्वच्छता"
+                  : "ROOM CLEANING"}
               </span>
 
               <strong>
@@ -1297,16 +1295,16 @@ function Dashboard({
 
               <p>
                 {language === "mr"
-                  ? "हाऊसकीपिंगची प्रतीक्षा करणाऱ्या खोल्या / बेड"
-                  : "Rooms / beds waiting for housekeeping"}
+                  ? "साफसफाई वाटपासाठी प्रलंबित खोल्या"
+                  : "Rooms awaiting a cleaning assignment"}
               </p>
 
             </div>
 
             <span className="attention-indicator">
               {language === "mr"
-                ? "साफसफाई आवश्यक"
-                : "NEEDS CLEANING"}
+                ? "वाटप प्रलंबित"
+                : "ASSIGNMENT PENDING"}
             </span>
 
           </div>
@@ -1770,45 +1768,6 @@ function Dashboard({
                 </b>
 
               </button>
-
-              {/* HOUSEKEEPING */}
-
-              {user.role ===
-                "RECEPTIONIST" && (
-
-                <button
-                  type="button"
-                  className="dashboard-action action-amber"
-                  onClick={
-                    onHousekeeping
-                  }
-                >
-
-                  <span className="action-symbol">
-                    H
-                  </span>
-
-                  <span>
-
-                    <strong>
-                      {t("dashboard", "housekeeping")}
-                    </strong>
-
-                    <small>
-                      {language === "mr"
-                        ? "साफसफाईची कामे व्यवस्थापित करा"
-                        : "Manage cleaning tasks"}
-                    </small>
-
-                  </span>
-
-                  <b>
-                    →
-                  </b>
-
-                </button>
-
-              )}
 
               {/* LOST & FOUND */}
 
