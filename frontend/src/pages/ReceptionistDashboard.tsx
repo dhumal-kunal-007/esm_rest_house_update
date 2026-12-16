@@ -3660,7 +3660,7 @@ function ReceptionistDashboard({
         </div>
         </div>
         {!isDormitoryBooking && (
-          <div className={`receptionist-controls-bottom${bookingView === "DORMITORY" ? " receptionist-dormitory-controls" : ""}`}>
+          <div className={`receptionist-controls-bottom${bookingView === "DORMITORY" ? " receptionist-dormitory-controls" : bookingView === "ROOMS" ? " receptionist-room-controls" : ""}`}>
             {bookingView === "DORMITORY" ? dormitoryOverview : (
               <>
             {bookingView === "ROOMS" ? (
