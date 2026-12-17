@@ -2624,19 +2624,11 @@ router.get(
                           accepted_booking.id
                         AND accepted_allotment.room_id =
                           ba.room_id
-                        AND accepted_allotment.allotment_status =
-                          'ALLOTTED'
                         AND (
                           accepted_allotment.bed_id =
                             ba.bed_id
                           OR accepted_allotment.bed_id
                             IS NULL
-                        )
-                        AND NOT EXISTS (
-                          SELECT 1
-                          FROM check_outs accepted_checkout
-                          WHERE accepted_checkout.allotment_id =
-                            accepted_allotment.id
                         )
                     )
                 )
@@ -2707,6 +2699,13 @@ router.get(
             assignment.guest_address,
             assignment.booking_person_name,
             assignment.booking_person_mobile,
+            CASE WHEN $6::text = 'RECEPTIONIST' THEN assignment.guest_id END AS guest_id,
+            CASE WHEN $6::text = 'RECEPTIONIST' THEN assignment.relationship END AS relationship,
+            CASE WHEN $6::text = 'RECEPTIONIST' THEN assignment.age END AS age,
+            CASE WHEN $6::text = 'RECEPTIONIST' THEN assignment.gender END AS gender,
+            CASE WHEN $6::text = 'RECEPTIONIST' THEN assignment.guest_category END AS guest_category,
+            CASE WHEN $6::text = 'RECEPTIONIST' THEN assignment.guest_aadhaar_last4 END AS guest_aadhaar_last4,
+            CASE WHEN $6::text = 'RECEPTIONIST' THEN assignment.applicant_details END AS applicant_details,
             assignment.check_in_date,
             assignment.expected_check_out_date,
             assignment.check_in_time,
@@ -2722,8 +2721,14 @@ router.get(
             SELECT
               selection.allotment_id,
               selection.booking_id,
+              selection.guest_id,
               bk.booking_reference,
               g.guest_name,
+              g.relationship, g.age, g.gender, g.guest_category,
+              RIGHT(g.aadhaar_number, 4) AS guest_aadhaar_last4,
+              jsonb_build_object('applicant_type', sm.applicant_type, 'service_number', sm.service_number,
+                'rank', sm.rank, 'email', sm.email, 'aadhaar_last4', RIGHT(sm.aadhaar_number, 4),
+                'address', sm.address, 'structured_address', sm.structured_address) AS applicant_details,
               g.mobile_number,
               g.address AS guest_address,
               sm.full_name AS booking_person_name,

@@ -1162,6 +1162,11 @@ function AppContent() {
       try {
         let pending = beginBookingRequest(scope);
         let saved = await readDirectBookingProgress(pending.key);
+        if (saved && (["CANCELLED", "REJECTED"].includes(saved.booking_status) || saved.approval_status === "REJECTED")) {
+          clearBookingRequest(scope, pending.key);
+          pending = beginBookingRequest(scope);
+          saved = null;
+        }
         if (saved && (saved.intent.requiresAuthorityApproval || saved.requires_authority_approval)
             && saved.approval_status !== "APPROVED") {
           clearBookingRequest(scope, pending.key);
@@ -3674,7 +3679,7 @@ const handleRoomLockedContinue = async (
             onLogout={handleLogout}
             onLostAndFound={() => openReceptionistMenuPage("lost-and-found")}
             onDailyReport={() => openReceptionistMenuPage("daily-report")}
-            onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
+            onBookingCancellation={(bookingId) => openReceptionistMenuPage("booking-cancellation", bookingId)}
             onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
             resumeBookingId={receptionistResumeId}
             resumeBookingActionsOnly={receptionistResumeActionsOnly}
@@ -5390,7 +5395,7 @@ const handleRoomLockedContinue = async (
           onLogout={handleLogout}
           onLostAndFound={() => openReceptionistMenuPage("lost-and-found")}
           onDailyReport={() => openReceptionistMenuPage("daily-report")}
-          onBookingCancellation={() => openReceptionistMenuPage("booking-cancellation")}
+          onBookingCancellation={(bookingId) => openReceptionistMenuPage("booking-cancellation", bookingId)}
           onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
           resumeBookingId={receptionistResumeId}
           resumeBookingActionsOnly={receptionistResumeActionsOnly}

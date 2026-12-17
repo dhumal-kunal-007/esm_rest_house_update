@@ -8,6 +8,10 @@ import {
 import { cancellationCandidates, cancellationHistory, getCancellationQuote } from "../services/cancellationQuote.js";
 import { createCancellationRefundMemo } from "../services/cancellationRefundMemo.js";
 import { releaseCancelledBooking } from "../services/releaseCancelledBooking.js";
+import {
+  cancellationRefundAmount,
+  disciplinaryCancellationReason,
+} from "../services/bookingCancellation.js";
 
 const router = Router();
 const cancellationReasons = new Set([
@@ -134,7 +138,8 @@ router.post("/", parseCancellationFiles, async (req, res) => {
   if (!cancellationReasons.has(reason)) {
     return res.status(400).json({ success: false, message: "Select a valid cancellation reason." });
   }
-  if (!bankDetails || typeof bankDetails !== "object" || Array.isArray(bankDetails)) {
+  const noRefund = reason === disciplinaryCancellationReason;
+  if (!noRefund && (!bankDetails || typeof bankDetails !== "object" || Array.isArray(bankDetails))) {
     return res.status(400).json({
       success: false,
       message: "Refund bank details are required.",
@@ -142,13 +147,13 @@ router.post("/", parseCancellationFiles, async (req, res) => {
   }
 
   const passbook = req.file;
-  if (!passbook) {
+  if (!noRefund && !passbook) {
     return res.status(400).json({
       success: false,
       message: "The passbook or bank proof is required.",
     });
   }
-  if (!isSupportedDocument(passbook)) {
+  if (!noRefund && passbook && !isSupportedDocument(passbook)) {
     return res.status(400).json({
       success: false,
       message: "The bank proof must be a PDF, JPG or PNG file.",
@@ -158,11 +163,15 @@ router.post("/", parseCancellationFiles, async (req, res) => {
   const client = await pool.connect();
   try {
     const documentKey = getDocumentEncryptionKey();
-    const encryptedPassbook = encryptBookingDocument(passbook.buffer, documentKey);
-    const encryptedBankDetails = encryptBookingDocument(
-      Buffer.from(JSON.stringify(bankDetails), "utf8"),
-      documentKey
-    );
+    const encryptedPassbook = passbook
+      ? encryptBookingDocument(passbook.buffer, documentKey)
+      : null;
+    const encryptedBankDetails = noRefund
+      ? null
+      : encryptBookingDocument(
+          Buffer.from(JSON.stringify(bankDetails), "utf8"),
+          documentKey
+        );
 
     await client.query("BEGIN");
     // Serialize with payments, check-in, refund calculation and other cancellations.
@@ -178,13 +187,14 @@ router.post("/", parseCancellationFiles, async (req, res) => {
       });
     }
 
-    const memo = quote.refund_amount > 0
+    const effectiveRefundAmount = cancellationRefundAmount(reason, quote.refund_amount);
+    const memo = effectiveRefundAmount > 0
       ? await createCancellationRefundMemo(client, {
           bookingId,
           paymentId: booking.payment_id,
           amountPaid: quote.amount_paid,
           cancellationCharge: quote.cancellation_charge,
-          refundAmount: quote.refund_amount,
+          refundAmount: effectiveRefundAmount,
           cancellationRule: quote.cancellation_rule,
           reason,
           cancelledBy,
@@ -212,10 +222,10 @@ router.post("/", parseCancellationFiles, async (req, res) => {
         bookingId, booking.payment_id, booking.payment_ids, reason, cancelledBy,
         quote.scheduled_check_in_at, quote.cancelled_at, quote.booking_person_name, quote.room_details,
         quote.total_amount, quote.amount_paid, quote.one_day_charge, quote.rule_code, quote.cancellation_rule,
-        quote.cancellation_charge, quote.refund_amount, memo ? "PENDING" : "NOT_REQUIRED", memo?.refundId,
-        passbook.originalname, passbook.mimetype,
-        encryptedPassbook.encryptedContent, encryptedPassbook.iv, encryptedPassbook.authTag,
-        encryptedBankDetails.encryptedContent, encryptedBankDetails.iv, encryptedBankDetails.authTag,
+        quote.cancellation_charge, effectiveRefundAmount, memo ? "PENDING" : "NOT_REQUIRED", memo?.refundId,
+        passbook?.originalname ?? null, passbook?.mimetype ?? null,
+        encryptedPassbook?.encryptedContent ?? null, encryptedPassbook?.iv ?? null, encryptedPassbook?.authTag ?? null,
+        encryptedBankDetails?.encryptedContent ?? null, encryptedBankDetails?.iv ?? null, encryptedBankDetails?.authTag ?? null,
       ]
     );
 

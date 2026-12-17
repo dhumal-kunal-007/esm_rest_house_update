@@ -46,7 +46,7 @@ const formatDate = (value: string) => {
   return year && month && day ? `${day}-${month}-${year}` : value;
 };
 
-function Summary({ details, preview = false }: { details: CancellationDetails; preview?: boolean }) {
+function Summary({ details, preview = false, noRefund = false }: { details: CancellationDetails; preview?: boolean; noRefund?: boolean }) {
   return (
     <>
       <div className="booking-cancellation-summary">
@@ -58,7 +58,7 @@ function Summary({ details, preview = false }: { details: CancellationDetails; p
         <div><span>Total Booking Amount</span><strong>{formatMoney(details.total_amount)}</strong></div>
         <div><span>Amount Paid</span><strong>{formatMoney(details.amount_paid)}</strong></div>
         <div><span>Cancellation Deduction</span><strong>{formatMoney(details.cancellation_charge)}</strong></div>
-        <div className="cancellation-refund"><span>Final Refund Amount</span><strong>{formatMoney(details.refund_amount)}</strong></div>
+        <div className="cancellation-refund"><span>Final Refund Amount</span><strong>{formatMoney(noRefund ? 0 : details.refund_amount)}</strong></div>
       </div>
       <div className="booking-cancellation-rule">
         <strong>Cancellation Rule</strong> · {details.cancellation_rule || "Not recorded"}
@@ -112,6 +112,7 @@ function CancellationForm({
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const submitting = useRef(false);
+  const noRefund = reason === "Disciplinary / Misbehavioural Reason";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -149,11 +150,11 @@ function CancellationForm({
       setError("Select the cancellation reason.");
       return;
     }
-    if (!passbook) {
+    if (!noRefund && !passbook) {
       setError("Upload the passbook or bank proof.");
       return;
     }
-    if (!validBankDetails) {
+    if (!noRefund && !validBankDetails) {
       setError("Enter valid refund bank details and IFSC.");
       return;
     }
@@ -163,7 +164,7 @@ function CancellationForm({
     setError("");
     try {
       const formData = new FormData();
-      formData.append("passbook", passbook);
+      if (passbook) formData.append("passbook", passbook);
       formData.append(
         "payload",
         JSON.stringify({
@@ -171,7 +172,7 @@ function CancellationForm({
           quote_key: quote.quote_key,
           reason,
           cancelled_by: user.id,
-          bank_details: {
+          bank_details: noRefund ? null : {
             accountHolder: bankDetails.accountHolder.trim(),
             bankName: bankDetails.bankName.trim(),
             branch: bankDetails.branch.trim(),
@@ -230,7 +231,7 @@ function CancellationForm({
   return (
     <>
       <h2>Cancellation Details</h2>
-      <Summary details={quote} preview />
+      <Summary details={quote} preview noRefund={noRefund} />
       <fieldset disabled={saving} className="booking-cancellation-documents">
         <label>
           Cancellation Reason *
@@ -239,7 +240,7 @@ function CancellationForm({
             {cancellationReasons.map((option) => <option key={option}>{option}</option>)}
           </select>
         </label>
-        <div className="cancellation-bank-proof">
+        {!noRefund && <div className="cancellation-bank-proof">
           <label htmlFor="cancellation-bank-proof">Passbook / Bank Proof *</label>
           <div className="cancellation-bank-proof-controls">
             <input id="cancellation-bank-proof" type="file" accept="application/pdf,image/jpeg,image/png"
@@ -247,18 +248,19 @@ function CancellationForm({
             <BookingDocumentScan target="bank proof" inputId="cancellation-bank-proof" disabled={saving} onConfirm={setPassbook} />
             <button type="button" className="secondary-action" aria-label="View bank proof" disabled={!passbook} onClick={viewBankProof}>View</button>
           </div>
-        </div>
+        </div>}
       </fieldset>
       <p className="cancellation-print-reason">Cancellation Reason · {reason || "—"}</p>
 
-      <fieldset disabled={saving} className="booking-cancellation-bank">
+      {!noRefund && <fieldset disabled={saving} className="booking-cancellation-bank">
         <legend>Refund Bank Details</legend>
         <label>Account Holder<input value={bankDetails.accountHolder} onChange={(event) => setBankDetails((current) => ({ ...current, accountHolder: event.target.value }))} /></label>
         <label>Bank Name<input value={bankDetails.bankName} onChange={(event) => setBankDetails((current) => ({ ...current, bankName: event.target.value }))} /></label>
         <label>Branch<input value={bankDetails.branch} onChange={(event) => setBankDetails((current) => ({ ...current, branch: event.target.value }))} /></label>
         <label>IFSC<input maxLength={11} value={bankDetails.ifsc} onChange={(event) => setBankDetails((current) => ({ ...current, ifsc: event.target.value.toUpperCase() }))} /></label>
         <label>Account Number<input inputMode="numeric" minLength={9} maxLength={18} value={bankDetails.accountNumber} onChange={(event) => setBankDetails((current) => ({ ...current, accountNumber: event.target.value.replace(/\D/g, "") }))} /></label>
-      </fieldset>
+      </fieldset>}
+      {noRefund && <p className="booking-cancellation-success" role="status">No refund due for disciplinary / misbehavioural cancellation.</p>}
       <div className="booking-cancellation-actions">
         {error ? <p className="booking-cancellation-error" role="alert">{error}</p> :
           <small>Final cancellation time is recorded on confirmation.</small>}
@@ -380,7 +382,7 @@ function BookingCancellation({ user, onBack, initialBookingId }: BookingCancella
                 user={user}
                 saving={saving}
                 onSaving={setSaving}
-                onCancelled={(record) => { removeSelected(); setReceipt(record); }}
+                onCancelled={() => { removeSelected(); onBack(); }}
                 onUnavailable={(message) => { removeSelected(); setError(message); }}
               />
             ) : selectedId && !loading ? (

@@ -7,6 +7,14 @@ export interface CancellationChargeInput {
   cancelledAt: Date;
 }
 
+export const disciplinaryCancellationReason =
+  "Disciplinary / Misbehavioural Reason";
+
+export const cancellationRefundAmount = (
+  reason: string,
+  calculatedRefund: number,
+): number => reason === disciplinaryCancellationReason ? 0 : calculatedRefund;
+
 const paise = (amount: number): number => {
   const rounded = Math.round(amount * 100);
   if (!Number.isSafeInteger(rounded) || amount < 0) {

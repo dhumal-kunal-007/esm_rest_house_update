@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateCancellationCharge } from "../src/services/bookingCancellation.js";
+import {
+  calculateCancellationCharge,
+  cancellationRefundAmount,
+  disciplinaryCancellationReason,
+} from "../src/services/bookingCancellation.js";
 
 const scheduledCheckInAt = new Date("2026-12-15T13:00:00+05:30");
 const quote = (hours: number, overrides = {}) =>
@@ -56,4 +60,12 @@ test("invalid pricing and timestamps cannot silently select a fee", () => {
     { scheduledCheckInAt: new Date(NaN) }]) {
     assert.throws(() => quote(24, bad));
   }
+});
+
+test("disciplinary cancellation has no refund and no memo requirement", () => {
+  assert.equal(
+    cancellationRefundAmount(disciplinaryCancellationReason, 350),
+    0,
+  );
+  assert.equal(cancellationRefundAmount("Administrative Reason", 350), 350);
 });
