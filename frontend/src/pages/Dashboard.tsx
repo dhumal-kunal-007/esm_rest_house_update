@@ -18,8 +18,6 @@ interface DashboardProps {
   onResumeBooking: (bookingId: string) => void;
   onAvailability: () => void;
   onCustomizeRates: () => void;
-  onManageAuthorityRooms: () => void;
-  onOpenOtherAuthorityRooms: () => void;
   onCheckIn: () => void;
   onCheckOut: () => void;
   onApprovals: () => void;
@@ -163,8 +161,6 @@ function Dashboard({
   onResumeBooking,
   onAvailability,
   onCustomizeRates,
-  onManageAuthorityRooms,
-  onOpenOtherAuthorityRooms,
   onCheckIn,
   onCheckOut,
   onApprovals,
@@ -1586,20 +1582,6 @@ function Dashboard({
                 </button>
               )}
 
-              {user.role === "ADMIN" && (
-                <button
-                  type="button"
-                  className="dashboard-action action-purple"
-                  onClick={onManageAuthorityRooms}
-                >
-                  <span className="action-symbol">R</span>
-                  <span>
-                    <strong>Authority Rooms</strong>
-                    <small>Manage room approval authorities</small>
-                  </span>
-                  <b>→</b>
-                </button>
-              )}
 
               {/* PENDING APPROVALS */}
 
@@ -1639,46 +1621,6 @@ function Dashboard({
 
               )}
 
-              {/* AUTHORITY ROOMS */}
-
-              {user.role ===
-                "RECEPTIONIST" && (
-
-                <button
-                  type="button"
-                  className="dashboard-action action-purple"
-                  onClick={
-                    onOpenOtherAuthorityRooms
-                  }
-                >
-
-                  <span className="action-symbol">
-                    R
-                  </span>
-
-                  <span>
-
-                    <strong>
-                      {language === "mr"
-                        ? "अधिकारी कक्ष"
-                        : "Authority Rooms"}
-                    </strong>
-
-                    <small>
-                      {language === "mr"
-                        ? "अधिकारी कक्ष प्रवेश व्यवस्थापित करा"
-                        : "Manage authority room access"}
-                    </small>
-
-                  </span>
-
-                  <b>
-                    →
-                  </b>
-
-                </button>
-
-              )}
 
               {/* CHECK-IN */}
 

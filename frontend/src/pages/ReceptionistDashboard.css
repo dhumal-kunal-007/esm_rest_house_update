@@ -1,9 +1,41 @@
+.receptionist-static-dashboard {
+  width: 100%;
+  height: 100dvh;
+  overflow: visible;
+}
+
 .receptionist-static-dashboard.receptionist-applicant-screen {
   width: 100%;
   height: 100vh;
   min-height: 0;
-  overflow: hidden;
+  overflow: visible;
   grid-template-rows: 64px var(--receptionist-controls-height) 32px minmax(0, 1fr) 58px;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) {
+  --receptionist-controls-height: 188px;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:has(.receptionist-housekeeping-status) {
+  grid-template-rows: 64px var(--receptionist-controls-height) 32px auto minmax(0, 1fr) 58px;
+}
+
+.receptionist-housekeeping-status {
+  min-height: 34px;
+  padding: 4px 8px;
+  gap: 8px;
+  line-height: 1.2;
+}
+
+.receptionist-housekeeping-status > div {
+  align-items: center;
+  gap: 3px 10px;
+}
+
+.receptionist-housekeeping-status button {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 4px 12px;
 }
 
 .receptionist-applicant-screen .receptionist-static-workspace {
@@ -23,13 +55,216 @@
   margin: 0;
 }
 
-.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-panel {
-  overflow-y: auto;
-}
-
 .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-actions {
   position: static;
   justify-content: flex-end;
+}
+
+.receptionist-vip-permission label {
+  display: grid;
+  gap: 4px;
+}
+
+.receptionist-vip-permission select {
+  width: 100%;
+  min-height: 32px;
+  margin-bottom: 10px;
+}
+
+.receptionist-vip-permission > button,
+.receptionist-vip-permission form button {
+  min-width: 108px;
+  min-height: 38px;
+}
+
+.receptionist-vip-permission:not(:has(form)) > button {
+  width: calc(50% - 5px);
+}
+
+.receptionist-vip-permission form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 8px;
+}
+
+.receptionist-vip-permission form label,
+.receptionist-vip-permission form [role="alert"] {
+  grid-column: 1 / -1;
+}
+
+.receptionist-vip-permission form label {
+  width: 100%;
+}
+
+.receptionist-invoice-saved {
+  width: min(520px, calc(100vw - 32px));
+}
+
+.receptionist-invoice-saved[open] {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 8px;
+}
+
+.receptionist-invoice-saved h2,
+.receptionist-invoice-saved p {
+  grid-column: 1 / -1;
+}
+
+.receptionist-invoice-saved button {
+  min-width: 0;
+  min-height: 38px;
+}
+
+@media screen and (max-height: 960px) {
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) {
+    grid-template-rows: 44px 128px 24px minmax(0, 1fr) 42px;
+    padding: 5px 8px;
+    gap: 4px;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-housekeeping-status) {
+    grid-template-rows: 44px 128px 24px auto minmax(0, 1fr) 42px;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) :is(.receptionist-controls-top, .receptionist-controls-right) {
+    height: 62px;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-tab-grid {
+    height: 62px;
+    grid-template-rows: repeat(2, 29px);
+    gap: 3px;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-tab-grid .receptionist-static-tabs {
+    height: 29px;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-tab-grid button {
+    height: 25px;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) :is(.receptionist-controls-bottom, .receptionist-room-card-grid, .receptionist-room-state) {
+    height: 47px;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) {
+    --receptionist-controls-height: clamp(160px, 20vh, 180px);
+    grid-template-rows: 44px var(--receptionist-controls-height) 24px minmax(0, 1fr) 42px;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time):has(.receptionist-housekeeping-status) {
+    grid-template-rows: 44px var(--receptionist-controls-height) 24px auto minmax(0, 1fr) 42px;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) :is(.receptionist-controls-top, .receptionist-controls-right) {
+    height: clamp(76px, 9.3vh, 84px);
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) .receptionist-tab-grid {
+    height: 100%;
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) .receptionist-tab-grid .receptionist-static-tabs {
+    height: 100%;
+    gap: 5px;
+    padding: 2px;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) .receptionist-tab-grid button {
+    height: 100%;
+    min-height: 32px;
+    padding-inline: 8px;
+    font-size: clamp(12px, 1vw, 14px);
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) :is(.receptionist-controls-bottom, .receptionist-room-card-grid, .receptionist-room-state) {
+    height: clamp(62px, 7.8vh, 72px);
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) .receptionist-room-card-grid {
+    grid-template-columns: repeat(13, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) .receptionist-room-card {
+    min-height: 0;
+    padding: 3px 4px;
+    font-size: clamp(12px, 0.95vw, 14px);
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-panel .applicant-grid {
+    row-gap: 2px;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-panel .applicant-grid :is(input, select) {
+    height: 23px;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-actions button {
+    min-height: 24px;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-payment-panel {
+    display: grid;
+    grid-template-columns: minmax(85px, auto) minmax(255px, 1.8fr) repeat(5, minmax(0, 1fr));
+    gap: 5px;
+    padding: 5px 8px;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-payment-panel :is(label, .receptionist-payment-summary) {
+    min-width: 0;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-payment-panel :is(input, select) {
+    height: 25px;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-payment-summary {
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 5px 7px;
+    gap: 3px;
+  }
+}
+
+@media screen and (max-height: 690px) {
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-static-workspace {
+    grid-template-columns: minmax(380px, 42%) minmax(0, 1fr);
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .applicant-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: end;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-panel .applicant-grid label {
+    font-size: 11px;
+    line-height: 1.1;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .applicant-grid .receptionist-document-field {
+    grid-column: span 3;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .applicant-grid .receptionist-applicant-actions {
+    grid-column: 4;
+    margin: 0;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-locality-picker input {
+    min-width: 0;
+  }
+
+  .receptionist-applicant-screen:not(.receptionist-dm-booking) .applicant-grid label:has(.receptionist-locality-picker) {
+    grid-column: span 2;
+  }
 }
 
 .receptionist-applicant-screen .receptionist-controls-right .receptionist-booking-date-time label:last-child {
@@ -39,10 +274,29 @@
 
 .receptionist-applicant-screen .receptionist-controls-right .receptionist-booking-date-time input[type="time"] {
   width: 100%;
-  min-width: 126px;
-  padding-right: 3px;
-  padding-left: 3px;
-  font-size: 12px;
+  min-width: 0;
+  padding: 3px 5px;
+  font-size: 13px;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-controls-right .receptionist-booking-date-time {
+  min-width: 0;
+  gap: 6px;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-controls-right .receptionist-booking-date-time label:first-child {
+  flex: 1 1 140px;
+  width: auto;
+  min-width: 0;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-controls-right .receptionist-booking-date-time label:last-child {
+  flex: 0 0 108px;
+  width: 108px;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-booking-date-time :is(.receptionist-date-field, input[type="time"]) {
+  height: 34px;
 }
 
 @media (max-width: 1100px) {
@@ -59,6 +313,26 @@
     flex: 1 1 0;
     width: auto;
   }
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) .receptionist-controls-bottom.receptionist-room-controls {
+  grid-template-columns: minmax(0, 1fr) minmax(220px, min(25%, 340px));
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) .receptionist-controls-bottom.receptionist-room-controls .receptionist-room-state {
+  grid-column: 2;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  align-self: stretch;
+  overflow: hidden;
+  padding: 6px 9px;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) .receptionist-room-state strong {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 /* Current / advance dormitory bookings only. Stay operations use the compact layout. */
@@ -389,6 +663,345 @@
       }
       .receptionist-applicant-panel { padding-block: 2px; }
       .receptionist-dormitory-actions, > .receptionist-payment-panel { min-height: 0; padding-block: 4px; }
+    }
+  }
+
+  .receptionist-dormitory-stay-bed-panel {
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 5px;
+    padding: 5px 8px;
+    overflow: hidden;
+    border: 1px solid #d5ddd2;
+    border-radius: 8px;
+    background: #fff;
+  }
+
+  .receptionist-dormitory-stay-bed-heading,
+  .receptionist-dormitory-stay-bed-heading > div:first-child {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .receptionist-dormitory-stay-bed-heading strong {
+    font-size: 13px;
+  }
+
+  .receptionist-dormitory-bed-filters {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 4px;
+  }
+
+  .receptionist-dormitory-bed-filters button {
+    min-height: 27px;
+    padding: 3px 9px;
+    border: 1px solid #cbd6ca;
+    border-radius: 6px;
+    background: #f5f7f3;
+    color: #263a2b;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .receptionist-dormitory-bed-filters button.active {
+    border-color: #355d3b;
+    background: #355d3b;
+    color: #fff;
+  }
+
+  .receptionist-dormitory-stay-bed-grid {
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+    grid-auto-rows: 48px;
+    align-content: start;
+    gap: 6px;
+    overflow: auto;
+  }
+
+  .receptionist-dormitory-stay-bed-card {
+    min-width: 0;
+    width: 100%;
+    height: 48px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, auto);
+    align-content: center;
+    justify-items: center;
+    gap: 2px;
+    padding: 4px 8px;
+    border: 1px solid #d2dcd1;
+    border-radius: 6px;
+    background: #f2f7f0;
+    color: #263a2b;
+    text-align: center;
+  }
+
+  .receptionist-dormitory-stay-bed-card strong,
+  .receptionist-dormitory-stay-bed-card span {
+    max-width: 100%;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 800;
+    line-height: 1.15;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .receptionist-dormitory-stay-bed-card.selected {
+    border-color: #145799;
+    outline: 2px solid #145799;
+    background: #1562ae;
+    color: #fff;
+  }
+
+  .receptionist-dormitory-stay-beds-empty {
+    grid-column: 1 / -1;
+    align-self: center;
+    margin: 0;
+    color: #657063;
+    font-size: 12px;
+  }
+
+  @media (max-height: 745px), (max-width: 1210px) {
+    .receptionist-dormitory-stay-bed-grid {
+      grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+      grid-auto-rows: 44px;
+      gap: 3px;
+    }
+
+    .receptionist-dormitory-stay-bed-card {
+      height: 44px;
+      padding: 3px 5px;
+    }
+
+    .receptionist-dormitory-stay-bed-card :is(strong, span) {
+      font-size: 12px;
+    }
+  }
+}
+
+@media screen {
+  .receptionist-static-dashboard {
+    --receptionist-top-tab-row-height: clamp(36px, 5vh, 42px);
+    --receptionist-top-tabs-height: calc(2 * var(--receptionist-top-tab-row-height) + 6px);
+  }
+
+  :is(
+    .receptionist-static-dashboard,
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time),
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking),
+    .receptionist-static-dashboard.receptionist-applicant-screen.receptionist-dm-booking,
+    .receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace)
+  ) :is(.receptionist-controls-top, .receptionist-controls-right, .receptionist-tab-grid) {
+    height: var(--receptionist-top-tabs-height);
+  }
+
+  :is(
+    .receptionist-static-dashboard,
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time),
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking),
+    .receptionist-static-dashboard.receptionist-applicant-screen.receptionist-dm-booking,
+    .receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace)
+  ) .receptionist-tab-grid {
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  :is(
+    .receptionist-static-dashboard,
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time),
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking),
+    .receptionist-static-dashboard.receptionist-applicant-screen.receptionist-dm-booking,
+    .receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace)
+  ) .receptionist-tab-grid .receptionist-static-tabs {
+    height: 100%;
+    gap: 4px;
+    padding: 2px;
+  }
+
+  :is(
+    .receptionist-static-dashboard,
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time),
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking),
+    .receptionist-static-dashboard.receptionist-applicant-screen.receptionist-dm-booking,
+    .receptionist-static-dashboard:has(.receptionist-static-workspace.receptionist-dormitory-workspace)
+  ) .receptionist-tab-grid .receptionist-static-tabs button {
+    height: 100%;
+    min-height: 0;
+    padding: 3px 10px;
+    font-size: clamp(13px, 1vw, 15px);
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking):has(.receptionist-booking-date-time) {
+    --receptionist-controls-height: clamp(168px, 21vh, 188px);
+    grid-template-rows: 44px var(--receptionist-controls-height) 24px minmax(0, 1fr) 42px;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen.receptionist-dm-booking {
+    grid-template-rows: clamp(38px, 6vh, 58px) clamp(78px, 11vh, 96px) minmax(0, 1fr) auto auto;
+  }
+}
+
+@media screen {
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) {
+    overflow: hidden;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-static-workspace {
+    min-height: 0;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: clamp(6px, 0.9vh, 9px);
+    overflow: hidden;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-panel h2 {
+    flex: 0 0 auto;
+    margin-bottom: clamp(4px, 0.6vh, 6px);
+    font-size: clamp(14px, 1.8vh, 16px);
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-panel .applicant-grid {
+    flex: 1 1 0;
+    min-height: 0;
+    grid-template-rows: repeat(10, minmax(min-content, 1fr));
+    gap: clamp(1px, 0.15vh, 2px) clamp(6px, 0.55vw, 9px);
+    align-content: stretch;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .applicant-grid label {
+    gap: clamp(1px, 0.18vh, 2px);
+    font-size: clamp(10px, 1.35vh, 12px);
+    line-height: 1.1;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .applicant-grid :is(input, select) {
+    height: clamp(20px, 2.8vh, 27px);
+    padding: 2px 6px;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-address-heading {
+    min-height: clamp(16px, 2.1vh, 19px);
+    font-size: clamp(10px, 1.3vh, 12px);
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-document-field small {
+    font-size: clamp(9px, 1.2vh, 11px);
+    line-height: 1.1;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-actions button {
+    min-height: clamp(22px, 3vh, 26px);
+    padding-inline: clamp(8px, 1vw, 12px);
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-occupants-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: clamp(6px, 0.9vh, 9px);
+    overflow: hidden;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-panel-heading {
+    flex: 0 0 auto;
+    margin-bottom: clamp(4px, 0.7vh, 7px);
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-occupant-table {
+    flex: 1 1 0;
+    min-height: 0;
+    max-height: none;
+    grid-template-rows: max-content;
+    grid-auto-rows: clamp(38px, 5.6vh, 46px);
+    gap: clamp(2px, 0.3vh, 4px);
+    align-content: start;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-occupant-table.has-saved-guests {
+    max-height: none;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-occupant-row.header {
+    min-height: clamp(24px, 3.5vh, 28px);
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-occupant-table .receptionist-occupant-row :is(input, select) {
+    height: min(clamp(26px, 3.8vh, 31px), 100%);
+    padding: 2px 5px;
+    font-size: clamp(12px, 1.7vh, 14px);
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-payment-panel {
+    min-height: clamp(50px, 6.8vh, 58px);
+    padding: clamp(5px, 0.7vh, 7px) 8px;
+    gap: 4px 8px;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-payment-panel :is(input, select) {
+    height: clamp(26px, 3.8vh, 30px);
+    padding: 3px 6px;
+  }
+
+  .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-payment-summary {
+    padding: 5px 7px;
+    gap: 5px;
+  }
+
+  @media screen and (min-height: 691px) and (max-height: 960px) {
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-panel .applicant-grid {
+      grid-template-rows: repeat(9, minmax(min-content, 1fr));
+    }
+
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .applicant-grid .receptionist-document-field {
+      grid-column: 1;
+      grid-row: 9;
+    }
+
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .applicant-grid .receptionist-applicant-actions {
+      grid-column: 2;
+      grid-row: 9;
+      align-self: end;
+      justify-content: flex-end;
+      margin: 0;
+    }
+  }
+
+  @media screen and (max-height: 690px) {
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-applicant-panel .applicant-grid {
+      grid-template-rows: none;
+      gap: 2px 5px;
+    }
+
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .applicant-grid :is(input, select) {
+      height: clamp(19px, 3.4vh, 23px);
+      padding: 2px 4px;
+    }
+
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-occupant-table {
+      grid-auto-rows: clamp(34px, 5vh, 40px);
+    }
+
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-payment-panel {
+      min-height: 48px;
+      padding-block: 4px;
+    }
+
+    .receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-payment-panel :is(input, select) {
+      height: clamp(23px, 3.8vh, 27px);
     }
   }
 }

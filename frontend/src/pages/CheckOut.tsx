@@ -3,7 +3,6 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../api";
 import { formatActualStay, formatExpectedStay } from "../stayTimes";
 import { checkoutTypeFor, needsCheckoutRefundDecision, type CheckoutType } from "../checkoutTiming";
-import { getWhatsAppChatUrl } from "../whatsapp";
 import BrandLogo from "../components/BrandLogo";
 import CheckoutHousekeepingStep from "../components/CheckoutHousekeepingStep";
 import CheckoutEmailStatus, { type EmailStatus } from "../components/CheckoutEmailStatus";
@@ -242,22 +241,11 @@ interface RefundMemoRecord {
   generated_by: string;
 }
 
-interface FeedbackNotification {
-  id: string;
-  booking_id: string;
-  guest_id: string;
-  channel: string;
-  notification_status: string;
-  sent_at?: string | null;
-  created_at: string;
-}
-
 type PreCheckoutStep =
   | "REFUND_CHOICE"
   | "REFUND_CALCULATION"
   | "REFUND_MEMO"
   | "CHECKOUT"
-  | "WHATSAPP"
   | null;
 
 type RefundChoice = "YES" | "NO" | null;
@@ -367,11 +355,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
   const [refundMemoDraft, setRefundMemoDraft] =
     useState<RefundMemoDraft | null>(null);
-
-  const [feedbackNotification, setFeedbackNotification] =
-    useState<FeedbackNotification | null>(
-      null
-    );
 
   const [refundAdjustment, setRefundAdjustment] =
     useState(0);
@@ -503,9 +486,10 @@ const CheckOut: React.FC<CheckOutProps> = ({
         "http://localhost:5000/api/check-outs/eligible"
       );
 
-      const data = await readJson(
-        response
-      );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to load check-out eligible guests.");
+      }
 
       /*
        * Current backend returns:
@@ -811,8 +795,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
     setRefund(null);
     setRefundMemo(null);
     setRefundMemoDraft(null);
-    setFeedbackNotification(null);
-
     setRefundAdjustment(0);
     setRefundReason("");
     setRefundRemarks("");
@@ -1088,7 +1070,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
       );
       return;
     }
-
     if (needsRefundDecision && !refundMemo) {
       if (preCheckoutRefundChoice === "YES") {
         setError(
@@ -1101,7 +1082,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
         return;
       }
     }
-
     try {
       setLoading(true);
       setError("");
@@ -1152,7 +1132,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
             skip_refund:
               needsRefundDecision &&
               preCheckoutRefundChoice === "NO",
-
             remarks:
               remarks.trim() ||
               (checkoutType ===
@@ -1208,13 +1187,17 @@ const CheckOut: React.FC<CheckOutProps> = ({
       }
 
       setCompletedCheckout({ ...checkout, email_status: data.email_status });
-      setPostCheckoutWorkflow({
-        checkoutId: checkout.id,
-        housekeepingCycleId: data.housekeeping_cycle?.id ?? null,
-        bookingReference: selectedGuest.booking_reference,
-        roomLabel: `Room ${selectedGuest.room_number}${selectedGuest.bed_number == null ? "" : ` · Bed ${selectedGuest.bed_number}`}`,
-        bookingComplete: true,
-      });
+      if (data.housekeeping_cycle?.id) {
+        setPostCheckoutWorkflow({
+          checkoutId: checkout.id,
+          housekeepingCycleId: data.housekeeping_cycle.id,
+          bookingReference: selectedGuest.booking_reference,
+          roomLabel: `Room ${selectedGuest.room_number}${selectedGuest.bed_number == null ? "" : ` · Bed ${selectedGuest.bed_number}`}`,
+          bookingComplete: true,
+        });
+      } else {
+        setPostCheckoutWorkflow(null);
+      }
 
       if (
         checkoutType ===
@@ -1338,10 +1321,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
         true
       );
 
-      if (checkoutType === "PRE_CHECKOUT") {
-        setPreCheckoutStep("WHATSAPP");
-      }
-
       setSuccess(
         checkoutType === "PRE_CHECKOUT"
           ? "Pre Check-Out and final bill completed successfully."
@@ -1406,7 +1385,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
     setLegacyPricingRequired,
     setLegacyRateCardRates,
     setPendingBills,
-    setPreCheckoutStep,
     setShowBillSection,
     setSuccess,
     userId,
@@ -1493,132 +1471,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
   ]);
 
   // ---------------------------------------------------------
-  // WHATSAPP FEEDBACK API
-  // ---------------------------------------------------------
-
-  const createWhatsAppFeedback = async (
-    status:
-      | "PENDING"
-      | "SENT"
-      | "SKIPPED"
-  ) => {
-    if (!selectedGuest) {
-      setError(
-        "Please select a guest."
-      );
-      return;
-    }
-
-    if (
-      status === "SENT" &&
-      !window.confirm(
-        "Did you send the feedback message to this guest in WhatsApp?"
-      )
-    ) {
-      return;
-    }
-
-    try {
-      setLoading(true);
-      setError("");
-      setSuccess("");
-
-      const response = await apiFetch(
-        "http://localhost:5000/api/feedback-notifications",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type":
-              "application/json",
-          },
-          body: JSON.stringify({
-            booking_id:
-              selectedGuest.booking_id,
-
-            guest_id:
-              selectedGuest.guest_id,
-
-            notification_status:
-              status,
-          }),
-        }
-      );
-
-      const data = await readJson(
-        response
-      );
-
-      if (
-        !data?.notification?.id
-      ) {
-        throw new Error(
-          "Feedback notification was not returned."
-        );
-      }
-
-      setFeedbackNotification(
-        data.notification
-      );
-
-      if (status === "SENT") {
-        setSuccess(
-          "WhatsApp feedback marked as SENT. Workflow completed."
-        );
-      } else if (
-        status === "SKIPPED"
-      ) {
-        setSuccess(
-          "WhatsApp feedback marked as SKIPPED. Workflow completed."
-        );
-      } else {
-        setSuccess(
-          "WhatsApp feedback notification created."
-        );
-      }
-    } catch (err: unknown) {
-      console.error(
-        "WhatsApp feedback error:",
-        err
-      );
-
-      setError(
-        getErrorMessage(err, "Unable to create WhatsApp feedback notification.")
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const openWhatsAppFeedback = () => {
-    if (!selectedGuest?.mobile_number) {
-      setError(
-        "The guest does not have a mobile number for WhatsApp."
-      );
-      return;
-    }
-
-    const message =
-      `Hello ${selectedGuest.guest_name}, thank you for staying at ESM Rest House. Please share your feedback about your stay. Booking reference: ${selectedGuest.booking_reference}`;
-
-    try {
-      window.open(
-        getWhatsAppChatUrl(
-          selectedGuest.mobile_number,
-          message
-        ),
-        "_blank",
-        "noopener,noreferrer"
-      );
-    } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : "Unable to open WhatsApp."
-      );
-    }
-  };
-
-  // ---------------------------------------------------------
   // PRINT
   // ---------------------------------------------------------
 
@@ -1667,10 +1519,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
     setRefundMemoDraft(null);
 
-    setFeedbackNotification(
-      null
-    );
-
     setRefundAdjustment(0);
 
     setRefundReason("");
@@ -1709,7 +1557,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
           bookingComplete={postCheckoutWorkflow.bookingComplete}
           busy={loading}
           billError={error}
-          onContinue={() => void continueAfterHousekeeping()}
+          onAssignmentComplete={() => void continueAfterHousekeeping()}
         />
       )}
       {/* HEADER */}
@@ -3206,33 +3054,21 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
                 <div
                   style={{
-                    display:
-                      "grid",
-                    gridTemplateColumns:
-                      "1fr 1fr",
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr",
                     gap: 18,
-                    marginTop:
-                      20,
+                    marginTop: 20,
                   }}
                 >
                   <NumberField
                     label="Additional Retired / ESM Members"
-                    value={
-                      additionalPersonCount
-                    }
-                    onChange={
-                      setAdditionalPersonCount
-                    }
+                    value={additionalPersonCount}
+                    onChange={setAdditionalPersonCount}
                   />
-
                   <NumberField
                     label="Other Relations"
-                    value={
-                      otherRelationCount
-                    }
-                    onChange={
-                      setOtherRelationCount
-                    }
+                    value={otherRelationCount}
+                    onChange={setOtherRelationCount}
                   />
                 </div>
 
@@ -3683,162 +3519,9 @@ const CheckOut: React.FC<CheckOutProps> = ({
                   </footer>
                 </article>
 
-                <div
-                  style={{
-                    marginTop:
-                      24,
-                    padding:
-                      20,
-                    background:
-                      "#f0fdf4",
-                    borderRadius:
-                      12,
-                    fontWeight:
-                      700,
-                  }}
-                >
-                  {checkoutType === "PRE_CHECKOUT"
-                    ? preCheckoutRefundChoice === "NO"
-                      ? "Pre Check-Out → Housekeeping → Final Bill → WhatsApp Feedback"
-                      : "Pre Check-Out → Refund Memo → Housekeeping → Final Bill → WhatsApp Feedback"
-                    : checkoutType === "DELAYED_CHECKOUT"
-                      ? "Delayed Check-Out → Final Bill with delayed charges → WhatsApp Feedback"
-                    : "Scheduled Check-Out → Final Bill → WhatsApp Feedback"}
-                </div>
-
-                <FeedbackButtons
-                  loading={
-                    loading
-                  }
-                  notification={
-                    feedbackNotification
-                  }
-                  guestName={
-                    selectedGuest?.guest_name || ""
-                  }
-                  mobile={
-                    selectedGuest?.mobile_number || ""
-                  }
-                  bookingReference={
-                    selectedGuest?.booking_reference || ""
-                  }
-                  onOpenWhatsApp={
-                    openWhatsAppFeedback
-                  }
-                  onPending={() =>
-                    createWhatsAppFeedback(
-                      "PENDING"
-                    )
-                  }
-                  onSent={() =>
-                    createWhatsAppFeedback(
-                      "SENT"
-                    )
-                  }
-                  onSkipped={() =>
-                    createWhatsAppFeedback(
-                      "SKIPPED"
-                    )
-                  }
-                />
               </div>
             )}
 
-          {/* ------------------------------------------------ */}
-          {/* PRE CHECKOUT WHATSAPP */}
-          {/* ------------------------------------------------ */}
-
-          {completedCheckout &&
-            checkoutType ===
-              "PRE_CHECKOUT" &&
-            preCheckoutStep ===
-              "WHATSAPP" && (
-              <div
-                style={{
-                  background:
-                    "#fff",
-                  borderRadius:
-                    18,
-                  border:
-                    "1px solid #bbf7d0",
-                  padding: 30,
-                }}
-              >
-                <h2>
-                  WhatsApp Feedback
-                </h2>
-
-                <div
-                  style={{
-                    marginTop:
-                      20,
-                    padding:
-                      20,
-                    background:
-                      "#f0fdf4",
-                    borderRadius:
-                      12,
-                    lineHeight:
-                      1.9,
-                  }}
-                >
-                  ✓ Pre Check-Out
-                  <br />
-                  {preCheckoutRefundChoice === "NO" ? (
-                    <>✓ No refund requested<br /></>
-                  ) : (
-                    <>
-                      ✓ Refund Calculation
-                      <br />
-                      ✓ Refund Memo: {refundMemo?.memo_number}
-                      <br />
-                      ✓ Refund Amount: ₹
-                      {Number(refundMemo?.amount || 0).toFixed(2)}
-                      <br />
-                    </>
-                  )}
-                  <br />
-                  ✓ Check-Out
-                  completed
-                </div>
-
-                <FeedbackButtons
-                  loading={
-                    loading
-                  }
-                  notification={
-                    feedbackNotification
-                  }
-                  guestName={
-                    selectedGuest?.guest_name || ""
-                  }
-                  mobile={
-                    selectedGuest?.mobile_number || ""
-                  }
-                  bookingReference={
-                    selectedGuest?.booking_reference || ""
-                  }
-                  onOpenWhatsApp={
-                    openWhatsAppFeedback
-                  }
-                  onPending={() =>
-                    createWhatsAppFeedback(
-                      "PENDING"
-                    )
-                  }
-                  onSent={() =>
-                    createWhatsAppFeedback(
-                      "SENT"
-                    )
-                  }
-                  onSkipped={() =>
-                    createWhatsAppFeedback(
-                      "SKIPPED"
-                    )
-                  }
-                />
-              </div>
-            )}
         </>
       )}
     </div>
@@ -3957,180 +3640,6 @@ const NumberField: React.FC<{
           "1px solid #cbd5e1",
       }}
     />
-  </div>
-);
-
-// ---------------------------------------------------------
-// FEEDBACK BUTTONS
-// ---------------------------------------------------------
-
-const FeedbackButtons: React.FC<{
-  loading: boolean;
-  notification:
-    | FeedbackNotification
-    | null;
-  guestName: string;
-  mobile: string;
-  bookingReference: string;
-  onOpenWhatsApp: () => void;
-  onPending: () => void;
-  onSent: () => void;
-  onSkipped: () => void;
-}> = ({
-  loading,
-  notification,
-  guestName,
-  mobile,
-  bookingReference,
-  onOpenWhatsApp,
-  onPending,
-  onSent,
-  onSkipped,
-}) => (
-  <div
-    style={{
-      marginTop: 24,
-      padding: 20,
-      background:
-        "#f8fafc",
-      borderRadius: 12,
-    }}
-  >
-    <h3>
-      WhatsApp Feedback
-    </h3>
-
-    <p>
-      Open WhatsApp with a prefilled message for{" "}
-      {guestName || "the guest"} ({mobile || "no mobile number"}).
-      After sending it in WhatsApp, select MARK SENT here. Sending is not
-      automatic.
-      {bookingReference ? ` Booking ${bookingReference}.` : ""}
-    </p>
-
-    {notification && (
-      <div
-        style={{
-          marginBottom:
-            16,
-          color:
-            "#047857",
-          fontWeight:
-            700,
-        }}
-      >
-        Notification Status:{" "}
-        {
-          notification.notification_status
-        }
-      </div>
-    )}
-
-    <div
-      style={{
-        display:
-          "flex",
-        gap: 12,
-        flexWrap:
-          "wrap",
-      }}
-    >
-      <button
-        type="button"
-        onClick={onOpenWhatsApp}
-        disabled={loading || !mobile}
-        style={{
-          padding: "11px 18px",
-          border: "none",
-          borderRadius: 8,
-          background: "#15803d",
-          color: "#fff",
-          fontWeight: 800,
-          cursor: mobile ? "pointer" : "not-allowed",
-        }}
-      >
-        OPEN WHATSAPP
-      </button>
-
-      <button
-        onClick={
-          onPending
-        }
-        disabled={
-          loading
-        }
-        style={{
-          padding:
-            "11px 18px",
-          borderRadius:
-            8,
-          border:
-            "1px solid #cbd5e1",
-          background:
-            "#fff",
-          fontWeight:
-            700,
-          cursor:
-            "pointer",
-        }}
-      >
-        CREATE PENDING
-      </button>
-
-      <button
-        onClick={
-          onSent
-        }
-        disabled={
-          loading
-        }
-        style={{
-          padding:
-            "11px 18px",
-          border:
-            "none",
-          borderRadius:
-            8,
-          background:
-            "#1f4d36",
-          color:
-            "#fff",
-          fontWeight:
-            800,
-          cursor:
-            "pointer",
-        }}
-      >
-        MARK SENT
-      </button>
-
-      <button
-        onClick={
-          onSkipped
-        }
-        disabled={
-          loading
-        }
-        style={{
-          padding:
-            "11px 18px",
-          border:
-            "none",
-          borderRadius:
-            8,
-          background:
-            "#64748b",
-          color:
-            "#fff",
-          fontWeight:
-            800,
-          cursor:
-            "pointer",
-        }}
-      >
-        SKIP FEEDBACK
-      </button>
-    </div>
   </div>
 );
 

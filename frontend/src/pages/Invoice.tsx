@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import "../App.css";
 import BrandLogo from "../components/BrandLogo";
+import { printInvoiceDocument, withInvoicePrintScope } from "../invoicePrint";
 
 import { useLanguage } from "../i18n/LanguageContext";
 import type { BedRateDetail } from "./Rate";
@@ -277,7 +278,9 @@ function Invoice({
     const task = window.setTimeout(async () => {
       setSavingInvoicePdf(true);
       try {
-        const saved = await electron.saveInvoicePdf(issuedNumber, issuedReference);
+        const saved = await withInvoicePrintScope(() =>
+          electron.saveInvoicePdf(issuedNumber, issuedReference)
+        );
         if (!active) return;
         setInvoicePdfPath(saved.filePath);
         setSavedInvoiceNumber(issuedNumber);
@@ -321,14 +324,17 @@ function Invoice({
   if (generatedInvoice) {
     const draft = generatedInvoice.invoiceNumber.startsWith("DRAFT-");
     const saveInvoicePdf = async () => {
-      if (!window.electronAPI) {
+      const electron = window.electronAPI;
+      if (!electron) {
         throw new Error(
           "Invoice auto-save is available only in the ESM Rest House desktop app."
         );
       }
-      const result = await window.electronAPI.saveInvoicePdf(
-        generatedInvoice.invoiceNumber,
-        generatedInvoice.bookingReference || bookingReference || bookingId
+      const result = await withInvoicePrintScope(() =>
+        electron.saveInvoicePdf(
+          generatedInvoice.invoiceNumber,
+          generatedInvoice.bookingReference || bookingReference || bookingId
+        )
       );
       setInvoicePdfPath(result.filePath);
       setSavedInvoiceNumber(generatedInvoice.invoiceNumber);
@@ -340,14 +346,14 @@ function Invoice({
         !window.electronAPI ||
         savedInvoiceNumber === generatedInvoice.invoiceNumber
       ) {
-        window.print();
+        printInvoiceDocument();
         return;
       }
 
       setSavingInvoicePdf(true);
       try {
         await saveInvoicePdf();
-        window.print();
+        printInvoiceDocument();
       } catch (error) {
         console.error("Invoice PDF auto-save failed:", error);
         setInvoicePdfError(
@@ -377,7 +383,7 @@ function Invoice({
           </div>
           <div className="invoice-document-copy">
             {copyType === "GUEST"
-              ? tr("GUEST COPY", "अतिथी प्रत")
+              ? tr("CUSTOMER COPY", "ग्राहक प्रत")
               : tr("ESM COPY", "ईएसएम प्रत")}
           </div>
         </header>

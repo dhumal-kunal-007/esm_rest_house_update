@@ -8,6 +8,7 @@ type PrintedGuest = Pick<Guest, "name" | "age" | "gender" | "actualGender" | "re
 interface ApplicationProps {
   bookingType: string;
   applicationDate: string;
+  bookingReference?: string;
   applicant: {
     name: string;
     rank: string;
@@ -41,7 +42,7 @@ function Field({ label, value }: { label: string; value: string }) {
 }
 
 export default function BookingApplicationPrint({
-  bookingType, applicationDate, applicant, room, checkIn, checkOut, stayDays,
+  bookingType, applicationDate, bookingReference, applicant, room, checkIn, checkOut, stayDays,
   childrenBelowTwelve, guestType, occupants, bedSelections, paymentMethod, rate, total,
 }: ApplicationProps) {
   const { name, rank, serviceNumber, applicantType, mobile, email, address } = applicant;
@@ -55,6 +56,7 @@ export default function BookingApplicationPrint({
         </div>
         <div className="application-date">
           <strong>{bookingType}</strong>
+          {bookingReference && <><span>Booking reference</span>{bookingReference}</>}
           <span>Application date</span>
           {applicationDate}
         </div>

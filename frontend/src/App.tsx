@@ -31,10 +31,6 @@ import type {
   AppModalType,
 } from "./components/AppModal";
 
-const OtherAuthorityRooms = lazy(() => import("./pages/OtherAuthorityRooms"));
-const AuthorityRoomManagement = lazy(
-  () => import("./pages/AuthorityRoomManagement")
-);
 
 import type {
   ExplicitAuthoritySelection,
@@ -335,8 +331,6 @@ function AppContent() {
     | "availability"
     | "customize-rates"
     | "create-user"
-    | "otherAuthorityRooms"
-    | "authority-room-management"
     | "check-in"
     | "check-out"
     | "approvals"
@@ -1058,21 +1052,6 @@ function AppContent() {
      AUTHORITY ROOM
   ========================================= */
 
-  const handleExplicitAuthoritySelection = (
-    selection: ExplicitAuthoritySelection
-  ) => {
-
-    setExplicitAuthoritySelection(
-      selection
-    );
-
-    resetWorkflow();
-
-    setCurrentPage(
-      "booking"
-    );
-
-  };
 
   /* =========================================
      BOOKING → DATABASE
@@ -1124,12 +1103,7 @@ function AppContent() {
       await handleResumeBooking(state.id, state.key, keepDashboardOpen);
       return true;
     }
-    if (next === "APPROVAL") {
-      setModal({ type: "info", title: "Approval Required",
-        message: "Booking " + state.booking_reference + " was sent for approval. Continue from Recent Bookings after approval." +
-          (documentWarning ? " Local document copy: " + documentWarning : ""),
-      });
-    } else if (documentWarning) {
+    if (documentWarning) {
       setModal({ type: "warning", title: "Local Document Copy Not Saved", message: documentWarning });
     } else if (next === "COMPLETE") {
       setModal({ type: "success", title: "Booking Completed", message: state.booking_reference + " was already completed." });
@@ -1186,8 +1160,14 @@ function AppContent() {
       const scope = directRequestScope(loggedInUser.id);
       let localDocumentSaveError: string | null = null;
       try {
-        const pending = beginBookingRequest(scope);
+        let pending = beginBookingRequest(scope);
         let saved = await readDirectBookingProgress(pending.key);
+        if (saved && (saved.intent.requiresAuthorityApproval || saved.requires_authority_approval)
+            && saved.approval_status !== "APPROVED") {
+          clearBookingRequest(scope, pending.key);
+          pending = beginBookingRequest(scope);
+          saved = null;
+        }
         if (!saved) {
           if (pending.bookingId) throw new Error("Unable to confirm the existing booking. Retry from Recent Bookings.");
           const bookingPayload = {
@@ -5224,26 +5204,6 @@ const handleRoomLockedContinue = async (
     );
   }
 
-  if (currentPage === "authority-room-management") {
-    if (loggedInUser.role !== "ADMIN") {
-      return (
-        <main className="customize-rates-screen">
-          <section className="customize-rates-empty">
-            <strong>Administrator access required</strong>
-            <button type="button" onClick={handleBackToDashboard}>
-              ← Dashboard
-            </button>
-          </section>
-        </main>
-      );
-    }
-    return (
-      <>
-        <AuthorityRoomManagement onBack={handleBackToDashboard} />
-        {renderModal()}
-      </>
-    );
-  }
 
   if (
     currentPage ===
@@ -5325,39 +5285,6 @@ const handleRoomLockedContinue = async (
         {renderModal()}
       </>
     );
-  }
-
-  /* =========================================
-     OTHER AUTHORITY ROOMS
-  ========================================= */
-
-  if (
-    loggedInUser.role ===
-      "RECEPTIONIST" &&
-    currentPage ===
-      "otherAuthorityRooms"
-  ) {
-
-    return (
-      <>
-        <OtherAuthorityRooms
-          role={
-            loggedInUser.role
-          }
-
-          onBack={
-            handleBackToDashboard
-          }
-
-          onContinue={
-            handleExplicitAuthoritySelection
-          }
-        />
-
-        {renderModal()}
-      </>
-    );
-
   }
 
   /* =========================================
@@ -5507,16 +5434,6 @@ const handleRoomLockedContinue = async (
 
         onCustomizeRates={() => {
           setCurrentPage("customize-rates");
-        }}
-
-        onManageAuthorityRooms={() => {
-          setCurrentPage("authority-room-management");
-        }}
-
-        onOpenOtherAuthorityRooms={() => {
-          setCurrentPage(
-            "otherAuthorityRooms"
-          );
         }}
 
         onCheckIn={

@@ -17,12 +17,13 @@ interface Window {
         | "reports"
         | "payment-transactions"
         | "feedback"
-        | "booking-documents",
+        | "booking-documents"
+        | "booking-applications",
         string | null
       >;
     }>;
     selectPdfSaveDirectory: (
-      category: "bills" | "invoices" | "refund-memos" | "reports" | "feedback" | "booking-documents"
+      category: "bills" | "invoices" | "refund-memos" | "reports" | "feedback" | "booking-documents" | "booking-applications"
     ) => Promise<{
       canceled: boolean;
       directory: string | null;
@@ -35,7 +36,8 @@ interface Window {
         | "reports"
         | "payment-transactions"
         | "feedback"
-        | "booking-documents",
+        | "booking-documents"
+        | "booking-applications",
       fileName: string
     ) => Promise<{ filePath: string }>;
     saveReportPdf: (
@@ -62,6 +64,8 @@ interface Window {
       bookingReference?: string,
       copyId?: string
     ) => Promise<{ filePath: string }>;
+    printSavedInvoicePdf: (filePath: string) => Promise<void>;
+    openSavedInvoicePdf: (filePath: string) => Promise<void>;
     saveBillPdf: (
       billNumber: string,
       includeContent?: boolean

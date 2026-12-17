@@ -3,16 +3,19 @@ const {
   BrowserWindow,
   dialog,
   ipcMain,
+  shell,
   safeStorage,
   utilityProcess,
 } = require("electron");
 const { autoUpdater } = require("electron-updater");
 const { execFile } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs/promises");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("path");
 const { promisify } = require("node:util");
+const { pathToFileURL } = require("node:url");
 
 let mainWindow;
 let backendProcess;
@@ -248,13 +251,14 @@ function configureAutoUpdates() {
 }
 
 const pdfCategories = {
-  bills: "Bills",
+  bills: "Final Bills",
   invoices: "Invoices",
   "refund-memos": "Refund Memos",
   reports: "Reports",
   "payment-transactions": "Reports",
   feedback: "Feedback",
   "booking-documents": "Booking Documents",
+  "booking-applications": "Booking Applications",
 };
 
 function getRememberedCredentialsPath() {
@@ -419,6 +423,85 @@ async function createPdf(
   return includeContent ? { filePath: outputPath, content: new Uint8Array(pdf) } : { filePath: outputPath };
 }
 
+async function createInvoicePdf(event, outputPath) {
+  const hasInvoiceTarget = await event.sender.executeJavaScript(`(() => {
+    if (!document.querySelector(".invoice-printable")) return false;
+    document.documentElement.classList.add("invoice-document-printing");
+    document.body.classList.add("invoice-document-printing");
+    return true;
+  })()`);
+  if (!hasInvoiceTarget) {
+    throw new Error("The invoice template is not available in the active window.");
+  }
+
+  try {
+    return await createPdf(event, outputPath, "invoice");
+  } finally {
+    if (!event.sender.isDestroyed()) {
+      await event.sender.executeJavaScript(`(() => {
+        document.documentElement.classList.remove("invoice-document-printing");
+        document.body.classList.remove("invoice-document-printing");
+      })()`);
+    }
+  }
+}
+
+function invoiceManifestPath(invoiceNumber, bookingReference, copyId) {
+  const key = JSON.stringify([invoiceNumber, bookingReference ?? "", copyId ?? null]);
+  const hash = createHash("sha256").update(key).digest("hex");
+  return path.join(app.getPath("userData"), "invoice-pdf-manifest", `${hash}.json`);
+}
+
+async function hasCurrentInvoicePdf(
+  outputPath,
+  invoiceNumber,
+  bookingReference,
+  copyId,
+) {
+  const manifestPath = invoiceManifestPath(invoiceNumber, bookingReference, copyId);
+  let manifest;
+  try {
+    manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT" || error instanceof SyntaxError) return false;
+    throw error;
+  }
+
+  let details;
+  try {
+    details = await fs.stat(outputPath);
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+  return details.isFile() &&
+    manifest.version === 1 &&
+    manifest.invoiceNumber === invoiceNumber &&
+    manifest.bookingReference === (bookingReference ?? "") &&
+    manifest.copyId === (copyId ?? null) &&
+    manifest.fileSize === details.size &&
+    manifest.fileModifiedAt === details.mtimeMs;
+}
+
+async function recordCurrentInvoicePdf(
+  outputPath,
+  invoiceNumber,
+  bookingReference,
+  copyId,
+) {
+  const details = await fs.stat(outputPath);
+  const manifestPath = invoiceManifestPath(invoiceNumber, bookingReference, copyId);
+  await fs.mkdir(path.dirname(manifestPath), { recursive: true });
+  await fs.writeFile(manifestPath, JSON.stringify({
+    version: 1,
+    invoiceNumber,
+    bookingReference: bookingReference ?? "",
+    copyId: copyId ?? null,
+    fileSize: details.size,
+    fileModifiedAt: details.mtimeMs,
+  }));
+}
+
 function sanitizePdfFileName(fileName) {
   const sanitized = fileName
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-")
@@ -495,9 +578,10 @@ ipcMain.handle("pdf:save-printable", async (event, category, fileName) => {
   }
 
   const defaultDirectories = {
-    bills: "C:\\ESM_INVOICE",
+    bills: "C:\\ESM_FINAL_BILL",
     invoices: "C:\\ESM_INVOICE",
-    "refund-memos": "C:\\ESM_REFUND",
+    "refund-memos": "C:\\ESM_REFUND_MEMO",
+    "booking-applications": "C:\\ESM_BOOKING_APPLICATION",
     reports: path.join(app.getPath("documents"), "ESM Rest House", "Reports"),
     "booking-documents": path.join(
       app.getPath("documents"),
@@ -519,6 +603,14 @@ ipcMain.handle("pdf:save-printable", async (event, category, fileName) => {
   );
   const safeFileName = sanitizePdfFileName(fileName);
   let outputPath = path.join(outputDirectory, `${safeFileName}.pdf`);
+  if (category === "booking-applications") {
+    try {
+      const saved = await fs.stat(outputPath);
+      if (saved.isFile() && saved.size > 0) return { filePath: outputPath };
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
   let suffix = 2;
   while (true) {
     try {
@@ -762,27 +854,91 @@ ipcMain.handle("invoice:save-pdf", async (event, invoiceNumber, bookingReference
     "invoices",
     "C:\\ESM_INVOICE"
   );
+  let normalizedReference = "";
   if (bookingReference !== undefined) {
     if (typeof bookingReference !== "string" || !/^[A-Z0-9_-]{1,80}$/i.test(bookingReference)) {
       throw new Error("A valid booking reference is required to save the invoice PDF.");
     }
-    if (copyId !== undefined && (typeof copyId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(copyId))) {
-      throw new Error("A valid invoice ID is required to save this copy.");
-    }
-    const filename = copyId ? `${invoiceNumber}-${copyId}.pdf` : `${invoiceNumber}.pdf`;
-    return createPdf(event, path.join(outputDirectory, filename), "invoice");
+    normalizedReference = bookingReference;
   }
-  let outputPath = path.join(outputDirectory, `${invoiceNumber}.pdf`);
-  try {
-    await fs.access(outputPath);
-    outputPath = path.join(outputDirectory, `${invoiceNumber}-copy.pdf`);
-  } catch (error) {
-    if (error.code !== "ENOENT") {
-      throw error;
-    }
+  if (copyId !== undefined && (typeof copyId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(copyId))) {
+    throw new Error("A valid invoice ID is required to save this copy.");
+  }
+  const manifestCopyId = copyId ?? null;
+  if (await hasCurrentInvoicePdf(
+    path.join(outputDirectory, copyId ? `${invoiceNumber}-${copyId}.pdf` : `${invoiceNumber}.pdf`),
+    invoiceNumber,
+    normalizedReference,
+    manifestCopyId,
+  )) {
+    return {
+      filePath: path.join(outputDirectory, copyId ? `${invoiceNumber}-${copyId}.pdf` : `${invoiceNumber}.pdf`),
+    };
   }
 
-  return createPdf(event, outputPath, "invoice");
+  if (bookingReference !== undefined) {
+    const filename = copyId ? `${invoiceNumber}-${copyId}.pdf` : `${invoiceNumber}.pdf`;
+    const outputPath = path.join(outputDirectory, filename);
+    const saved = await createInvoicePdf(event, outputPath);
+    await recordCurrentInvoicePdf(outputPath, invoiceNumber, normalizedReference, manifestCopyId);
+    return saved;
+  }
+  const outputPath = path.join(outputDirectory, `${invoiceNumber}.pdf`);
+  const saved = await createInvoicePdf(event, outputPath);
+  await recordCurrentInvoicePdf(outputPath, invoiceNumber, normalizedReference, manifestCopyId);
+  return saved;
+});
+
+async function resolveSavedInvoicePdf(filePath) {
+  if (typeof filePath !== "string" || !path.isAbsolute(filePath)) {
+    throw new Error("A saved invoice PDF path is required.");
+  }
+  const outputDirectory = await getPdfSaveDirectory("invoices", "C:\\ESM_INVOICE");
+  const [directory, file] = await Promise.all([
+    fs.realpath(outputDirectory),
+    fs.realpath(filePath),
+  ]);
+  const relativePath = path.relative(directory, file);
+  if (
+    !relativePath ||
+    relativePath.startsWith(`..${path.sep}`) ||
+    relativePath === ".." ||
+    path.isAbsolute(relativePath) ||
+    path.extname(file).toLowerCase() !== ".pdf"
+  ) {
+    throw new Error("The invoice PDF is outside the configured invoice folder.");
+  }
+  const details = await fs.stat(file);
+  if (!details.isFile()) {
+    throw new Error("The saved invoice PDF could not be found.");
+  }
+  return file;
+}
+
+ipcMain.handle("invoice:print-saved-pdf", async (_event, filePath) => {
+  const file = await resolveSavedInvoicePdf(filePath);
+
+  const printWindow = new BrowserWindow({
+    show: false,
+    webPreferences: { contextIsolation: true, sandbox: true },
+  });
+  try {
+    await printWindow.loadURL(pathToFileURL(file).href);
+    await new Promise((resolve, reject) => {
+      printWindow.webContents.print({ silent: false, printBackground: true }, (success, reason) => {
+        if (success) resolve();
+        else reject(new Error(reason || "Unable to print the saved invoice."));
+      });
+    });
+  } finally {
+    printWindow.destroy();
+  }
+});
+
+ipcMain.handle("invoice:open-saved-pdf", async (_event, filePath) => {
+  const file = await resolveSavedInvoicePdf(filePath);
+  const error = await shell.openPath(file);
+  if (error) throw new Error(`Unable to open the saved invoice PDF. ${error}`);
 });
 
 ipcMain.handle("bill:save-pdf", async (event, billNumber, includeContent) => {
@@ -792,7 +948,7 @@ ipcMain.handle("bill:save-pdf", async (event, billNumber, includeContent) => {
 
   const outputDirectory = await getPdfSaveDirectory(
     "bills",
-    "C:\\ESM_INVOICE"
+    "C:\\ESM_FINAL_BILL"
   );
   const filename = billNumber.startsWith("ESM-") ? `Final Bill-${billNumber}.pdf` : `${billNumber}.pdf`;
   let outputPath = path.join(outputDirectory, filename);
@@ -818,7 +974,7 @@ ipcMain.handle("refund-memo:save-pdf", async (event, memoNumber) => {
 
   const outputDirectory = await getPdfSaveDirectory(
     "refund-memos",
-    "C:\\ESM_REFUND"
+    "C:\\ESM_REFUND_MEMO"
   );
   const filename = memoNumber.startsWith("ESM-") ? `Refund Memo-${memoNumber}.pdf` : `${memoNumber}.pdf`;
   const outputPath = path.join(outputDirectory, filename);

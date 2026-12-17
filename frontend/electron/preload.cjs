@@ -25,6 +25,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("booking-documents:scan"),
   saveInvoicePdf: (invoiceNumber, bookingReference, copyId) =>
     ipcRenderer.invoke("invoice:save-pdf", invoiceNumber, bookingReference, copyId),
+  printSavedInvoicePdf: (filePath) =>
+    ipcRenderer.invoke("invoice:print-saved-pdf", filePath),
+  openSavedInvoicePdf: (filePath) =>
+    ipcRenderer.invoke("invoice:open-saved-pdf", filePath),
   saveBillPdf: (billNumber, includeContent) =>
     ipcRenderer.invoke("bill:save-pdf", billNumber, includeContent),
   saveRefundMemoPdf: (memoNumber) =>

@@ -55,10 +55,12 @@ interface RoomOccupancyRow extends QueryResultRow {
 }
 
 interface FinancialMovementRow extends QueryResultRow {
+  movement_id: string;
   room_id: string | null;
   movement_type: "RECEIPT" | "REFUND";
   payment_method: string | null;
   amount: number | string;
+  charge_weight: number | string | null;
 }
 
 interface StayIntervalRow extends QueryResultRow {
@@ -69,7 +71,9 @@ interface StayIntervalRow extends QueryResultRow {
 }
 
 interface CancellationRefundRow extends QueryResultRow {
+  movement_id: string;
   room_id: string | null;
+  charge_weight: number | string | null;
   refund_status: string;
   processed_date: string;
   has_memo: boolean;
@@ -87,6 +91,11 @@ export interface RoomFinancialMovement {
   movementType: "RECEIPT" | "REFUND";
   paymentMethod: string | null;
   amount: number | string;
+}
+
+export interface RoomChargeWeight {
+  roomId: string;
+  charge: number | string;
 }
 
 export const successfulPaymentStatuses = ["SUCCESS", "COMPLETED", "PAID", "RECEIVED"];
@@ -341,6 +350,90 @@ const parsePaise = (value: number | string): number => {
   return amount;
 };
 
+export const allocateAmountByRoomCharges = (
+  amount: number | string,
+  charges: RoomChargeWeight[]
+): Array<{ roomId: string; amount: number }> => {
+  const amountPaise = parsePaise(amount);
+  if (amountPaise < 0 || charges.length === 0) {
+    throw new Error("A positive movement amount and room charges are required for allocation.");
+  }
+
+  const chargePaise = charges.map(({ charge }) => parsePaise(charge));
+  if (chargePaise.some((charge) => charge <= 0)) {
+    throw new Error("Room charge weights must be positive.");
+  }
+  const totalChargePaise = chargePaise.reduce(addCurrency, 0);
+  const shares = chargePaise.map((charge) => {
+    const numerator = BigInt(amountPaise) * BigInt(charge);
+    const denominator = BigInt(totalChargePaise);
+    return {
+      amount: Number(numerator / denominator),
+      remainder: numerator % denominator,
+    };
+  });
+  const remainingPaise = amountPaise - shares.reduce(
+    (total, share) => addCurrency(total, share.amount),
+    0
+  );
+  const remainderOrder = shares
+    .map((share, index) => ({ index, remainder: share.remainder }))
+    .sort((left, right) => left.remainder === right.remainder
+      ? left.index - right.index
+      : left.remainder > right.remainder ? -1 : 1);
+  for (let index = 0; index < remainingPaise; index += 1) {
+    const share = shares[remainderOrder[index].index];
+    share.amount = addCurrency(share.amount, 1);
+  }
+
+  return shares.map((share, index) => ({
+    roomId: charges[index].roomId,
+    amount: share.amount / 100,
+  }));
+};
+
+const allocateFinancialMovementRows = (
+  rows: Array<{
+    movement_id: string;
+    room_id: string | null;
+    movement_type: "RECEIPT" | "REFUND";
+    payment_method: string | null;
+    amount: number | string;
+    charge_weight: number | string | null;
+  }>
+): RoomFinancialMovement[] => {
+  const groups = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const group = groups.get(row.movement_id) ?? [];
+    group.push(row);
+    groups.set(row.movement_id, group);
+  }
+
+  const movements: RoomFinancialMovement[] = [];
+  for (const group of groups.values()) {
+    const movement = group[0];
+    const weightedRooms = group.filter(
+      (row) => row.room_id !== null && row.charge_weight !== null
+    );
+    const portions = weightedRooms.length > 0
+      ? allocateAmountByRoomCharges(movement.amount, weightedRooms.map((row) => ({
+        roomId: String(row.room_id),
+        charge: row.charge_weight ?? 0,
+      })))
+      : [{ roomId: null, amount: parsePaise(movement.amount) / 100 }];
+
+    for (const portion of portions) {
+      movements.push({
+        roomId: portion.roomId,
+        movementType: movement.movement_type,
+        paymentMethod: movement.payment_method,
+        amount: portion.amount,
+      });
+    }
+  }
+  return movements;
+};
+
 const rupees = (amount: RoomFinancialAmounts): RoomFinancialAmounts => ({
   online: amount.online / 100,
   cash: amount.cash / 100,
@@ -436,63 +529,82 @@ const stayIntervalsQuery = `
     ) > rp.period_start
 `;
 
+const bookingRoomAllocationCtes = `
+  room_charge_totals AS (
+    SELECT
+      booking_id,
+      room_id,
+      SUM(stay_amount)::NUMERIC AS room_charge
+    FROM booking_room_charge_snapshots
+    GROUP BY booking_id, room_id
+  ),
+  weighted_booking_rooms AS (
+    SELECT
+      booking_id,
+      room_id,
+      room_charge
+    FROM room_charge_totals
+  ),
+  single_room_booking_map AS (
+    SELECT booking_id, MIN(room_id::TEXT)::UUID AS room_id
+    FROM (
+      SELECT booking_id, room_id FROM allotments
+      UNION ALL
+      SELECT accepted.booking_id, accepted.room_id
+      FROM booking_acceptances accepted
+      WHERE NOT EXISTS (
+        SELECT 1 FROM allotments existing WHERE existing.booking_id = accepted.booking_id
+      )
+    ) booking_rooms
+    GROUP BY booking_id
+    HAVING COUNT(DISTINCT room_id) = 1
+  ),
+  booking_allocations AS (
+    SELECT booking_id, room_id, room_charge AS charge_weight
+    FROM weighted_booking_rooms
+    UNION ALL
+    SELECT legacy.booking_id, legacy.room_id, 1::NUMERIC AS charge_weight
+    FROM single_room_booking_map legacy
+    WHERE NOT EXISTS (
+      SELECT 1 FROM room_charge_totals charges
+      WHERE charges.booking_id = legacy.booking_id
+    )
+  )
+`;
+
 const financialMovementsQuery = `
   WITH report_period AS (
     SELECT $1::DATE AS period_start, $2::DATE AS end_exclusive
   ),
-  booking_rooms AS (
-    SELECT booking_id, room_id FROM allotments
-    UNION ALL
-    SELECT accepted.booking_id, accepted.room_id
-    FROM booking_acceptances accepted
-    WHERE NOT EXISTS (
-      SELECT 1 FROM allotments existing WHERE existing.booking_id = accepted.booking_id
-    )
-  ),
-  booking_room_map AS (
-    SELECT booking_id, MIN(room_id::TEXT)::UUID AS room_id
-    FROM booking_rooms
-    GROUP BY booking_id
-    HAVING COUNT(DISTINCT room_id) = 1
-  ),
+  ${bookingRoomAllocationCtes},
   receipts AS (
     SELECT
-      room_map.room_id,
+      p.id::TEXT AS movement_id,
+      allocation.room_id,
       'RECEIPT'::TEXT AS movement_type,
       UPPER(p.payment_method)::TEXT AS payment_method,
-      SUM(p.amount)::NUMERIC AS amount
+      p.amount::NUMERIC AS amount,
+      allocation.charge_weight
     FROM payments p
-    LEFT JOIN booking_room_map room_map ON room_map.booking_id = p.booking_id
+    LEFT JOIN booking_allocations allocation
+      ON allocation.booking_id = p.booking_id
     CROSS JOIN report_period rp
     WHERE p.payment_date >= rp.period_start
       AND p.payment_date < rp.end_exclusive
       AND UPPER(p.payment_status) = ANY($3::TEXT[])
-    GROUP BY room_map.room_id, UPPER(p.payment_method)
   )
-  SELECT room_id, movement_type, payment_method, amount FROM receipts
+  SELECT * FROM receipts ORDER BY movement_id, room_id
 `;
 
 const cancellationRefundsQuery = `
   WITH report_period AS (
     SELECT $1::DATE AS period_start, $2::DATE AS end_exclusive
   ),
-  booking_rooms AS (
-    SELECT booking_id, room_id FROM allotments
-    UNION ALL
-    SELECT accepted.booking_id, accepted.room_id
-    FROM booking_acceptances accepted
-    WHERE NOT EXISTS (
-      SELECT 1 FROM allotments existing WHERE existing.booking_id = accepted.booking_id
-    )
-  ),
-  booking_room_map AS (
-    SELECT booking_id, MIN(room_id::TEXT)::UUID AS room_id
-    FROM booking_rooms
-    GROUP BY booking_id
-    HAVING COUNT(DISTINCT room_id) = 1
-  )
+  ${bookingRoomAllocationCtes}
   SELECT
-    room_map.room_id,
+    r.id::TEXT AS movement_id,
+    allocation.room_id,
+    allocation.charge_weight,
     UPPER(r.refund_status)::TEXT AS refund_status,
     r.processed_at::DATE::TEXT AS processed_date,
     EXISTS (
@@ -504,11 +616,13 @@ const cancellationRefundsQuery = `
     ) AS is_cancellation,
     r.refund_amount::NUMERIC AS amount
   FROM refunds r
-  LEFT JOIN booking_room_map room_map ON room_map.booking_id = r.booking_id
+  LEFT JOIN booking_allocations allocation
+    ON allocation.booking_id = r.booking_id
   CROSS JOIN report_period rp
   WHERE r.processed_at IS NOT NULL
     AND r.processed_at::DATE >= rp.period_start
     AND r.processed_at::DATE < rp.end_exclusive
+  ORDER BY movement_id, allocation.room_id
 `;
 
 const relationshipGuestsQuery = `
@@ -582,7 +696,7 @@ const loadRoomFinancialReport = async (
       occupiedDays: occupiedDaysByRoom.get(row.room_id) ?? 0,
       periodDays: range.periodDays,
     }));
-  const eligibleRefundMovements = refundResult.rows
+  const eligibleRefundMovements = allocateFinancialMovementRows(refundResult.rows
     .filter((refund) => isReportableCancellationRefund({
       refundStatus: refund.refund_status,
       processedDate: refund.processed_date,
@@ -590,20 +704,17 @@ const loadRoomFinancialReport = async (
       isCancellation: refund.is_cancellation,
     }, range))
     .map((refund) => ({
-      roomId: refund.room_id,
-      movementType: "REFUND" as const,
-      paymentMethod: null,
+      movement_id: refund.movement_id,
+      room_id: refund.room_id,
+      movement_type: "REFUND" as const,
+      payment_method: null,
       amount: refund.amount,
-    }));
+      charge_weight: refund.charge_weight,
+    })));
   const money = aggregateRoomFinancialMovements(
     occupancyRows.map((room) => room.roomId),
     [
-      ...movementResult.rows.map((row) => ({
-        roomId: row.room_id,
-        movementType: row.movement_type,
-        paymentMethod: row.payment_method,
-        amount: row.amount,
-      })),
+      ...allocateFinancialMovementRows(movementResult.rows),
       ...eligibleRefundMovements,
     ]
   );
@@ -648,7 +759,7 @@ const loadRoomFinancialReport = async (
     totals,
     notes: [
       "Online receipts include both UPI and ONLINE payment methods; CASH and CHEQUE remain separate, and unrecognized methods appear under Other.",
-      "Booking-level receipts and refunds are assigned to a room only when that booking has one room assignment and the room is active guest-use inventory; ambiguous, inactive, or non-guest-room amounts are shown as unallocated.",
+      "Receipts and cancellation refunds are split across rooms in proportion to the booking-time room/bed charge snapshots. Older multi-room bookings without snapshots remain unallocated; single-room bookings remain fully assigned.",
       "Room-day denominators use the current active guest-room inventory because historical room activation and maintenance snapshots are not stored.",
       "Occupied days use stays with recorded check-ins and check-outs, with check-in date included and check-out date excluded; a same-day stay counts as one day. Cancelled and no-show bookings are excluded.",
       "Cancellation refunds include only PROCESSED refunds with an issued memo, dated by processed_at.",

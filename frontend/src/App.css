@@ -2086,6 +2086,30 @@
   color: #59675a;
 }
 
+.receptionist-checkout-bill-recovery {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 9998;
+  display: grid;
+  gap: 8px;
+  width: min(440px, calc(100vw - 40px));
+  padding: 16px;
+  border: 1px solid #f59e0b;
+  border-radius: 10px;
+  background: #fffbeb;
+  box-shadow: 0 8px 26px rgb(15 23 42 / 18%);
+}
+
+.receptionist-checkout-bill-recovery p {
+  margin: 0;
+  color: #991b1b;
+}
+
+.receptionist-checkout-bill-recovery button {
+  justify-self: end;
+}
+
 .receptionist-payment-panel {
   grid-column: 1 / -1;
   display: flex;
@@ -21115,8 +21139,31 @@ input[type="datetime-local"] {
     margin: 10mm;
   }
 
+  html.invoice-document-printing:has(.receptionist-application-print),
+  body.invoice-document-printing:has(.receptionist-application-print),
+  html.invoice-document-printing #root:has(.receptionist-application-print),
+  html.invoice-document-printing .receptionist-static-dashboard:has(> .receptionist-application-print) {
+    page: invoiceMemoPage !important;
+  }
+
   .invoice-printable {
     page: invoiceMemoPage;
+  }
+
+  html.invoice-document-printing #root:has(.receptionist-application-print) > :not(.receptionist-static-dashboard),
+  html.invoice-document-printing .receptionist-static-dashboard:has(> .receptionist-application-print) > :not(.receptionist-application-print) {
+    display: block !important;
+  }
+
+  html.invoice-document-printing .receptionist-application-print,
+  html.invoice-document-printing .receptionist-application-print * {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  html.invoice-document-printing .invoice-printable,
+  html.invoice-document-printing .invoice-printable * {
+    visibility: visible !important;
   }
 }
 
@@ -21974,6 +22021,16 @@ input[type="datetime-local"] {
     -webkit-print-color-adjust: exact;
   }
 
+  .daily-report-daily-printable .daily-report-first-page {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .daily-report-daily-printable .daily-report-continuation {
+    break-before: page;
+    page-break-before: always;
+  }
+
   .room-financial-printable {
     page: roomFinancialReportPage;
     box-sizing: border-box !important;
@@ -22429,8 +22486,8 @@ input[type="datetime-local"] {
 
 @media print {
     @page finalBillDocument {
-      size: 9in 16in;
-      margin: 0.2in;
+      size: A4 portrait;
+      margin: 5mm;
     }
 
     body * {

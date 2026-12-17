@@ -19,6 +19,7 @@ interface DailyReportRoom extends OccupancyTotals {
   roomId: string;
   roomNumber: string;
   category: string;
+  advanceAmount?: number;
 }
 
 interface UpcomingAdvanceBooking {
@@ -499,6 +500,7 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
   const renderRoomTable = (rooms: DailyReportRoom[], title: string) => {
     const guestTotal = rooms.reduce((total, room) => total + room.guests, 0);
     const amountTotal = rooms.reduce((total, room) => total + room.amount, 0);
+    const advanceAmountTotal = rooms.reduce((total, room) => total + (room.advanceAmount ?? 0), 0);
     return (
       <section className={showRelationships ? "daily-report-column daily-report-relationships" : "daily-report-column"}>
         <h2>{title}</h2>
@@ -509,6 +511,7 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
               {columns.map(({ label }) => <th key={label}>{label}</th>)}
               <th>{language === "mr" ? "एकूण" : "Total"}</th>
               <th>{language === "mr" ? "रक्कम" : "Amt"}</th>
+              {showRelationships && <th>{language === "mr" ? "आगाऊ रक्कम" : "Advance Amount"}</th>}
             </tr>
           </thead>
           <tbody>
@@ -518,11 +521,12 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
                 {columns.map(({ label, count }) => <td key={label}>{count(room)}</td>)}
                 <td>{room.guests}</td>
                 <td>{formatAmount(room.amount)}</td>
+                {showRelationships && <td>{formatAmount(room.advanceAmount ?? 0)}</td>}
               </tr>
             ))}
             {rooms.length === 0 && (
               <tr>
-                <td colSpan={columns.length + 3} className="daily-report-empty">
+                <td colSpan={columns.length + (showRelationships ? 4 : 3)} className="daily-report-empty">
                   {language === "mr" ? "खोल्या उपलब्ध नाहीत" : "No rooms configured"}
                 </td>
               </tr>
@@ -534,6 +538,7 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
               ))}
               <td>{guestTotal}</td>
               <td>{formatAmount(amountTotal)}</td>
+              {showRelationships && <td>{formatAmount(advanceAmountTotal)}</td>}
             </tr>
           </tbody>
         </table>
@@ -761,7 +766,10 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
       {loading && <p className="daily-report-loading">{language === "mr" ? "अहवाल लोड होत आहे..." : "Loading report..."}</p>}
 
       {report && !loading && (
-        <article className="daily-report-printable">
+        <article
+          className={`daily-report-printable${report.reportType === "DAILY" ? " daily-report-daily-printable" : ""}`}
+        >
+          <div className="daily-report-first-page">
           <header className="daily-report-sheet-header">
             <BrandLogo className="daily-report-sheet-logo" />
             <h1>
@@ -792,7 +800,7 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
 
           <div className="daily-report-tables">
             {renderRoomTable(leftRooms, language === "mr" ? "AC / NAC कक्ष" : "AC / NAC ROOMS")}
-            {renderRoomTable(rightRooms, language === "mr" ? "वसतिगृह / हॉल" : "B&B / DORMITORY / HALL")}
+            {renderRoomTable(rightRooms, language === "mr" ? "वसतिगृह / हॉल" : "DORMITORY / HALL")}
           </div>
 
           {showRelationships && report.genderTotals && (
@@ -805,7 +813,9 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
               </span>
             </section>
           )}
+          </div>
 
+          <div className="daily-report-continuation">
           <section className="daily-report-summary">
             <div>
               <strong>{language === "mr" ? "AC रिक्त खोल्या" : "AC Vacant Rooms"}</strong>
@@ -991,6 +1001,7 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
             {language === "mr" ? "अहवाल तयार केला:" : "Report generated"}{" "}
             {formatDateTime(report.generatedAt)}
           </footer>
+          </div>
         </article>
       )}
       {annualReport && reportType === "ANNUAL" && !loading && (

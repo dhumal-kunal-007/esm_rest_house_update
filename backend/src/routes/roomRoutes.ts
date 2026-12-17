@@ -3,22 +3,11 @@ import { pool } from "../config/db.js";
 import { getSuccessfulPaymentStatus } from "../services/successfulPaymentStatus.js";
 import { completeExpiredHousekeepingCycles } from "../services/roomHousekeeping.js";
 import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
-import { BedHoldConflict, syncBedHolds, validBedSelections } from "../services/dormitoryHolds.js";
+import { BedHoldConflict, occupiedBedHasStay, syncBedHolds, validBedSelections } from "../services/dormitoryHolds.js";
 import { isRequestId } from "../services/receptionistBookingRequests.js";
+import { AUTHORITY_ROLES } from "../services/vipRoomPermission.js";
 
 const router = Router();
-const AUTHORITY_ROLES = [
-  "DY_DIRECTOR",
-  "SUPERINTENDENT",
-  "WELFARE_ORGANISER",
-  "OLC_REST_HOUSE_MANAGER",
-] as const;
-
-const isAuthorityRole = (
-  role: unknown
-): role is (typeof AUTHORITY_ROLES)[number] =>
-  typeof role === "string" &&
-  AUTHORITY_ROLES.some((authorityRole) => authorityRole === role);
 
 interface RequestedDateRange {
   checkIn: string | null;
@@ -1587,17 +1576,11 @@ router.get("/", async (req, res) => {
 
         rc.category_name,
 
-        rp.can_book,
+        (rp.can_book OR ($1 = 'RECEPTIONIST' AND rp.can_allot AND approving_authority.role_name IS NOT NULL)) AS can_book,
         rp.can_allot,
         rp.can_approve,
         rp.emergency_allot,
-        approving_authority.role_name AS approval_authority_role,
-        (
-          $1 = 'RECEPTIONIST'
-          AND rp.can_book = FALSE
-          AND rp.can_allot = TRUE
-          AND approving_authority.role_name IS NOT NULL
-        ) AS is_other_authority_room
+        approving_authority.role_name AS approval_authority_role
 
       FROM rooms r
 
@@ -2353,272 +2336,21 @@ RECEPTIONIST EXPLICIT ALLOTMENT
 =========================================================
 */
 
-router.get(
-  "/authority-management",
-  async (req, res) => {
-    if (req.authUser?.role !== "ADMIN") {
-      return res.status(403).json({
-        success: false,
-        message: "Only an ADMIN can manage authority rooms.",
-      });
-    }
-
-    try {
-      const [assignedResult, eligibleResult, authorityResult] =
-        await Promise.all([
-          pool.query(
-            `
-            SELECT
-              r.id,
-              r.room_number,
-              rc.category_name,
-              authority.role_name AS authority_role
-            FROM rooms r
-            INNER JOIN room_categories rc
-              ON rc.id = r.category_id
-            INNER JOIN LATERAL (
-              SELECT rp.role_name
-              FROM room_permissions rp
-              WHERE rp.room_id = r.id
-                AND rp.role_name <> 'RECEPTIONIST'
-                AND rp.can_approve = TRUE
-              ORDER BY rp.role_name
-              LIMIT 1
-            ) authority ON TRUE
-            WHERE r.is_active = TRUE
-              AND r.is_bookable = TRUE
-              AND r.total_beds > 0
-            ORDER BY rc.category_name, r.room_number
-            `
-          ),
-          pool.query(
-            `
-            SELECT
-              r.id,
-              r.room_number,
-              rc.category_name
-            FROM rooms r
-            INNER JOIN room_categories rc
-              ON rc.id = r.category_id
-            WHERE r.is_active = TRUE
-              AND r.is_bookable = TRUE
-              AND r.total_beds > 0
-              AND NOT EXISTS (
-                SELECT 1
-                FROM room_permissions rp
-                WHERE rp.room_id = r.id
-                  AND rp.role_name <> 'RECEPTIONIST'
-                  AND rp.can_approve = TRUE
-              )
-            ORDER BY rc.category_name, r.room_number
-            `
-          ),
-          pool.query(
-            `
-            SELECT role_name
-            FROM roles
-            WHERE role_name = ANY($1::text[])
-            ORDER BY role_name
-            `,
-            [AUTHORITY_ROLES]
-          ),
-        ]);
-
-      return res.json({
-        success: true,
-        rooms: assignedResult.rows,
-        eligibleRooms: eligibleResult.rows,
-        authorities: authorityResult.rows.map(
-          (row: { role_name: string }) => row.role_name
-        ),
-      });
-    } catch (error) {
-      console.error("Authority room management fetch error:", error);
-      return res.status(500).json({
-        success: false,
-        message: "Unable to load authority room settings.",
-      });
-    }
+router.get("/vip-permission-authorities", async (req, res) => {
+  if (req.authUser?.role !== "RECEPTIONIST") {
+    return res.status(403).json({ message: "Receptionist access is required." });
   }
-);
-
-router.put(
-  "/authority-management/:roomId",
-  async (req, res) => {
-    if (req.authUser?.role !== "ADMIN") {
-      return res.status(403).json({
-        success: false,
-        message: "Only an ADMIN can manage authority rooms.",
-      });
-    }
-
-    const roomId = String(req.params.roomId);
-    const authorityRole = req.body?.authority_role;
-    if (!isAuthorityRole(authorityRole)) {
-      return res.status(400).json({
-        success: false,
-        message: "Select a valid authority.",
-      });
-    }
-
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      const roomResult = await client.query(
-        `
-        SELECT id
-        FROM rooms
-        WHERE id = $1
-          AND is_active = TRUE
-          AND is_bookable = TRUE
-          AND total_beds > 0
-        FOR UPDATE
-        `,
-        [roomId]
-      );
-      if (roomResult.rowCount === 0) {
-        await client.query("ROLLBACK");
-        return res.status(404).json({
-          success: false,
-          message: "The selected active, bookable room was not found.",
-        });
-      }
-
-      const roleResult = await client.query(
-        "SELECT 1 FROM roles WHERE role_name = $1",
-        [authorityRole]
-      );
-      if (roleResult.rowCount === 0) {
-        await client.query("ROLLBACK");
-        return res.status(400).json({
-          success: false,
-          message: "The selected authority role does not exist.",
-        });
-      }
-
-      await client.query(
-        `
-        UPDATE room_permissions
-        SET can_approve = FALSE
-        WHERE room_id = $1
-          AND role_name <> 'RECEPTIONIST'
-        `,
-        [roomId]
-      );
-      await client.query(
-        `
-        INSERT INTO room_permissions (
-          room_id, role_name, can_book, can_allot, can_approve, emergency_allot
-        )
-        VALUES ($1, 'RECEPTIONIST', FALSE, TRUE, FALSE, TRUE)
-        ON CONFLICT (room_id, role_name)
-        DO UPDATE SET
-          can_book = FALSE,
-          can_allot = TRUE,
-          can_approve = FALSE,
-          emergency_allot = TRUE
-        `,
-        [roomId]
-      );
-      await client.query(
-        `
-        INSERT INTO room_permissions (
-          room_id, role_name, can_book, can_allot, can_approve, emergency_allot
-        )
-        VALUES ($1, $2, FALSE, FALSE, TRUE, FALSE)
-        ON CONFLICT (room_id, role_name)
-        DO UPDATE SET
-          can_approve = TRUE
-        `,
-        [roomId, authorityRole]
-      );
-      await client.query("COMMIT");
-      return res.json({ success: true });
-    } catch (error) {
-      await client.query("ROLLBACK");
-      console.error("Authority room update error:", error);
-      return res.status(500).json({
-        success: false,
-        message: "Unable to save authority room settings.",
-      });
-    } finally {
-      client.release();
-    }
+  try {
+    const { rows } = await pool.query(
+      "SELECT role_name FROM roles WHERE role_name = ANY($1::text[]) ORDER BY role_name",
+      [AUTHORITY_ROLES]
+    );
+    return res.json({ authorities: rows.map(row => row.role_name) });
+  } catch (error) {
+    console.error("Unable to load VIP permission authorities:", error);
+    return res.status(500).json({ message: "Unable to load authorities." });
   }
-);
-
-router.delete(
-  "/authority-management/:roomId",
-  async (req, res) => {
-    if (req.authUser?.role !== "ADMIN") {
-      return res.status(403).json({
-        success: false,
-        message: "Only an ADMIN can manage authority rooms.",
-      });
-    }
-
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      const roomId = String(req.params.roomId);
-      const roomResult = await client.query(
-        `
-        SELECT id
-        FROM rooms
-        WHERE id = $1
-          AND is_active = TRUE
-          AND is_bookable = TRUE
-        FOR UPDATE
-        `,
-        [roomId]
-      );
-      if (roomResult.rowCount === 0) {
-        await client.query("ROLLBACK");
-        return res.status(404).json({
-          success: false,
-          message: "The selected active, bookable room was not found.",
-        });
-      }
-
-      await client.query(
-        `
-        UPDATE room_permissions
-        SET can_approve = FALSE
-        WHERE room_id = $1
-          AND role_name <> 'RECEPTIONIST'
-        `,
-        [roomId]
-      );
-      await client.query(
-        `
-        INSERT INTO room_permissions (
-          room_id, role_name, can_book, can_allot, can_approve, emergency_allot
-        )
-        VALUES ($1, 'RECEPTIONIST', TRUE, TRUE, TRUE, FALSE)
-        ON CONFLICT (room_id, role_name)
-        DO UPDATE SET
-          can_book = TRUE,
-          can_allot = TRUE,
-          can_approve = TRUE,
-          emergency_allot = FALSE
-        `,
-        [roomId]
-      );
-      await client.query("COMMIT");
-      return res.json({ success: true });
-    } catch (error) {
-      await client.query("ROLLBACK");
-      console.error("Authority room removal error:", error);
-      return res.status(500).json({
-        success: false,
-        message: "Unable to remove the authority room mapping.",
-      });
-    } finally {
-      client.release();
-    }
-  }
-);
-
+});
 router.get(
   "/authority-rooms",
   async (req, res) => {
@@ -2912,6 +2644,8 @@ router.get(
                   WHEN EXISTS (
                     SELECT 1
                     FROM allotments a
+                    INNER JOIN bookings occupied_booking
+                      ON occupied_booking.id = a.booking_id
                     INNER JOIN check_ins ci
                       ON ci.allotment_id = a.id
                     WHERE a.room_id = b.room_id
@@ -2921,6 +2655,14 @@ router.get(
                       )
                       AND a.allotment_status =
                         'ALLOTTED'
+                      AND (
+                        ($2::date IS NULL AND $3::date IS NULL)
+                        OR (
+                          ci.check_in_time::date < GREATEST($3::date, $2::date + 1)
+                          AND GREATEST(occupied_booking.expected_check_out_date,
+                            occupied_booking.check_in_date + 1) > $2::date
+                        )
+                      )
                       AND NOT EXISTS (
                         SELECT 1
                         FROM check_outs co
@@ -2939,11 +2681,15 @@ router.get(
                 'OUT OF SERVICE', 'BLOCKED', 'MAINTENANCE', 'STORE'
               )
                 THEN UPPER(b.bed_status)
+              WHEN UPPER(b.bed_status) = 'OCCUPIED' AND NOT ${occupiedBedHasStay}
+                THEN 'BLOCKED'
               WHEN EXISTS (
                 SELECT 1 FROM receptionist_bed_holds h
                 WHERE h.bed_id=b.id AND h.expires_at>clock_timestamp()
                   AND h.check_in_date < GREATEST($3::date, $2::date + 1) AND h.check_out_date > $2::date
-                  AND NOT (h.hold_id IS NOT DISTINCT FROM $4::uuid AND h.created_by IS NOT DISTINCT FROM $5::uuid)
+                  AND (h.booking_id IS NOT NULL OR NOT (
+                    h.hold_id IS NOT DISTINCT FROM $4::uuid AND h.created_by IS NOT DISTINCT FROM $5::uuid
+                  ))
               ) THEN 'HELD'
               ELSE 'AVAILABLE'
             END AS bed_status,

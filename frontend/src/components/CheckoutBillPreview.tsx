@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { formatTime } from "./cancellationFormat";
+import BrandLogo from "./BrandLogo";
 import "./CheckoutHousekeepingStep.css";
 
 export interface CheckoutBillPreviewData {
@@ -49,24 +50,24 @@ function CheckoutBillPreview({
   onClose,
 }: CheckoutBillPreviewProps) {
   const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState("");
+  const [savedPath, setSavedPath] = useState("");
   const [error, setError] = useState("");
+  const savedDialog = useRef<HTMLDialogElement>(null);
 
   const savePdf = async () => {
     setSaving(true);
     setError("");
-    setStatus("");
     try {
       if (!window.electronAPI?.saveBillPdf) {
-        window.print();
-        return;
+        throw new Error("Final bill PDF saving requires the desktop app.");
       }
 
       const saved = await window.electronAPI.saveBillPdf(
         bill.bill_number,
         userRole === "ADMIN"
       );
-      setStatus(`Bill saved: ${saved.filePath}`);
+      setSavedPath(saved.filePath);
+      savedDialog.current?.showModal();
     } catch (saveError) {
       console.error("Checkout bill PDF save failed:", saveError);
       setError(
@@ -93,9 +94,6 @@ function CheckoutBillPreview({
             <h1 id="checkout-bill-title">Final Bill Preview</h1>
           </div>
           <div className="checkout-followup-actions">
-            <button type="button" className="checkout-followup-secondary" onClick={onClose}>
-              Done
-            </button>
             <button type="button" className="checkout-followup-secondary" onClick={() => window.print()}>
               Print
             </button>
@@ -110,17 +108,16 @@ function CheckoutBillPreview({
           </div>
         </div>
 
-        {(status || error) && (
-          <p className={error ? "checkout-followup-error" : "checkout-followup-saved"} role={error ? "alert" : "status"}>
-            {error || status}
-          </p>
-        )}
+        {error && <p className="checkout-followup-error" role="alert">{error}</p>}
 
         <article className="checkout-followup-bill-printable">
           <header className="checkout-followup-bill-header">
-            <div>
+            <div className="checkout-followup-bill-brand">
+              <BrandLogo />
+              <div>
               <strong>ESM REST HOUSE</strong>
               <span>Government Rest House</span>
+              </div>
             </div>
             <div>
               <h2>FINAL BILL</h2>
@@ -182,6 +179,14 @@ function CheckoutBillPreview({
           </p>
         </article>
       </section>
+      <dialog ref={savedDialog} className="checkout-bill-saved-dialog" aria-labelledby="checkout-bill-saved-title">
+        <h2 id="checkout-bill-saved-title">Final bill PDF saved</h2>
+        <p>{savedPath}</p>
+        <button type="button" className="checkout-followup-primary" onClick={() => {
+          savedDialog.current?.close();
+          onClose();
+        }}>OK</button>
+      </dialog>
     </div>
   );
 }

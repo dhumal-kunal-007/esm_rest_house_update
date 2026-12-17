@@ -1,5 +1,6 @@
 import { acknowledgeOrClaimDirectStep } from "../services/receptionistBookingRequests.js";
-import { competingHold } from "../services/dormitoryHolds.js";
+import { canReserveDormitoryBed, competingHold, occupiedBedHasStay } from "../services/dormitoryHolds.js";
+import { isAuthorityRole, isVipPermissionRoom } from "../services/vipRoomPermission.js";
 import { Router, Request, Response } from "express";
 import { pool } from "../config/db.js";
 import { childSharingRoom } from "../services/roomOccupancy.js";
@@ -329,15 +330,27 @@ router.post("/", async (req: Request, res: Response) => {
       `,
       [roomId]
     );
-    const approvalAuthorityRole =
+    let approvalAuthorityRole =
       approvalAuthorityResult.rows[0]?.role_name ?? null;
 
+    if (isVipPermissionRoom(room.room_number)) {
+      const { rows } = await client.query(
+        `SELECT progress_data -> 'vip_permission' ->> 'authority_role' AS authority
+         FROM booking_workflow_progress WHERE booking_id = $1
+           AND progress_data -> 'vip_permission' ->> 'room_id' = $2::text`,
+        [bookingId, roomId]
+      );
+      if (!isAuthorityRole(rows[0]?.authority)) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ message: "Record authority permission before booking AC 22 or AC 23." });
+      }
+    }
     if (req.authUser?.role === "RECEPTIONIST") {
       const permission = await client.query(
         `SELECT 1 FROM room_permissions
          WHERE room_id = $1 AND role_name = 'RECEPTIONIST'
            AND (can_book OR (can_allot AND $2::text <> 'RECEPTIONIST'))`,
-        [roomId, approvalAuthorityRole]
+      [roomId, approvalAuthorityRole]
       );
       if (permission.rowCount === 0) {
         await client.query("ROLLBACK");
@@ -346,6 +359,7 @@ router.post("/", async (req: Request, res: Response) => {
           message: "Receptionists cannot request or book this room.",
         });
       }
+      approvalAuthorityRole = "RECEPTIONIST";
     }
 
     if (
@@ -559,8 +573,9 @@ router.post("/", async (req: Request, res: Response) => {
           room_id,
           bed_number,
           bed_status,
-          is_active
-        FROM beds
+          is_active,
+          ${occupiedBedHasStay} AS has_occupying_stay
+        FROM beds b
         WHERE id = $1
           AND room_id = $2
         `,
@@ -594,9 +609,7 @@ router.post("/", async (req: Request, res: Response) => {
        */
 
       if (
-        !["AVAILABLE", "BOOKED"].includes(
-          String(bed.bed_status).toUpperCase()
-        )
+        !canReserveDormitoryBed(String(bed.bed_status), isDormitory && bed.has_occupying_stay)
       ) {
         await client.query("ROLLBACK");
 

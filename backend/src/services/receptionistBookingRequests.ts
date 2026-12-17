@@ -11,14 +11,15 @@ const roomCategories = ["AC", "NON_AC", "VIP", "DORMITORY", "HALL"];
 export function parseReceptionistBookingIntent(value: unknown, guestCount: number) {
   if (!value || typeof value !== "object") return null;
   const intent = value as Record<string, unknown>;
-  const { guestType, category, paymentMethod, transactionNumber, requiresAuthorityApproval, selections,
+  const { guestType, category, paymentMethod, transactionNumber, requiresAuthorityApproval, selections, permissionTakenFrom,
     cashAmountReceived, paymentDate, chequeDate, invoiceType, invoiceDate } = intent;
   const date = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
   if (typeof guestType !== "string" || !guestTypes.includes(guestType) ||
       typeof category !== "string" || !roomCategories.includes(category) ||
       typeof paymentMethod !== "string" || !["CASH", "UPI", "CHEQUE", "ONLINE"].includes(paymentMethod) ||
       typeof transactionNumber !== "string" || transactionNumber.length > 200 ||
-      typeof requiresAuthorityApproval !== "boolean" ||
+      (requiresAuthorityApproval !== undefined && requiresAuthorityApproval !== false) ||
+      (permissionTakenFrom !== undefined && typeof permissionTakenFrom !== "string") ||
       (cashAmountReceived !== null && (typeof cashAmountReceived !== "number" ||
         !Number.isFinite(cashAmountReceived) || cashAmountReceived <= 0)) ||
       !date(paymentDate) || (chequeDate !== null && !date(chequeDate)) ||
@@ -34,7 +35,7 @@ export function parseReceptionistBookingIntent(value: unknown, guestCount: numbe
         !guestTypes.includes(selection.guestType)) return null;
     cleanSelections.push({ roomId: selection.roomId, bedId: selection.bedId, guestType: selection.guestType });
   }
-  return { guestType, category, paymentMethod, transactionNumber, requiresAuthorityApproval,
+  return { guestType, category, paymentMethod, transactionNumber, requiresAuthorityApproval: false, permissionTakenFrom,
     selections: cleanSelections, cashAmountReceived, paymentDate, chequeDate, invoiceType, invoiceDate };
 }
 

@@ -13,7 +13,8 @@ type PaymentIntent = {
 type BookingIntent = PaymentIntent & {
   guestType: DirectBookingDetails["guestType"];
   category: string;
-  requiresAuthorityApproval: boolean;
+  requiresAuthorityApproval?: boolean;
+  permissionTakenFrom?: string;
   selections: Array<{ roomId: string; bedId: string | null; guestType: DirectBookingDetails["guestType"] }>;
 };
 export type BookingProgress = {
@@ -63,7 +64,7 @@ export function bookingIntent(details: DirectBookingDetails, guestCount: number)
   const category = ["DORMITORY", "HALL", "VIP", "AC"].includes(normalized) ? normalized : "NON_AC";
   const paymentDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Kolkata" });
   return {
-    guestType: details.guestType, category, requiresAuthorityApproval: details.requiresAuthorityApproval ?? false,
+    guestType: details.guestType, category, permissionTakenFrom: details.permissionTakenFrom,
     paymentMethod: details.paymentMethod, transactionNumber: details.transactionNumber,
     cashAmountReceived: details.cashAmountReceived ?? null, paymentDate, chequeDate: details.chequeDate || null,
     invoiceType: details.invoiceType ?? "CASH_MEMO", invoiceDate: details.invoiceDate || paymentDate,
@@ -99,6 +100,10 @@ export async function continueBookingRequest(
   if (state.allotted || ["ALLOTTED", "CHECKED_IN", "CHECKED_OUT"].includes(state.booking_status)) {
     return { state, next: "COMPLETE" as const };
   }
+  const legacyAuthorityApproval = Boolean(intent.requiresAuthorityApproval || state.requires_authority_approval);
+  if (legacyAuthorityApproval && state.approval_status !== "APPROVED") {
+    throw new Error("This historical authority request uses the retired approval workflow.");
+  }
   let savedAcceptance = false;
   for (const [index, guestId] of guests.entries()) {
     if (state.accepted_guest_ids.includes(guestId)) continue;
@@ -120,13 +125,11 @@ export async function continueBookingRequest(
     });
     state = await refresh();
   }
-  if (intent.requiresAuthorityApproval || state.requires_authority_approval) {
-    return { state, next: state.approval_status === "APPROVED" ? "RESUME" as const : "APPROVAL" as const };
-  }
-  if (state.approval_status !== "APPROVED") {
+  if (!legacyAuthorityApproval && state.approval_status !== "APPROVED") {
     await send(`/approvals/${id}/approve`, { approver_id: userId, remarks: "Approved by Receptionist direct booking." });
     state = await refresh();
   }
+  if (legacyAuthorityApproval) return { state, next: "RESUME" as const };
   if (!state.payment_id) {
     const amount = Number(state.total_amount);
     if (!Number.isFinite(amount) || amount <= 0) throw new Error("The server did not return a valid booking amount.");

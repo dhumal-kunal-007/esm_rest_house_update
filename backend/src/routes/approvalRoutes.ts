@@ -226,10 +226,13 @@ router.get(
 
                     INNER JOIN users creator
                         ON creator.id = bk.created_by
+                    INNER JOIN roles creator_role
+                        ON creator_role.id = creator.role_id
 
                     WHERE
                         bk.approval_status = 'PENDING'
                         AND bk.acceptance_status = 'ACCEPTED'
+                        AND ($1 = 'RECEPTIONIST' OR creator_role.role_name <> 'RECEPTIONIST')
                         AND (
                             SELECT COUNT(DISTINCT complete_ba.guest_id)
                             FROM booking_acceptances complete_ba
@@ -684,6 +687,17 @@ router.post(
                 throw new Error(
                     "This booking is no longer awaiting approval."
                 );
+            }
+
+            if (approver.role_name !== "RECEPTIONIST") {
+                const { rowCount } = await client.query(
+                    `SELECT 1 FROM bookings bk
+                     JOIN users creator ON creator.id = bk.created_by
+                     JOIN roles creator_role ON creator_role.id = creator.role_id
+                     WHERE bk.id = $1 AND creator_role.role_name = 'RECEPTIONIST'`,
+                    [bookingId]
+                );
+                if (rowCount) throw new Error("The receptionist authority approval workflow has been retired.");
             }
 
             const acceptedGuestResult = await client.query(

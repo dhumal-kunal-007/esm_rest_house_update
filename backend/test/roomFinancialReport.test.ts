@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  allocateAmountByRoomCharges,
   aggregateRoomFinancialMovements,
   compareRoomFinancialOrder,
   countGuestRelationships,
@@ -121,6 +122,31 @@ test("payment status policy includes successful states and excludes partial or f
   assert.equal(isSuccessfulPaymentStatus("COMPLETED"), true);
   assert.equal(isSuccessfulPaymentStatus("PARTIAL"), false);
   assert.equal(isSuccessfulPaymentStatus("FAILED"), false);
+});
+
+test("room charge allocation is proportional and reconciles every cent", () => {
+  assert.deepEqual(
+    allocateAmountByRoomCharges("10.00", [
+      { roomId: "room-1", charge: "25.00" },
+      { roomId: "room-2", charge: "75.00" },
+    ]),
+    [
+      { roomId: "room-1", amount: 2.5 },
+      { roomId: "room-2", amount: 7.5 },
+    ]
+  );
+  assert.deepEqual(
+    allocateAmountByRoomCharges("0.01", [
+      { roomId: "room-1", charge: "1.00" },
+      { roomId: "room-2", charge: "1.00" },
+      { roomId: "room-3", charge: "1.00" },
+    ]),
+    [
+      { roomId: "room-1", amount: 0.01 },
+      { roomId: "room-2", amount: 0 },
+      { roomId: "room-3", amount: 0 },
+    ]
+  );
 });
 
 test("refunds count only when processed, memoed, cancellation-linked, and processed in-period", () => {

@@ -33,6 +33,7 @@ export interface DailyReportSnapshot {
     roomId: string;
     roomNumber: string;
     category: string;
+    advanceAmount: number;
   }>;
   totals: OccupancyTotals;
   genderTotals?: { male: number; female: number };
@@ -93,6 +94,7 @@ interface RoomReportRow extends QueryResultRow {
   gender_female: number;
   guests: number | string;
   amount: number | string;
+  advance_amount: number | string;
 }
 
 interface ActivityReportRow extends QueryResultRow {
@@ -265,14 +267,33 @@ export const getUpcomingAdvanceBookings = async (
 };
 
 const queryReportRooms = (
-  db: ReportDbConnection, reportDate: string, periodEnd: string, roomIds?: string[]
+  db: ReportDbConnection,
+  reportDate: string,
+  periodStart: string,
+  periodEnd: string,
+  roomIds?: string[]
 ) =>
   db.query<RoomReportRow>(
     `
     WITH report_period AS (
       SELECT
         $1::DATE AS report_date,
-        $2::TIMESTAMPTZ AS period_end
+        $2::TIMESTAMPTZ AS period_start,
+        $3::TIMESTAMPTZ AS period_end
+    ),
+    advance_payments AS (
+      SELECT
+        b.id AS booking_id,
+        SUM(p.amount)::NUMERIC(12, 2) AS advance_amount
+      FROM bookings b
+      INNER JOIN payments p ON p.booking_id = b.id
+      CROSS JOIN report_period rp
+      WHERE
+        UPPER(b.booking_type) = 'ADVANCE'
+        AND p.payment_date >= rp.period_start
+        AND p.payment_date < rp.period_end
+        AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
+      GROUP BY b.id
     ),
     checked_in_guests AS (
       SELECT
@@ -294,6 +315,7 @@ const queryReportRooms = (
         g.guest_category,
         g.date_of_birth,
         COALESCE(bp.total_amount, 0)::NUMERIC AS booking_amount,
+        COALESCE(ap.advance_amount, 0)::NUMERIC AS advance_amount,
         COUNT(*) OVER (PARTITION BY a.booking_id) AS booking_guest_count
       FROM check_ins ci
       INNER JOIN allotments a ON a.id = ci.allotment_id
@@ -301,6 +323,7 @@ const queryReportRooms = (
       INNER JOIN guests g ON g.id = ci.guest_id
       CROSS JOIN report_period rp
       LEFT JOIN booking_pricing bp ON bp.booking_id = a.booking_id
+      LEFT JOIN advance_payments ap ON ap.booking_id = a.booking_id
       WHERE
         b.approval_status = 'APPROVED'
         AND b.acceptance_status = 'ACCEPTED'
@@ -357,7 +380,11 @@ const queryReportRooms = (
         ROUND(
           SUM(booking_amount / NULLIF(booking_guest_count, 0)),
           2
-        )::NUMERIC(12, 2) AS amount
+        )::NUMERIC(12, 2) AS amount,
+        ROUND(
+          SUM(advance_amount / NULLIF(booking_guest_count, 0)),
+          2
+        )::NUMERIC(12, 2) AS advance_amount
       FROM checked_in_guests
       GROUP BY room_id
     )
@@ -373,14 +400,15 @@ const queryReportRooms = (
       COALESCE(rt.gender_male, 0) AS gender_male,
       COALESCE(rt.gender_female, 0) AS gender_female,
       COALESCE(rt.guests, 0)::INTEGER AS guests,
-      COALESCE(rt.amount, 0)::NUMERIC(12, 2) AS amount
+      COALESCE(rt.amount, 0)::NUMERIC(12, 2) AS amount,
+      COALESCE(rt.advance_amount, 0)::NUMERIC(12, 2) AS advance_amount
     FROM rooms r
     INNER JOIN room_categories rc ON rc.id = r.category_id
     LEFT JOIN room_totals rt ON rt.room_id = r.id
     WHERE
-      CASE WHEN $3::UUID[] IS NULL THEN
+      CASE WHEN $4::UUID[] IS NULL THEN
         r.is_active = TRUE AND UPPER(COALESCE(r.room_status, '')) <> 'STORE'
-      ELSE r.id = ANY($3::UUID[]) END
+      ELSE r.id = ANY($4::UUID[]) END
     ORDER BY
       CASE
         WHEN LOWER(REPLACE(REPLACE(TRIM(rc.category_name), '-', ''), ' ', ''))
@@ -396,24 +424,33 @@ const queryReportRooms = (
         NULLS LAST,
       r.room_number
     `,
-    [reportDate, periodEnd, roomIds ?? null]
+    [reportDate, periodStart, periodEnd, roomIds ?? null]
   );
 
 // Resolve counts missing from saved reports using the stays active at their cutoff.
 export async function withDailyOccupancyCounts(
   snapshot: DailyReportSnapshot, db: ReportDbConnection = pool
 ): Promise<DailyReportSnapshot> {
-  if (snapshot.reportType !== "DAILY" || (snapshot.totals.relationships && snapshot.genderTotals)) {
+  if (snapshot.reportType !== "DAILY") {
     return snapshot;
   }
-  const result = await queryReportRooms(db, snapshot.reportDate, snapshot.periodEnd, snapshot.rooms.map((room) => room.roomId));
+  const result = await queryReportRooms(
+    db,
+    snapshot.reportDate,
+    snapshot.periodStart,
+    snapshot.periodEnd,
+    snapshot.rooms.map((room) => room.roomId)
+  );
   const genderTotals = snapshot.genderTotals ?? sumGenderCounts(result.rows);
-  if (snapshot.totals.relationships) return { ...snapshot, genderTotals };
-  const countsByRoom = new Map(result.rows.map((row) => [String(row.room_id), row.relationships]));
+  const rowsByRoom = new Map(result.rows.map((row) => [String(row.room_id), row]));
   const rooms = snapshot.rooms.map((room) => ({
     ...room,
-    relationships: countsByRoom.get(room.roomId),
+    advanceAmount: Number(rowsByRoom.get(room.roomId)?.advance_amount ?? room.advanceAmount ?? 0),
+    ...(snapshot.totals.relationships
+      ? {}
+      : { relationships: rowsByRoom.get(room.roomId)?.relationships }),
   }));
+  if (snapshot.totals.relationships) return { ...snapshot, genderTotals, rooms };
   return {
     ...snapshot,
     genderTotals,
@@ -531,7 +568,7 @@ export const buildDailyReportSnapshot = async (
   const periodStart = toIsoString(period.period_start);
   const periodEnd = toIsoString(period.period_end);
 
-  const roomsResult = await queryReportRooms(db, period.report_date, periodEnd);
+  const roomsResult = await queryReportRooms(db, period.report_date, periodStart, periodEnd);
 
   const activityResult = await db.query<ActivityReportRow>(
     `
@@ -663,6 +700,7 @@ export const buildDailyReportSnapshot = async (
     relationships: row.relationships,
     guests: Number(row.guests),
     amount: Number(row.amount),
+    advanceAmount: Number(row.advance_amount),
   }));
   return {
     reportType,

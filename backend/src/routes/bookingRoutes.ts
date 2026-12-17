@@ -1,5 +1,6 @@
 import { invoiceGeneratedAtSql } from "../services/invoiceGeneratedAt.js";
 import { BedHoldConflict, syncBedHolds, validBedSelections } from "../services/dormitoryHolds.js";
+import { isAuthorityRole, isVipPermissionRoom } from "../services/vipRoomPermission.js";
 import { randomUUID } from "node:crypto";
 import { Router, type RequestHandler } from "express";
 import type { PoolClient } from "pg";
@@ -806,6 +807,29 @@ router.post("/", parseBookingFiles, async (req, res) => {
            CREATE BOOKING
         ========================================= */
 
+        let vipPermission: { room_id: string; authority_role: string } | undefined;
+        if (directIntent) {
+            const roomIds = [...new Set(directIntent.selections.map(selection => selection.roomId.toLowerCase()))];
+            const { rows: selectedRooms } = await client.query(
+                "SELECT id, room_number FROM rooms WHERE id = ANY($1::uuid[])",
+                [roomIds],
+            );
+            const vipRoom = selectedRooms.find(room => isVipPermissionRoom(room.room_number));
+            const authority = directIntent.permissionTakenFrom;
+            if (vipRoom && (roomIds.length !== 1 || typeof authority !== "string" || !isAuthorityRole(authority)
+                || !(await client.query("SELECT 1 FROM roles WHERE role_name = $1", [authority])).rowCount)) {
+                await client.query("ROLLBACK");
+                return res.status(400).json({ message: "Select a valid Permission Taken From authority for AC 22 or AC 23." });
+            }
+            if (!vipRoom && authority !== undefined) {
+                await client.query("ROLLBACK");
+                return res.status(400).json({ message: "Authority permission applies only to AC 22 and AC 23." });
+            }
+            if (vipRoom && typeof authority === "string") {
+                vipPermission = { room_id: vipRoom.id, authority_role: authority };
+            }
+        }
+
         const bookingResult =
             await client.query(
                 `
@@ -883,7 +907,7 @@ router.post("/", parseBookingFiles, async (req, res) => {
             )
             VALUES ($1, 'AVAILABILITY', $2::JSONB, $3)
             `,
-            [booking.id, JSON.stringify(stayTimes), req.authUser?.id ?? created_by]
+            [booking.id, JSON.stringify(vipPermission ? { ...stayTimes, vip_permission: vipPermission } : stayTimes), req.authUser?.id ?? created_by]
         );
 
         await client.query(
@@ -2761,6 +2785,9 @@ router.put("/:bookingId/progress", async (req, res) => {
             message: "Booking progress data must be an object.",
         });
     }
+    if ("vip_permission" in progressData) {
+        return res.status(400).json({ message: "VIP permission is recorded when the booking is created." });
+    }
 
     const client = await pool.connect();
     try {
@@ -3228,7 +3255,15 @@ router.post("/:bookingId/pricing", async (req, res) => {
         const rateField = roomRateColumnForGuestType(guestType);
         let unitRates: number[];
         let accommodationUnits = acceptanceResult.rows.reduce((sum, row) => sum + Number(row.room_count), 0);
+        let bookingUnitCharges: Array<{
+            roomId: string;
+            bedId: string | null;
+            dailyRate: number;
+            stayAmount: number;
+        }> = [];
         let dmBedRateDetails: Array<{
+            roomId: string;
+            bedId: string;
             roomName: string;
             bedNumber: number;
             guestName: string;
@@ -3242,6 +3277,8 @@ router.post("/:bookingId/pricing", async (req, res) => {
             const bedRateResult = await client.query(
                 `
                 SELECT
+                    r.id AS room_id,
+                    bd.id AS bed_id,
                     r.room_number,
                     bd.bed_number,
                     g.guest_name,
@@ -3286,6 +3323,8 @@ router.post("/:bookingId/pricing", async (req, res) => {
 
             const resolvedBedRates = bedRateResult.rows.map(
                 (row: {
+                    room_id: string;
+                    bed_id: string;
                     room_number: string;
                     bed_number: number;
                     guest_name: string;
@@ -3317,6 +3356,8 @@ router.post("/:bookingId/pricing", async (req, res) => {
                                 : row.civilian_room_rate;
 
                     return {
+                        roomId: String(row.room_id),
+                        bedId: String(row.bed_id),
                         roomName: row.room_number,
                         bedNumber: Number(row.bed_number),
                         guestName: row.guest_name,
@@ -3340,6 +3381,7 @@ router.post("/:bookingId/pricing", async (req, res) => {
                 `
                 SELECT DISTINCT
                     r.id AS unit_id,
+                    r.id AS room_id,
                     card.${rateField} AS unit_rate
                 FROM booking_acceptances ba
                 INNER JOIN rooms r
@@ -3353,10 +3395,19 @@ router.post("/:bookingId/pricing", async (req, res) => {
                 `,
                 [booking.id]
             );
-            unitRates = rateResult.rows.map(
-                (row: { unit_rate: string | number | null }) =>
-                    row.unit_rate === null ? Number.NaN : Number(row.unit_rate)
+            const resolvedRoomRates = rateResult.rows.map(
+                (row: { room_id: string; unit_rate: string | number | null }) => ({
+                    roomId: String(row.room_id),
+                    dailyRate: row.unit_rate === null ? Number.NaN : Number(row.unit_rate),
+                })
             );
+            unitRates = resolvedRoomRates.map((unit) => unit.dailyRate);
+            bookingUnitCharges = resolvedRoomRates.map((unit) => ({
+                roomId: unit.roomId,
+                bedId: null,
+                dailyRate: unit.dailyRate,
+                stayAmount: 0,
+            }));
         }
 
         const pricing = calculateBookingPricing({
@@ -3373,6 +3424,19 @@ router.post("/:bookingId/pricing", async (req, res) => {
                 ...detail,
                 stayAmount: Math.round(
                     (detail.dailyRate * pricing.accommodationDays + Number.EPSILON) * 100
+                ) / 100,
+            }));
+            bookingUnitCharges = dmBedRateDetails.map((detail) => ({
+                roomId: detail.roomId,
+                bedId: detail.bedId,
+                dailyRate: detail.dailyRate,
+                stayAmount: detail.stayAmount,
+            }));
+        } else {
+            bookingUnitCharges = bookingUnitCharges.map((unit) => ({
+                ...unit,
+                stayAmount: Math.round(
+                    (unit.dailyRate * pricing.accommodationDays + Number.EPSILON) * 100
                 ) / 100,
             }));
         }
@@ -3457,6 +3521,22 @@ router.post("/:bookingId/pricing", async (req, res) => {
             "UPDATE bookings SET guest_type = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2",
             [pricing.guestType, booking.id]
         );
+
+        await client.query(
+            "DELETE FROM booking_room_charge_snapshots WHERE booking_id = $1",
+            [booking.id]
+        );
+        for (const charge of bookingUnitCharges) {
+            await client.query(
+                `
+                INSERT INTO booking_room_charge_snapshots (
+                    booking_id, room_id, bed_id, daily_rate, stay_amount
+                )
+                VALUES ($1, $2, $3, $4, $5)
+                `,
+                [booking.id, charge.roomId, charge.bedId, charge.dailyRate, charge.stayAmount]
+            );
+        }
 
         await client.query(
             `

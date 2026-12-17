@@ -109,11 +109,15 @@ test("a failed lock keeps the paid invoice available and a committed lock is fin
   assert.equal(submitted.filter((step) => step === "invoices").length, 1);
 });
 
-test("external approval still requires the existing payment review after approval", async () => {
-  const { submit, state, submitted } = fixture();
-  state.requires_authority_approval = true;
-  assert.equal((await submit()).next, "APPROVAL");
-  state.approval_status = "APPROVED";
-  assert.equal((await submit()).next, "RESUME");
-  assert.deepEqual(submitted, ["acceptances", "pricing"]);
+test("retired authority requests stay blocked until approved, then use payment review", async () => {
+  const pending = fixture();
+  pending.state.requires_authority_approval = true;
+  await assert.rejects(pending.submit(), /retired approval workflow/);
+  assert.deepEqual(pending.submitted, []);
+
+  const approved = fixture();
+  approved.state.requires_authority_approval = true;
+  approved.state.approval_status = "APPROVED";
+  assert.equal((await approved.submit()).next, "RESUME");
+  assert.deepEqual(approved.submitted, ["acceptances", "pricing"]);
 });

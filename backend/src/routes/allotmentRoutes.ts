@@ -12,7 +12,7 @@ import { datesOverlap } from "../services/dateOverlap.js";
 import { checkBedDateConflict } from "../services/bedDateConflict.js";
 import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 import { hasHousekeepingDateConflict, isHousekeepingApplicableCategory } from "../services/roomHousekeeping.js";
-import { competingHold } from "../services/dormitoryHolds.js";
+import { canReserveDormitoryBed, competingHold, occupiedBedHasStay } from "../services/dormitoryHolds.js";
 
 const router = Router();
 
@@ -3409,9 +3409,10 @@ router.post(
               room_id,
               bed_number,
               bed_status,
-              is_active
+              is_active,
+              ${occupiedBedHasStay} AS has_occupying_stay
 
-            FROM beds
+            FROM beds b
 
             WHERE
               id = $1
@@ -3443,9 +3444,7 @@ router.post(
         }
 
         if (
-          !["AVAILABLE", "BOOKED"].includes(
-            String(bed.bed_status).toUpperCase()
-          )
+          !canReserveDormitoryBed(String(bed.bed_status), bed.has_occupying_stay)
         ) {
           throw new Error(
             `Bed ${bed.bed_number} in room ${room.room_number} is not available.`
@@ -3538,7 +3537,7 @@ router.post(
           UPDATE beds
           SET
             bed_status = 'BOOKED'
-          WHERE id = $1
+          WHERE id = $1 AND UPPER(bed_status) <> 'OCCUPIED'
           `,
           [bedId]
         );
@@ -3574,6 +3573,10 @@ router.post(
           SET
             room_status =
               CASE
+                WHEN EXISTS (
+                  SELECT 1 FROM beds
+                  WHERE room_id = $1 AND is_active AND UPPER(bed_status) = 'OCCUPIED'
+                ) THEN 'OCCUPIED'
                 WHEN $2 = 0
                   THEN 'BOOKED'
                 ELSE 'AVAILABLE'

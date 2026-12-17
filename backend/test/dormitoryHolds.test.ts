@@ -18,13 +18,13 @@ test("a draft may span dormitories but cannot reuse a bed or submit a malformed 
   assert.ok(!validBedSelections([null]));
 });
 
-function fixture(mine: boolean) {
+function fixture(mine: boolean, dmState: Record<string, unknown> = {}) {
   const writes: unknown[][] = [];
   const client = {
     async query(sql: string, values: unknown[]) {
       if (sql.includes(" AS mine")) return { rows: [
-        { id: dm.bedId, room_id: dm.roomId, gender_restriction: "FEMALE", category_name: "DORMITORY", mine: true },
-        { id: hall.bedId, room_id: hall.roomId, gender_restriction: "ANY", category_name: "HALL", mine },
+        { id: dm.bedId, room_id: dm.roomId, gender_restriction: "FEMALE", category_name: "DORMITORY", bed_status: "AVAILABLE", mine: true, ...dmState },
+        { id: hall.bedId, room_id: hall.roomId, gender_restriction: "ANY", category_name: "HALL", bed_status: "AVAILABLE", mine },
       ] };
       if (/DELETE FROM|INSERT INTO/.test(sql)) writes.push(values);
       return { rows: [] };
@@ -50,4 +50,21 @@ test("a successful handoff binds both selected beds to the committed booking", a
     bookingId, requireHold: true, genders: ["FEMALE", "MALE"],
   });
   assert.deepEqual(writes[1], [holdId, userId, ...stay, bookingId, [dm.bedId, hall.bedId]]);
+});
+
+test("a physically occupied bed with a tracked stay can be held for non-overlapping dates", async () => {
+  const { client, writes } = fixture(true, { bed_status: "OCCUPIED", has_occupying_stay: true });
+  await syncBedHolds(client, userId, holdId, [dm], ...stay);
+  assert.deepEqual(writes[1], [holdId, userId, ...stay, null, [dm.bedId]]);
+});
+
+test("an overlapping reservation or competing hold prevents changes to existing holds", async () => {
+  for (const [state, message] of [
+    [{ reserved: true }, /overlapping stay/],
+    [{ held: true }, /holding the bed/],
+  ] as const) {
+    const { client, writes } = fixture(true, { bed_status: "OCCUPIED", has_occupying_stay: true, ...state });
+    await assert.rejects(syncBedHolds(client, userId, holdId, [dm], ...stay), message);
+    assert.equal(writes.length, 0);
+  }
 });

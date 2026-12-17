@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import type { PoolClient } from "pg";
 import { pool } from "../config/db.js";
 import { resolveActualCheckInTimestamp } from "../services/checkInAccounting.js";
-import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
+import { arrivalEligibilitySql, BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE, isBookingTime } from "../services/bookingSchedule.js";
 import { getSuccessfulPaymentStatus } from "../services/successfulPaymentStatus.js";
 
 const router = Router();
@@ -10,9 +10,11 @@ const router = Router();
 // Match the cancellation lock order: booking first, then allotments and rooms.
 async function lockBookingForCheckIn(client: PoolClient, bookingId: string, res: Response) {
   const { rows } = await client.query(
-    `SELECT id, booking_reference, booking_status, approval_status, acceptance_status,
-            check_in_date::text AS check_in_date, expected_check_out_date
-     FROM bookings WHERE id = $1 FOR UPDATE`,
+    `SELECT b.id, b.booking_reference, b.booking_status, b.approval_status, b.acceptance_status,
+            b.check_in_date::text AS check_in_date, b.expected_check_out_date,
+            progress.progress_data ->> 'check_in_time' AS expected_check_in_time
+     FROM bookings b LEFT JOIN booking_workflow_progress progress ON progress.booking_id = b.id
+     WHERE b.id = $1 FOR UPDATE OF b`,
     [bookingId]
   );
   const booking = rows[0];
@@ -27,6 +29,12 @@ async function lockBookingForCheckIn(client: PoolClient, bookingId: string, res:
   }
   return booking;
 }
+
+const localNow = "(statement_timestamp() AT TIME ZONE $2::text)";
+const arrivalTime = (value: unknown) => isBookingTime(value) ? value : BOOKING_CHECK_IN_TIME;
+const arrivalMessage = (preCheckIn: boolean, time: string) => preCheckIn
+  ? `Pre Check-in is available before ${time} IST on the scheduled arrival date.`
+  : `Check-in is available from ${time} IST on the scheduled arrival date.`;
 
 /* =========================================
    GET ELIGIBLE GUESTS FOR CHECK-IN
@@ -113,9 +121,7 @@ router.get(
           stay.progress_data ->> 'check_in_time' AS expected_check_in_time,
           stay.progress_data ->> 'expected_check_out_time' AS expected_check_out_time,
 
-          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date >= b.check_in_date AS check_in_available,
-          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date = b.check_in_date
-            AND (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::time < $3::time AS pre_check_in_available,
+          ${arrivalEligibilitySql(localNow, "b.check_in_date", "(stay.progress_data ->> 'check_in_time')", "$3::text")},
           current_stay.booking_reference AS blocking_booking_reference,
           current_stay.details AS blocking_reservation,
           EXISTS (
@@ -343,9 +349,7 @@ router.post(
       const turnoverResult = await client.query(
         `
         SELECT
-          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date >= $1::date AS check_in_available,
-          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date = $1::date
-            AND (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::time < $5::time AS pre_check_in_available,
+          ${arrivalEligibilitySql(localNow, "$1::date", "$5::text", "$5::text")},
           EXISTS (
             SELECT 1
             FROM check_ins ci
@@ -368,14 +372,12 @@ router.post(
               )
           ) AS housekeeping_incomplete
         `,
-        [booking.check_in_date, BOOKING_TIME_ZONE, room_id, booking_id, BOOKING_CHECK_IN_TIME]
+        [booking.check_in_date, BOOKING_TIME_ZONE, room_id, booking_id, arrivalTime(booking.expected_check_in_time)]
       );
       const turnover = turnoverResult.rows[0];
       if (pre_check_in === true ? !turnover.pre_check_in_available : !turnover.check_in_available) {
         await client.query("ROLLBACK");
-        res.status(409).json({ message: pre_check_in === true
-          ? `Pre Check-in is available before ${BOOKING_CHECK_IN_TIME} IST on the scheduled arrival date.`
-          : "Check-in is available from the scheduled arrival date." });
+        res.status(409).json({ message: arrivalMessage(pre_check_in === true, arrivalTime(booking.expected_check_in_time)) });
         return;
       }
       if (turnover.previous_guest_present || turnover.housekeeping_incomplete) {
@@ -1272,9 +1274,7 @@ router.post(
       const turnoverResult = await client.query(
         `
         SELECT
-          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date >= $1::date AS check_in_available,
-          (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::date = $1::date
-            AND (CURRENT_TIMESTAMP AT TIME ZONE $2::text)::time < $6::time AS pre_check_in_available,
+          ${arrivalEligibilitySql(localNow, "$1::date", "$7::text", "$6::text")},
           EXISTS (
             SELECT 1
             FROM check_ins previous_check_in
@@ -1319,6 +1319,7 @@ router.post(
           allotment.bed_id,
           booking_id,
           BOOKING_CHECK_IN_TIME,
+          arrivalTime(booking.expected_check_in_time),
         ]
       );
 
@@ -1327,9 +1328,7 @@ router.post(
       if (pre_check_in === true ? !turnover.pre_check_in_available : !turnover.check_in_available) {
         await client.query("ROLLBACK");
         res.status(409).json({
-          message: pre_check_in === true
-            ? `Pre Check-in is available before ${BOOKING_CHECK_IN_TIME} IST on the scheduled arrival date.`
-            : "Check-in is available from the scheduled arrival date.",
+          message: arrivalMessage(pre_check_in === true, arrivalTime(booking.expected_check_in_time)),
         });
         return;
       }
