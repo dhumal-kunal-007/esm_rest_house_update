@@ -376,8 +376,8 @@ const formatCheckoutMoney = (amount: number | string | null | undefined) =>
 
 function formatPickerTime(value: string) {
   const [hours, minutes] = value.split(":").map(Number);
-  if (!Number.isInteger(hours) || !Number.isInteger(minutes)) return "--:--";
-  return `${String(hours % 12 || 12).padStart(2, "0")}:${String(minutes).padStart(2, "0")} ${hours < 12 ? "AM" : "PM"}`;
+  if (!Number.isInteger(hours) || hours < 0 || hours > 23 || !Number.isInteger(minutes) || minutes < 0 || minutes > 59) return "--:--";
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
 }
 
 function ReceptionistDateField({
@@ -453,9 +453,6 @@ function ReceptionistDateTimePicker({
     return new Date(start.getFullYear(), start.getMonth(), start.getDate() + index);
   });
   const [hourPart = "13", minutePart = "00"] = draftTime.split(":");
-  const hour24 = Number(hourPart);
-  const hour12 = hour24 % 12 || 12;
-  const period = hour24 < 12 ? "AM" : "PM";
 
   const openPicker = () => {
     const selected = new Date(`${date}T12:00:00`);
@@ -464,9 +461,8 @@ function ReceptionistDateTimePicker({
     setCalendarMonth(new Date(selected.getFullYear(), selected.getMonth(), 1));
     setIsOpen((open) => !open);
   };
-  const updateTime = (hour: number, minute: number, nextPeriod: string) => {
-    const normalizedHour = hour % 12 + (nextPeriod === "PM" ? 12 : 0);
-    setDraftTime(`${String(normalizedHour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`);
+  const updateTime = (hour: number, minute: number) => {
+    setDraftTime(`${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`);
   };
   const monthLabel = calendarMonth.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
   const todayKey = today();
@@ -516,16 +512,12 @@ function ReceptionistDateTimePicker({
           </div>
           <div className="receptionist-datetime-time" aria-invalid={timeInvalid}>
             <span>Time</span>
-            <select aria-label={`${label} hour`} aria-invalid={timeInvalid} value={hour12} onChange={(event) => updateTime(Number(event.target.value), Number(minutePart), period)}>
-              {Array.from({ length: 12 }, (_, index) => index + 1).map((hour) => <option key={hour} value={hour}>{String(hour).padStart(2, "0")}</option>)}
+            <select aria-label={`${label} hour`} aria-invalid={timeInvalid} value={hourPart} onChange={(event) => updateTime(Number(event.target.value), Number(minutePart))}>
+              {Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, "0")).map((hour) => <option key={hour} value={hour}>{hour}</option>)}
             </select>
             <span>:</span>
-            <select aria-label={`${label} minute`} aria-invalid={timeInvalid} value={minutePart} onChange={(event) => updateTime(hour12, Number(event.target.value), period)}>
+            <select aria-label={`${label} minute`} aria-invalid={timeInvalid} value={minutePart} onChange={(event) => updateTime(Number(hourPart), Number(event.target.value))}>
               {Array.from({ length: 60 }, (_, minute) => String(minute).padStart(2, "0")).map((minute) => <option key={minute} value={minute}>{minute}</option>)}
-            </select>
-            <select aria-label={`${label} AM or PM`} aria-invalid={timeInvalid} value={period} onChange={(event) => updateTime(hour12, Number(minutePart), event.target.value)}>
-              <option value="AM">AM</option>
-              <option value="PM">PM</option>
             </select>
           </div>
           <button
