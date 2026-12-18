@@ -1720,6 +1720,9 @@ router.get("/", async (req, res) => {
             ) ci ON TRUE
             WHERE a.room_id = ANY($1::uuid[])
               AND a.allotment_status = 'ALLOTTED'
+              AND UPPER(COALESCE(b.booking_status, '')) NOT IN ('CHECKED_OUT', 'CANCELLED', 'REJECTED')
+              AND UPPER(COALESCE(b.approval_status, '')) <> 'REJECTED'
+              AND UPPER(COALESCE(b.acceptance_status, '')) NOT IN ('CANCELLED', 'REJECTED')
               AND NOT EXISTS (
                 SELECT 1
                 FROM check_outs co
@@ -1734,7 +1737,7 @@ router.get("/", async (req, res) => {
                     b.check_in_date + 1
                   ) > $2::date
                 )
-                OR (ci.id IS NOT NULL AND b.expected_check_out_date = $2::date AND b.check_in_date < $2::date)
+                OR ci.id IS NOT NULL
               )
             UNION ALL
             SELECT
@@ -2489,7 +2492,7 @@ router.put("/dormitory/bed-holds", async (req, res) => {
   const { holdId, selections } = req.body ?? {};
   const dates = readRequestedDateRange({ query: req.body ?? {} });
   if (!isRequestId(holdId) || !validBedSelections(selections) ||
-      (selections.length && (!dates?.checkIn || !dates.checkOut || dates.checkIn >= dates.checkOut))) {
+      (selections.length && (!dates?.checkIn || !dates.checkOut || dates.checkIn > dates.checkOut))) {
     return res.status(400).json({ message: "Provide valid stay dates and one distinct bed per guest." });
   }
   const client = await pool.connect();
@@ -2678,7 +2681,8 @@ router.get(
               WHEN EXISTS (
                 SELECT 1 FROM receptionist_bed_holds h
                 WHERE h.bed_id=b.id AND h.expires_at>clock_timestamp()
-                  AND h.check_in_date < GREATEST($3::date, $2::date + 1) AND h.check_out_date > $2::date
+                  AND h.check_in_date < GREATEST($3::date, $2::date + 1)
+                  AND GREATEST(h.check_out_date, h.check_in_date + 1) > $2::date
                   AND (h.booking_id IS NOT NULL OR NOT (
                     h.hold_id IS NOT DISTINCT FROM $4::uuid AND h.created_by IS NOT DISTINCT FROM $5::uuid
                   ))

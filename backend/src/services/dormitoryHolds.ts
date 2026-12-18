@@ -59,19 +59,22 @@ export async function syncBedHolds(
            SELECT 1 FROM receptionist_bed_holds h
            WHERE h.bed_id=b.id AND h.expires_at>clock_timestamp()
              AND (h.hold_id<>$4 OR h.created_by<>$5 OR h.booking_id IS NOT NULL)
-             AND h.check_in_date < $3::date AND h.check_out_date > $2::date
+             AND h.check_in_date < GREATEST($3::date, $2::date + 1)
+             AND GREATEST(h.check_out_date, h.check_in_date + 1) > $2::date
          ) AS held,
          (EXISTS (
            SELECT 1 FROM booking_acceptances ba JOIN bookings k ON k.id=ba.booking_id
            WHERE ba.room_id=r.id AND (ba.bed_id IS NULL OR ba.bed_id=b.id)
              AND ba.acceptance_status='ACCEPTED' AND k.approval_status<>'REJECTED'
              AND k.booking_status NOT IN ('CANCELLED','REJECTED','CHECKED_OUT')
-             AND k.check_in_date < $3::date AND GREATEST(k.expected_check_out_date,k.check_in_date+1)>$2::date
+             AND k.check_in_date < GREATEST($3::date, $2::date + 1)
+             AND GREATEST(k.expected_check_out_date,k.check_in_date+1)>$2::date
          ) OR EXISTS (
            SELECT 1 FROM allotments a JOIN bookings k ON k.id=a.booking_id
            WHERE a.room_id=r.id AND (a.bed_id IS NULL OR a.bed_id=b.id)
              AND a.allotment_status='ALLOTTED' AND k.booking_status NOT IN ('CANCELLED','REJECTED','CHECKED_OUT')
-             AND k.check_in_date < $3::date AND GREATEST(k.expected_check_out_date,k.check_in_date+1)>$2::date
+             AND k.check_in_date < GREATEST($3::date, $2::date + 1)
+             AND GREATEST(k.expected_check_out_date,k.check_in_date+1)>$2::date
          )) AS reserved
        FROM beds b JOIN rooms r ON r.id=b.room_id
        JOIN room_categories c ON c.id=r.category_id
@@ -130,6 +133,6 @@ export async function competingHold(client: PoolClient, roomId: string, bedId: s
      WHERE b.room_id=$1 AND ($2::uuid IS NULL OR b.id=$2)
        AND h.booking_id IS DISTINCT FROM k.id AND h.expires_at>clock_timestamp()
        AND h.check_in_date < GREATEST(k.expected_check_out_date,k.check_in_date+1)
-       AND h.check_out_date > k.check_in_date LIMIT 1`, [roomId,bedId,bookingId]);
+       AND GREATEST(h.check_out_date,h.check_in_date+1) > k.check_in_date LIMIT 1`, [roomId,bedId,bookingId]);
   return result.rows.length > 0;
 }

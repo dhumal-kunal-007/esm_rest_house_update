@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { pool } from "../config/db.js";
+import { completeExpiredBedHousekeepingCycles } from "./bedHousekeeping.js";
 
 type HousekeepingDb = Pick<PoolClient, "query">;
 
@@ -80,6 +81,7 @@ export function startHousekeepingExpiryScheduler(): void {
   const run = async () => {
     try {
       await completeExpiredHousekeepingCycles();
+      await completeExpiredBedHousekeepingCycles();
     } catch (error) {
       console.error("Housekeeping expiry update failed:", error);
     } finally {

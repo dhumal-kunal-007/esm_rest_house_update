@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import { pool } from "../config/db.js";
 import { isHousekeepingApplicableCategory } from "../services/roomHousekeeping.js";
+import { isBedAwaitingHousekeeping, isBedHousekeepingCategory } from "../services/bedHousekeeping.js";
 
 const router = Router();
 
@@ -40,6 +41,125 @@ router.get("/pending", async (req: Request, res: Response): Promise<void> => {
   } catch (error) {
     console.error("Pending housekeeping assignment fetch error:", error);
     res.status(500).json({ success: false, message: "Unable to load pending housekeeping assignments." });
+  }
+});
+
+router.post("/beds/:bedId/assign", async (req: Request, res: Response): Promise<void> => {
+  if (!canManageHousekeeping(req)) {
+    res.status(403).json({ success: false, message: "Housekeeping access is not allowed." });
+    return;
+  }
+
+  const bedId = typeof req.params.bedId === "string" ? req.params.bedId : "";
+  if (!validId(bedId)) {
+    res.status(400).json({ success: false, message: "A valid bed ID is required." });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const bedResult = await client.query(
+      `
+      SELECT bed.id, bed.room_id, bed.bed_number, bed.bed_status,
+             room.room_number, category.category_name
+      FROM beds bed
+      INNER JOIN rooms room ON room.id = bed.room_id
+      INNER JOIN room_categories category ON category.id = room.category_id
+      WHERE bed.id = $1 AND bed.is_active = TRUE AND room.is_active = TRUE
+        AND room.room_usage = 'GUEST' AND NOT room.is_under_maintenance
+      FOR UPDATE OF room, bed
+      `,
+      [bedId],
+    );
+    const bed = bedResult.rows[0];
+    if (!bed) {
+      await client.query("ROLLBACK");
+      res.status(404).json({ success: false, message: "The active bed was not found." });
+      return;
+    }
+
+    if (!isBedHousekeepingCategory(bed.category_name)) {
+      await client.query("ROLLBACK");
+      res.status(409).json({ success: false, message: "Bed-specific housekeeping is only available for dormitory and hall beds." });
+      return;
+    }
+    if (!isBedAwaitingHousekeeping(bed.bed_status)) {
+      await client.query("ROLLBACK");
+      res.status(409).json({ success: false, message: "This bed is no longer waiting for housekeeping." });
+      return;
+    }
+
+    const activeCycleResult = await client.query(
+      "SELECT 1 FROM bed_housekeeping_cycles WHERE bed_id = $1 AND state = 'CLEANING' LIMIT 1",
+      [bedId],
+    );
+    if (activeCycleResult.rowCount) {
+      await client.query("ROLLBACK");
+      res.status(409).json({ success: false, message: "Housekeeping is already assigned to this bed." });
+      return;
+    }
+
+    const activeBookingResult = await client.query(
+      `
+      SELECT EXISTS (
+        SELECT 1
+        FROM allotments allotment
+        WHERE allotment.room_id = $1
+          AND (allotment.bed_id = $2 OR allotment.bed_id IS NULL)
+          AND allotment.allotment_status = 'ALLOTTED'
+          AND NOT EXISTS (
+            SELECT 1 FROM check_outs checkout
+            WHERE checkout.allotment_id = allotment.id
+          )
+      ) OR EXISTS (
+        SELECT 1
+        FROM booking_acceptances acceptance
+        INNER JOIN bookings booking ON booking.id = acceptance.booking_id
+        WHERE acceptance.room_id = $1
+          AND (acceptance.bed_id = $2 OR acceptance.bed_id IS NULL)
+          AND acceptance.acceptance_status = 'ACCEPTED'
+          AND booking.approval_status <> 'REJECTED'
+          AND booking.booking_status NOT IN ('CANCELLED', 'REJECTED', 'CHECKED_OUT')
+          AND NOT EXISTS (
+            SELECT 1 FROM allotments allotment
+            WHERE allotment.booking_id = acceptance.booking_id
+              AND allotment.room_id = acceptance.room_id
+              AND allotment.bed_id IS NOT DISTINCT FROM acceptance.bed_id
+          )
+      ) OR EXISTS (
+        SELECT 1 FROM receptionist_bed_holds hold
+        WHERE hold.bed_id = $2 AND hold.expires_at > clock_timestamp()
+      ) AS has_active_booking
+      `,
+      [bed.room_id, bedId],
+    );
+    if (activeBookingResult.rows[0].has_active_booking) {
+      await client.query("ROLLBACK");
+      res.status(409).json({ success: false, message: "Housekeeping cannot start while this bed has an active booking or hold." });
+      return;
+    }
+
+    const cycleResult = await client.query(
+      `
+      INSERT INTO bed_housekeeping_cycles (bed_id, state, assigned_at, auto_available_at, assigned_by)
+      VALUES ($1, 'CLEANING', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP + INTERVAL '2 hours', $2)
+      RETURNING id, bed_id, state, assigned_at, auto_available_at
+      `,
+      [bedId, req.authUser?.id],
+    );
+    await client.query(
+      "UPDATE beds SET bed_status = 'CLEANING' WHERE id = $1",
+      [bedId],
+    );
+    await client.query("COMMIT");
+    res.status(201).json({ success: true, cycle: cycleResult.rows[0], bed });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("Bed housekeeping assignment error:", error);
+    res.status(500).json({ success: false, message: "Unable to assign this bed to housekeeping." });
+  } finally {
+    client.release();
   }
 });
 

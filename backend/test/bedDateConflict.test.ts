@@ -127,3 +127,27 @@ test("an overlapping allotment of the same bed still blocks the bed", async () =
   assert.equal(conflict.conflict, true);
   assert.equal(conflict.bookingReference, "ESM-2026-00004");
 });
+
+test("a same-day allotment blocks another same-day reservation", async () => {
+  const conflict = await checkBedDateConflict(
+    createClient("dm-room", [
+      {
+        room_id: "dm-room",
+        bed_id: "dm-bed",
+        booking_id: "existing-booking",
+        allotment_status: "ALLOTTED",
+        booking_status: "CONFIRMED",
+        booking_reference: "ESM-2026-00005",
+        check_in_date: "2026-10-15",
+        expected_check_out_date: "2026-10-15",
+      },
+    ]),
+    "dm-bed",
+    "new-booking",
+    "2026-10-15",
+    "2026-10-15"
+  );
+
+  assert.equal(conflict.conflict, true);
+  assert.equal(conflict.bookingReference, "ESM-2026-00005");
+});

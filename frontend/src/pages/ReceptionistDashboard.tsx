@@ -5,6 +5,7 @@ import "./ReceptionistDashboard.css";
 import { apiFetch } from "../api";
 import { useDormitoryHolds } from "./useDormitoryHolds";
 import { checkoutTypeFor, checkoutTypeLabels, needsCheckoutRefundDecision } from "../checkoutTiming";
+import { isRoomCheckoutOverdue } from "../checkoutOverdue";
 import CheckoutBillPreview, { type CheckoutBillPreviewData } from "../components/CheckoutBillPreview";
 import BookingApplicationPrint from "../components/BookingApplicationPrint";
 import CheckoutEmailStatus from "../components/CheckoutEmailStatus";
@@ -703,9 +704,15 @@ const reservationOverlapsDates = (
   reservation: Reservation,
   checkIn: string,
   checkOut: string,
-) =>
-  reservation.check_in_date.slice(0, 10) < checkOut &&
-  reservation.expected_check_out_date.slice(0, 10) > checkIn;
+) => {
+  const reservationCheckIn = reservation.check_in_date.slice(0, 10);
+  const reservationCheckOut = reservation.expected_check_out_date.slice(0, 10);
+  const requestedCheckOut = checkOut <= checkIn ? addDays(checkIn, 1) : checkOut;
+  const effectiveReservationCheckOut = reservationCheckOut <= reservationCheckIn
+    ? addDays(reservationCheckIn, 1)
+    : reservationCheckOut;
+  return reservationCheckIn < requestedCheckOut && effectiveReservationCheckOut > checkIn;
+};
 
 const dmSortOrder = (room: RoomOption) => {
   const normalizedCategory = room.category_name
@@ -744,6 +751,7 @@ function ReceptionistDashboard({
   const [expectedCheckOutTime, setExpectedCheckOutTime] = useState("13:00");
   const [rooms, setRooms] = useState<RoomOption[]>([]);
   const [inventoryRevision, setInventoryRevision] = useState(0);
+  const [checkoutAlertNow, setCheckoutAlertNow] = useState(() => new Date());
   const [bedInventory, setBedInventory] = useState<{ dates: string; rooms: Record<string, BedOption[]> }>();
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [selectedRoomId, setSelectedRoomId] = useState("");
@@ -816,6 +824,7 @@ function ReceptionistDashboard({
   const [housekeepingBusy, setHousekeepingBusy] = useState(false);
   const [housekeepingError, setHousekeepingError] = useState("");
   const [cleaningClockNow, setCleaningClockNow] = useState(0);
+  const [bedHousekeepingAssignment, setBedHousekeepingAssignment] = useState("");
   const housekeepingDialog = useRef<HTMLDialogElement>(null);
   const housekeepingSyncRevision = useRef(0);
 
@@ -1136,6 +1145,11 @@ function ReceptionistDashboard({
       window.clearInterval(timer);
     };
   }, [loadPendingHousekeeping]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setCheckoutAlertNow(new Date()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const dialog = housekeepingDialog.current;
@@ -1469,7 +1483,15 @@ function ReceptionistDashboard({
     ? hoverDetails.room?.departing_assignments ?? []
     : hoverDetails?.room?.assignments ?? [];
   const hoverAssignment = hoverAssignments[0];
-  const showingDepartingGuest = hoverDetails?.status === "AVAILABLE" && Boolean(hoverAssignment);
+  const hasBedOccupancyDetails = Boolean(
+    hoverDetails?.bed &&
+      (hoverDetails.bed.booking_reference || hoverDetails.bed.booking_id ||
+        hoverDetails.bed.allotment_id || hoverDetails.bed.guest_name)
+  );
+  const showingDepartingGuest = hoverDetails?.status === "AVAILABLE" &&
+    (hoverDetails.bed
+      ? Boolean(hoverDetails.bed.departing_on_arrival)
+      : Boolean(hoverAssignment));
   const hoverOccupants = [...new Set(hoverAssignments.flatMap((assignment) =>
     assignment.booking_reference === hoverAssignment?.booking_reference && assignment.guest_name
       ? [assignment.guest_name]
@@ -1879,7 +1901,7 @@ function ReceptionistDashboard({
     if (resumeBookingId) return;
     let cancelled = false;
     const loadRoomInventory = async () => {
-      if (!selectedDate || !checkOutDate || selectedDate >= checkOutDate) return;
+      if (!selectedDate || !checkOutDate || selectedDate > checkOutDate) return;
       const query = new URLSearchParams({ check_in_date: selectedDate, expected_check_out_date: checkOutDate });
       const [roomResponse, capacityResponse] = await Promise.all([
         apiFetch(`http://localhost:5000/api/rooms?${query}`, { cache: "no-store" }),
@@ -2773,8 +2795,34 @@ function ReceptionistDashboard({
     setMessage("");
   };
 
+  const assignBedHousekeeping = async (bed: BedOption) => {
+    if (bedHousekeepingAssignment || busy || resumeBookingId) return;
+    setBedHousekeepingAssignment(bed.id);
+    setMessage("");
+    try {
+      const response = await apiFetch(
+        `http://localhost:5000/api/housekeeping/beds/${encodeURIComponent(bed.id)}/assign`,
+        { method: "POST" },
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to assign this bed to housekeeping.");
+      }
+      setInventoryRevision((revision) => revision + 1);
+      setMessage(
+        `Housekeeping assigned for ${selectedRoom?.room_number ?? "the dormitory"}, Bed ${bed.bed_number}. The bed will remain unavailable for up to two hours.`,
+      );
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Unable to assign this bed to housekeeping.");
+    } finally {
+      setBedHousekeepingAssignment("");
+    }
+  };
+
   const renderBedOption = (bed: BedOption) => {
-    const status = bed.bed_status.toUpperCase();
+    const status = bed.bed_status.toUpperCase().replaceAll(" ", "_");
+    const needsCleaning = status === "NEEDS_CLEANING";
+    const canAssignHousekeeping = isDormitoryBooking && isBookingOperation && needsCleaning;
     const showBedDetails = hasReservationStatus(status) || (status === "AVAILABLE" && Boolean(bed.departing_on_arrival));
     const unavailable = isBookingOperation && !["AVAILABLE", "OCCUPIED", "RESERVED", "BOOKED", "PENDING_APPROVAL"].includes(status);
     return (
@@ -2784,7 +2832,13 @@ function ReceptionistDashboard({
         aria-selected={bed.id === selectedDetailsBedId}
         className={statusClass(status)}
         key={bed.id}
-        aria-disabled={unavailable}
+        aria-label={canAssignHousekeeping
+          ? `Bed ${bed.bed_number}, needs cleaning. Click to assign housekeeping.`
+          : `Bed ${bed.bed_number}, ${roomStatusLabel(status)}`}
+        aria-disabled={unavailable && !canAssignHousekeeping}
+        disabled={busy || Boolean(resumeBookingId) || Boolean(bedHousekeepingAssignment) ||
+          (unavailable && !canAssignHousekeeping)}
+        title={canAssignHousekeeping ? "Click to assign housekeeping to this bed." : undefined}
         onMouseEnter={(event) => {
           if (showBedDetails) {
             showHoverDetails(event, status, null, bed);
@@ -2798,7 +2852,10 @@ function ReceptionistDashboard({
         }}
         onBlur={() => setHoverDetails(null)}
         onClick={() => {
-          if (!unavailable) {
+          if (canAssignHousekeeping) {
+            setHoverDetails(null);
+            void assignBedHousekeeping(bed);
+          } else if (!unavailable) {
             setHoverDetails(null);
             selectBed(bed.id);
           }
@@ -2919,7 +2976,7 @@ function ReceptionistDashboard({
     requireField("room", !isRoomLocked);
     if (isVipPermissionRoom(selectedRoom)) requireField("room", vipPermission?.roomId === selectedRoom?.id);
     requireField("arrival", operation === "CURRENT" ? selectedDate === currentDate : selectedDate >= currentDate);
-    requireField("departure", checkOutDate > selectedDate);
+    requireField("departure", checkOutDate >= selectedDate);
     requireField("arrival-time", expectedCheckInTime);
     requireField("departure-time", expectedCheckOutTime);
     if (isRoomLocked) return issues;
@@ -3738,7 +3795,7 @@ function ReceptionistDashboard({
               const statusText = selected && isDormitoryBooking ? `Guest ${guestNumber}`
                 : unavailable && label === "Available" ? "Blocked" : label;
               const showDetails = (event: React.MouseEvent<HTMLButtonElement> | React.FocusEvent<HTMLButtonElement>) => {
-                if (hasReservationStatus(status)) showHoverDetails(event, status, selectedRoom, bed);
+                showHoverDetails(event, status, selectedRoom, bed);
               };
               return (
                 <button
@@ -3748,12 +3805,14 @@ function ReceptionistDashboard({
                   className={`receptionist-dormitory-bed-card ${statusClass(status)}${selected ? " selected" : ""}`}
                   aria-selected={selected}
                   aria-disabled={unavailable}
-                  disabled={unavailable || busy || Boolean(resumeBookingId)}
+                  disabled={busy || Boolean(resumeBookingId)}
                   onMouseEnter={showDetails}
                   onFocus={showDetails}
                   onMouseLeave={() => setHoverDetails(null)}
                   onBlur={() => setHoverDetails(null)}
-                  onClick={() => selectBed(bed.id)}
+                  onClick={() => {
+                    if (!unavailable) selectBed(bed.id);
+                  }}
                 >
                   <strong>Bed {bed.bed_number}</strong>
                   <small title={statusText}>{statusText}</small>
@@ -4229,7 +4288,7 @@ function ReceptionistDashboard({
               setExpectedCheckInTime(time);
               if (value !== selectedDate) {
                 setSelectedDate(value);
-                if (value && checkOutDate <= value) setCheckOutDate(addDays(value, 1));
+                if (value && checkOutDate < value) setCheckOutDate(addDays(value, 1));
                 setRooms([]);
                 resetDependentState();
               }
@@ -4243,7 +4302,7 @@ function ReceptionistDashboard({
             time={expectedCheckOutTime}
             dateInvalid={invalid("departure")}
             timeInvalid={invalid("departure-time")}
-            minDate={addDays(selectedDate, 1)}
+            minDate={selectedDate}
             onApply={(value, time) => {
               setBookingTurnoverNotice(null);
               setExpectedCheckOutTime(time);
@@ -4265,6 +4324,7 @@ function ReceptionistDashboard({
               <div className="receptionist-room-card-grid" role="listbox" aria-label="Select a room">
                 {roomGroups.flatMap((group) => group.rooms.map((room) => {
                   const status = room.room_status.toUpperCase();
+                  const checkoutOverdue = isRoomCheckoutOverdue(room, checkoutAlertNow);
                   const showRoomDetails = !isBedRoom(room) && (hasReservationStatus(status) ||
                     (status === "AVAILABLE" && Boolean(room.departing_assignments?.length)));
                   const roomDisabled =
@@ -4276,10 +4336,10 @@ function ReceptionistDashboard({
                     <button
                       type="button"
                       role="option"
-                      aria-label={`${room.room_number}: ${statusLabel}`}
+                      aria-label={`${room.room_number}: ${statusLabel}${checkoutOverdue ? ", CHECKOUT OVERDUE" : ""}`}
                       aria-selected={room.id === selectedRoomId}
                       aria-disabled={roomDisabled}
-                      className={`receptionist-room-card ${statusClass(status)}`}
+                      className={`receptionist-room-card ${statusClass(status)}${checkoutOverdue ? " checkout-overdue" : ""}`}
                       key={room.id}
                       title={`${group.label} · ${room.room_number} · ${statusLabel}`}
                       onMouseEnter={(event) => {
@@ -4294,7 +4354,8 @@ function ReceptionistDashboard({
                         if (!roomDisabled) selectRoom(room.id);
                       }}
                     >
-                      {room.room_number}
+                      <span className="receptionist-room-card-number">{room.room_number}</span>
+                      {checkoutOverdue && <span className="receptionist-room-card-overdue-label">CHECKOUT OVERDUE</span>}
                     </button>
                   );
                 }))}
@@ -4371,17 +4432,17 @@ function ReceptionistDashboard({
                 <dd>
                   {hoverDetails.bed?.guest_name || hoverAssignment.booking_person_name ||
                     hoverAssignment.guest_name ||
-                    "Not available"}
+                    (hoverDetails.bed && !hasBedOccupancyDetails ? "No active guest" : "Not available")}
                 </dd>
               </div>
-              <div>
+              {(!hoverDetails.bed || hasBedOccupancyDetails) && <div>
                 <dt>Mobile</dt>
                 <dd>
                   {hoverDetails.bed?.mobile_number || hoverAssignment.booking_person_mobile ||
                     hoverAssignment.mobile_number ||
                     "Not available"}
                 </dd>
-              </div>
+              </div>}
               <div>
                 <dt>Room / Bed</dt>
                 <dd>
@@ -4393,18 +4454,21 @@ function ReceptionistDashboard({
                 </dd>
               </div>
               <div>
-                {hoverDetails.bed ? <><dt>Payment Status</dt><dd>{hoverDetails.bed.payment_status || "Not available"}</dd></>
+                {hoverDetails.bed && hasBedOccupancyDetails
+                  ? <><dt>Payment Status</dt><dd>{hoverDetails.bed.payment_status || "Not available"}</dd></>
+                  : hoverDetails.bed
+                  ? <><dt>Occupancy</dt><dd>{hoverDetails.status === "AVAILABLE" ? "Vacant" : "No active guest"}</dd></>
                   : <><dt>Occupants</dt><dd>{hoverOccupants.join(", ") || "Not available"}</dd></>}
               </div>
-              <div>
+              {(!hoverDetails.bed || hoverAssignment.check_in_date || hoverAssignment.actual_check_in_at) && <div>
                 <dt>{hoverAssignment.actual_check_in_at ? "Actual Check-in" : "Expected Check-in"}</dt>
                 <dd>
                   {hoverAssignment.actual_check_in_at
                     ? formatActualCheckIn(hoverAssignment.actual_check_in_at)
                     : formatScheduledDateTime(hoverAssignment.check_in_date, hoverAssignment.expected_check_in_time)}
                 </dd>
-              </div>
-              <div className={showingDepartingGuest ? "receptionist-expected-checkout-highlight" : undefined}>
+              </div>}
+              {(!hoverDetails.bed || hoverAssignment.expected_check_out_date) && <div className={showingDepartingGuest ? "receptionist-expected-checkout-highlight" : undefined}>
                 <dt>Expected Check-out</dt>
                 <dd>
                   {formatScheduledDateTime(
@@ -4412,7 +4476,7 @@ function ReceptionistDashboard({
                     hoverAssignment.expected_check_out_time
                   )}
                 </dd>
-              </div>
+              </div>}
             </dl>
           </div>,
           document.body
@@ -5006,6 +5070,7 @@ function ReceptionistDashboard({
               return { bed, guest, index };
             }) : occupants.map((guest, index) => ({ bed: undefined, guest, index }))).map(({ bed, guest, index }) => {
               const rowDisabled = isRoomLocked || !isBookingOperation || Boolean(bed && (bed.bed_status.toUpperCase() !== "AVAILABLE" || index < 0));
+              const bedNeedsCleaning = bed?.bed_status.toUpperCase().replaceAll(" ", "_") === "NEEDS_CLEANING";
               return (
               <div
                 className={`receptionist-occupant-row${isBedBooking ? " has-bed" : ""}${bed ? ` unified-bed-row ${statusClass(bed.bed_status)}` : ""}`}
@@ -5065,7 +5130,46 @@ function ReceptionistDashboard({
                       setSelectedDetailsBedId(bed.id);
                     }
                   }} />
-                  <button type="button" className="unified-bed-number" onClick={() => selectedRoom && ["OCCUPIED", "RESERVED", "BOOKED"].includes(bed.bed_status.toUpperCase()) && void loadExistingDormitoryStayForBed(selectedRoom, bed)}>Bed {bed.bed_number}</button>
+                  <button
+                    type="button"
+                    className={`unified-bed-number${bedNeedsCleaning && isBookingOperation ? " needs-cleaning" : ""}`}
+                    title={bedNeedsCleaning && isBookingOperation ? "Click to assign housekeeping to this bed." : undefined}
+                    aria-label={bedNeedsCleaning && isBookingOperation
+                      ? `Bed ${bed.bed_number}, needs cleaning. Click to assign housekeeping.`
+                      : `Bed ${bed.bed_number}`}
+                    disabled={busy || Boolean(resumeBookingId) || Boolean(bedHousekeepingAssignment)}
+                    onMouseEnter={(event) => {
+                      if (selectedRoom) {
+                        showHoverDetails(
+                          event,
+                          bed.bed_status.toUpperCase().replaceAll(" ", "_"),
+                          selectedRoom,
+                          bed,
+                        );
+                      }
+                    }}
+                    onMouseLeave={() => setHoverDetails(null)}
+                    onFocus={(event) => {
+                      if (selectedRoom) {
+                        showHoverDetails(
+                          event,
+                          bed.bed_status.toUpperCase().replaceAll(" ", "_"),
+                          selectedRoom,
+                          bed,
+                        );
+                      }
+                    }}
+                    onBlur={() => setHoverDetails(null)}
+                    onClick={() => {
+                      if (bedNeedsCleaning && isDormitoryBooking && isBookingOperation) {
+                        void assignBedHousekeeping(bed);
+                      } else if (selectedRoom && ["OCCUPIED", "RESERVED", "BOOKED"].includes(bed.bed_status.toUpperCase())) {
+                        void loadExistingDormitoryStayForBed(selectedRoom, bed);
+                      }
+                    }}
+                  >
+                    {bedHousekeepingAssignment === bed.id ? "Assigning…" : `Bed ${bed.bed_number}`}
+                  </button>
                   <span>{roomStatusLabel(bed.bed_status)}</span>
                 </>}
                 <select aria-label={"Occupant " + (index + 1) + " relationship"} aria-invalid={invalid(`guest-${guest.rowKey}-relationship`)} value={guest.relationship} disabled={guest.extraChild || rowDisabled} onChange={(event) => updateOccupant(index, "relationship", event.target.value)}>

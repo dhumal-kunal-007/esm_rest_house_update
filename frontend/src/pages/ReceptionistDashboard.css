@@ -42,6 +42,8 @@
   height: 17px;
 }
 .unified-bed-number { border: 0; padding: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.unified-bed-number.needs-cleaning { color: #8f3900; font-weight: 800; text-decoration: underline; text-decoration-style: dotted; }
+.unified-bed-number:disabled { cursor: wait; }
 .unified-bed-pagination { display: flex; align-items: center; justify-content: center; gap: 10px; }
 .receptionist-dormitory-stay-payment .receptionist-settlement-refund {
   grid-column: -2 / -1;
@@ -541,10 +543,11 @@
       outline: 2px solid #145799;
       outline-offset: 1px;
     }
-    .receptionist-dormitory-bed-card:disabled { opacity: 1; background: #656e73; border-color: #656e73; }
+    .receptionist-dormitory-bed-card:disabled,
+    .receptionist-dormitory-bed-card[aria-disabled="true"] { opacity: 1; background: #656e73; border-color: #656e73; }
     .receptionist-dormitory-bed-card.needs-cleaning { background: #b95008; border-color: #b95008; }
     .receptionist-dormitory-bed-card.selected:disabled { background: #1562ae; }
-    .receptionist-dormitory-bed-card:enabled:hover { filter: brightness(1.08); }
+    .receptionist-dormitory-bed-card:enabled:hover:not([aria-disabled="true"]) { filter: brightness(1.08); }
     .receptionist-dormitory-bed-card:focus-visible { outline: 2px solid #173f25; outline-offset: 1px; }
     .receptionist-dormitory-bed-grid:has(> :nth-child(13)) {
       grid-auto-rows: minmax(25px, 1fr);

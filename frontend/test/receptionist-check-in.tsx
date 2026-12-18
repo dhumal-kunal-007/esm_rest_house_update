@@ -46,9 +46,15 @@ const occupiedRoom = {
 const departingGuest = { booking_reference: "PRIOR-STAY", guest_name: "Departing Guest", actual_check_in_at: "2026-12-13T11:00:00", expected_check_out_date: "2026-12-14", expected_check_out_time: "13:00" };
 const occupiedBeds = [
   { id: "bed1", bed_number: 1, bed_status: "RESERVED", guest_name: "Bed One Occupant",
-    check_in_date: "2026-12-11", actual_check_in_at: "2026-12-12T18:10:46" },
+    booking_id: "bed-booking1", allotment_id: "dm1", booking_reference: "BED-001",
+    mobile_number: "9876543210", payment_status: "Partially paid",
+    check_in_date: "2026-12-11", expected_check_out_date: "2026-12-14",
+    expected_check_out_time: "13:00", actual_check_in_at: "2026-12-12T18:10:46" },
   { id: "bed2", bed_number: 2, bed_status: "RESERVED", guest_name: "Bed Two Occupant",
-    check_in_date: "2026-12-12" },
+    booking_id: "bed-booking2", allotment_id: "dm2", booking_reference: "BED-002",
+    mobile_number: "9876543211", payment_status: "Paid",
+    check_in_date: "2026-12-12", expected_check_out_date: "2026-12-15",
+    expected_check_out_time: "13:00" },
   { id: "bed3", bed_number: 3, bed_status: "AVAILABLE" },
   { id: "bed4", bed_number: 4, bed_status: "AVAILABLE", departing_on_arrival: true, ...departingGuest },
   ...Array.from({ length: 13 }, (_, index) => ({ id: `bed${index + 5}`, bed_number: index + 5, bed_status: "AVAILABLE" })),
@@ -217,6 +223,7 @@ const action = ".receptionist-static-actions button";
 const roomCards = ".receptionist-room-card";
 const view = ".receptionist-booking-view-tabs button";
 const beds = ".receptionist-dormitory-bed-card";
+const bedRows = ".unified-bed-number";
 async function waitFor(check: () => boolean, label: string) {
   for (let retry = 0; retry < 35; retry += 1) {
     if (check()) return;
@@ -229,7 +236,8 @@ async function selectDormitory(name: string) {
   picker.click();
   await pause();
   await click(".receptionist-room-options button", name);
-  await waitFor(() => Boolean(document.querySelector(beds)), "Dormitory beds unavailable");
+  await waitFor(() => Boolean(document.querySelector(beds) || document.querySelector(bedRows)),
+    "Dormitory beds unavailable");
 }
 
 async function run() {
@@ -248,9 +256,32 @@ async function run() {
   }
   await click(view, "Dormitory");
   if (document.querySelector(roomCards)) throw new Error("Dormitory view exposed room cards");
+  await selectDormitory("DM 1");
+  const dmBed = findButton(bedRows, "Bed 2");
+  dmBed.focus();
+  dmBed.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+  await waitFor(() => Boolean(card()?.textContent?.includes("Bed Two Occupant")),
+    "DM bed occupancy card omitted the assigned guest");
+  const dmBedCard = card()?.textContent ?? "";
+  if (!["BED-002", "DM 1", "Bed 2", "9876543211", "Paid"].every(value => dmBedCard.includes(value))) {
+    throw new Error("DM bed occupancy card omitted booking, room, contact, or payment details");
+  }
+  dmBed.blur();
+  const vacantDmBed = findButton(bedRows, "Bed 3");
+  vacantDmBed.focus();
+  vacantDmBed.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+  await waitFor(() => Boolean(card()?.textContent?.includes("Vacant")),
+    "DM bed status card did not identify a vacant bed");
+  if (card()?.textContent?.includes("Current guest")) {
+    throw new Error("A vacant DM bed was shown as having a current guest");
+  }
+  vacantDmBed.blur();
+  await pause();
+  await click(view, "Rooms");
+  await click(view, "Dormitory");
   await selectDormitory("HALL");
-  if (document.querySelectorAll(beds).length !== 30) throw new Error("Missing Hall beds");
-  const hallBed = findButton(beds, "Bed 19");
+  await click(".unified-bed-pagination button", "Next");
+  const hallBed = findButton(bedRows, "Bed 19");
   hallBed.focus();
   hallBed.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
   await waitFor(() => Boolean(card()?.textContent?.includes("Hall Right Guest")), "Incorrect Hall bed details");
