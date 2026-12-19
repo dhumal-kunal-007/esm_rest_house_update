@@ -1889,8 +1889,6 @@ router.get("/", async (req, res) => {
 
           INNER JOIN allotments a
             ON a.id = ci.allotment_id
-          INNER JOIN bookings b
-            ON b.id = a.booking_id
 
           LEFT JOIN check_outs co
             ON co.allotment_id = ci.allotment_id
@@ -1899,18 +1897,8 @@ router.get("/", async (req, res) => {
             a.room_id = $1
             AND a.allotment_status = 'ALLOTTED'
             AND co.id IS NULL
-            AND (
-              $2::date IS NULL
-              OR (
-                ci.check_in_time::date < $3::date
-                AND GREATEST(
-                  b.expected_check_out_date,
-                  b.check_in_date + 1
-                ) > $2::date
-              )
-            )
           `,
-          [room.id, requestedDates.checkIn, requestedDates.checkOut]
+          [room.id]
         );
 
       const checkedInCount = Number(

@@ -1,8 +1,400 @@
-import { Router, Request, Response } from "express";
+import { Router, Request, Response, type RequestHandler } from "express";
+import multer from "multer";
 import { pool } from "../config/db.js";
 import { isFinalBookingReference } from "../services/bookingReference.js";
+import {
+  decryptBookingDocument,
+  encryptBookingDocument,
+  getDocumentEncryptionKey,
+} from "../services/bookingDocuments.js";
+import {
+  calculatePreCheckoutRefund,
+  createPreCheckoutMemoNumber,
+  isSupportedPassbookDocument,
+  validatePreCheckoutRefundInput,
+} from "../services/preCheckoutRefund.js";
 
 const router = Router();
+const preCheckoutPassbookUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 1, parts: 3 },
+}).single("passbook");
+
+const parsePreCheckoutUpload: RequestHandler = (req, res, next) => {
+  preCheckoutPassbookUpload(req, res, (error: unknown) => {
+    if (error instanceof multer.MulterError) {
+      return res.status(error.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({
+        success: false,
+        message: error.code === "LIMIT_FILE_SIZE"
+          ? "The passbook file must be 5 MB or smaller."
+          : "The refund upload request is invalid.",
+      });
+    }
+    if (error) return next(error);
+    return next();
+  });
+};
+
+const isUuid = (value: string): boolean =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+
+const isRefundManager = (req: Request): boolean =>
+  ["ADMIN", "RECEPTIONIST"].includes(String(req.authUser?.role ?? "").toUpperCase());
+
+const parseRefundPayload = (value: unknown): Record<string, unknown> | null => {
+  if (typeof value !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+router.get("/pre-checkout/booking/:bookingId", async (req: Request, res: Response) => {
+  if (!isRefundManager(req)) {
+    return res.status(403).json({ success: false, message: "Refund access is not allowed." });
+  }
+  const bookingId = String(req.params.bookingId ?? "");
+  if (!isUuid(bookingId)) {
+    return res.status(400).json({ success: false, message: "A valid booking ID is required." });
+  }
+  try {
+    const result = await pool.query(
+      `
+      SELECT refund.id, refund.booking_id, refund.payment_id,
+             refund.original_amount, refund.deduction_amount, refund.refund_amount,
+             refund.refund_reason, refund.refund_status, refund.remarks,
+             refund.bank_details_encrypted, refund.bank_details_iv, refund.bank_details_auth_tag,
+             refund.passbook_document_name, booking.booking_date::text AS booking_date,
+             memo.memo_number, memo.memo_date::text AS memo_date, memo.created_at AS memo_created_at
+      FROM refunds refund
+      INNER JOIN bookings booking ON booking.id = refund.booking_id
+      INNER JOIN refund_memos memo ON memo.refund_id = refund.id
+      WHERE refund.booking_id = $1
+        AND refund.refund_workflow = 'PRE_CHECKOUT'
+        AND refund.refund_status <> 'CANCELLED'
+      ORDER BY memo.created_at DESC
+      LIMIT 1
+      `,
+      [bookingId],
+    );
+    const row = result.rows[0];
+    if (!row) {
+      return res.status(404).json({ success: false, message: "No saved pre-checkout refund memo exists." });
+    }
+    const bankDetails = JSON.parse(
+      decryptBookingDocument(
+        Buffer.from(row.bank_details_encrypted),
+        Buffer.from(row.bank_details_iv),
+        Buffer.from(row.bank_details_auth_tag),
+        getDocumentEncryptionKey(),
+      ).toString("utf8"),
+    ) as Record<string, unknown>;
+    return res.json({
+      success: true,
+      refund: {
+        id: row.id,
+        original_amount: row.original_amount,
+        deduction_amount: row.deduction_amount,
+        refund_amount: row.refund_amount,
+        refund_reason: row.refund_reason,
+        refund_status: row.refund_status,
+        remarks: row.remarks,
+        passbook_document_name: row.passbook_document_name,
+      },
+      refund_memo: {
+        memo_number: row.memo_number,
+        memo_date: row.memo_date,
+        created_at: row.memo_created_at,
+      },
+      booking: { booking_date: row.booking_date },
+      bank_details: bankDetails,
+    });
+  } catch (error) {
+    console.error("Pre-checkout refund memo lookup error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load the saved refund memo." });
+  }
+});
+
+router.post("/pre-checkout", parsePreCheckoutUpload, async (req: Request, res: Response) => {
+  if (!isRefundManager(req)) {
+    return res.status(403).json({ success: false, message: "Refund access is not allowed." });
+  }
+  const payload = parseRefundPayload(req.body?.payload);
+  if (!payload) {
+    return res.status(400).json({ success: false, message: "Refund details are required." });
+  }
+  const bookingId = String(payload.booking_id ?? "");
+  const paymentId = String(payload.payment_id ?? "");
+  if (!isUuid(bookingId) || !isUuid(paymentId)) {
+    return res.status(400).json({ success: false, message: "A valid booking and payment are required." });
+  }
+  const passbook = req.file;
+  const validationErrors = validatePreCheckoutRefundInput({
+    originalAmount: payload.original_amount,
+    refundAmount: payload.refund_amount,
+    reason: payload.reason,
+    bankDetails: payload.bank_details,
+    confirmAccountNumber: payload.confirm_account_number,
+    passbookProvided: Boolean(passbook),
+  });
+  if (validationErrors.length) {
+    return res.status(400).json({ success: false, message: validationErrors[0], errors: validationErrors });
+  }
+  if (!passbook || !isSupportedPassbookDocument(passbook.mimetype, passbook.buffer)) {
+    return res.status(400).json({
+      success: false,
+      message: "Passbook must be a valid PDF, JPG or PNG file.",
+    });
+  }
+  const bankDetails = payload.bank_details as Record<string, unknown>;
+  const normalizedBankDetails = {
+    accountHolder: String(bankDetails.accountHolder).trim(),
+    bankName: String(bankDetails.bankName).trim(),
+    branch: String(bankDetails.branch).trim(),
+    accountNumber: String(bankDetails.accountNumber).trim(),
+    ifsc: String(bankDetails.ifsc).trim().toUpperCase(),
+  };
+  const refundAmounts = calculatePreCheckoutRefund(
+    payload.original_amount,
+    payload.refund_amount,
+  );
+  if (!refundAmounts) {
+    return res.status(400).json({
+      success: false,
+      message: "Enter a refund amount greater than zero and no more than the original payment.",
+    });
+  }
+  const reason = String(payload.reason).trim();
+  const remarks = typeof payload.remarks === "string" ? payload.remarks.trim() : "";
+  if (reason.length > 500 || remarks.length > 2000) {
+    return res.status(400).json({ success: false, message: "Refund reason or remarks are too long." });
+  }
+
+  const client = await pool.connect();
+  try {
+    const documentKey = getDocumentEncryptionKey();
+    const encryptedBankDetails = encryptBookingDocument(
+      Buffer.from(JSON.stringify(normalizedBankDetails), "utf8"),
+      documentKey,
+    );
+    const encryptedPassbook = encryptBookingDocument(passbook.buffer, documentKey);
+    await client.query("BEGIN");
+
+    const bookingResult = await client.query(
+      `
+      SELECT booking.id, booking.booking_reference, booking.booking_status,
+             booking.booking_date::text AS booking_date,
+             booking.check_in_date::text AS check_in_date,
+             booking.expected_check_out_date::text AS expected_check_out_date,
+             COALESCE(member.full_name, '') AS booking_person_name,
+             EXISTS (
+               SELECT 1
+               FROM allotments allotment
+               INNER JOIN check_ins checkin ON checkin.allotment_id = allotment.id
+               WHERE allotment.booking_id = booking.id
+                 AND allotment.allotment_status = 'ALLOTTED'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM check_outs checkout
+                   WHERE checkout.allotment_id = allotment.id
+                 )
+             ) AS has_active_checkin
+      FROM bookings booking
+      LEFT JOIN booking_service_members member ON member.booking_id = booking.id
+      WHERE booking.id = $1
+      FOR UPDATE OF booking
+      `,
+      [bookingId],
+    );
+    const booking = bookingResult.rows[0];
+    if (!booking) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ success: false, message: "Booking not found." });
+    }
+    if (
+      ["CANCELLED", "REJECTED", "CHECKED_OUT"].includes(String(booking.booking_status ?? "").toUpperCase()) ||
+      !booking.has_active_checkin
+    ) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        success: false,
+        message: "A pre-checkout refund requires a booking with an active checked-in stay.",
+      });
+    }
+
+    const paymentResult = await client.query(
+      `
+      SELECT id, booking_id, amount, payment_status
+      FROM payments
+      WHERE id = $1 AND booking_id = $2
+      FOR UPDATE
+      `,
+      [paymentId, bookingId],
+    );
+    const payment = paymentResult.rows[0];
+    if (!payment) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ success: false, message: "Payment not found for this booking." });
+    }
+    const successfulStatuses = ["SUCCESS", "COMPLETED", "PAID", "RECEIVED"];
+    if (!successfulStatuses.includes(String(payment.payment_status).toUpperCase())) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ success: false, message: "Only a successful payment can be refunded." });
+    }
+    if (Number(payment.amount) !== refundAmounts.originalAmount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        success: false,
+        message: "The original payment amount changed. Reload the refund form and try again.",
+      });
+    }
+
+    const duplicate = await client.query(
+      `
+      SELECT id FROM refunds
+      WHERE booking_id = $1 AND payment_id = $2
+        AND refund_status <> 'CANCELLED'
+      LIMIT 1
+      `,
+      [bookingId, paymentId],
+    );
+    if (duplicate.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ success: false, message: "A refund already exists for this payment." });
+    }
+
+    const refundResult = await client.query(
+      `
+      INSERT INTO refunds (
+        booking_id, payment_id, original_amount, used_amount, deduction_amount,
+        refund_amount, refund_reason, refund_status, calculated_by, remarks,
+        refund_workflow, bank_details_encrypted, bank_details_iv, bank_details_auth_tag,
+        passbook_document_name, passbook_document_type, passbook_document_encrypted,
+        passbook_document_iv, passbook_document_auth_tag
+      )
+      VALUES (
+        $1, $2, $3, 0, $4, $5, $6, 'APPROVED', $7, $8, 'PRE_CHECKOUT',
+        $9, $10, $11, $12, $13, $14, $15, $16
+      )
+      RETURNING id, booking_id, payment_id, original_amount, deduction_amount,
+                refund_amount, refund_reason, refund_status, calculated_at
+      `,
+      [
+        bookingId, paymentId, refundAmounts.originalAmount,
+        refundAmounts.deductionAmount, refundAmounts.refundAmount, reason,
+        req.authUser!.id, remarks || null,
+        encryptedBankDetails.encryptedContent, encryptedBankDetails.iv, encryptedBankDetails.authTag,
+        passbook.originalname, passbook.mimetype,
+        encryptedPassbook.encryptedContent, encryptedPassbook.iv, encryptedPassbook.authTag,
+      ],
+    );
+    const refund = refundResult.rows[0];
+    const memoNumber = createPreCheckoutMemoNumber(bookingId, refund.id, new Date());
+    const memoResult = await client.query(
+      `
+      INSERT INTO refund_memos (refund_id, memo_number, memo_date, amount, generated_by, remarks)
+      VALUES ($1, $2, (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date, $3, $4, $5)
+      RETURNING id, refund_id, memo_number, memo_date::text AS memo_date, amount, generated_by, created_at
+      `,
+      [refund.id, memoNumber, refundAmounts.refundAmount, req.authUser!.id, remarks || reason],
+    );
+    await client.query("COMMIT");
+    return res.status(201).json({
+      success: true,
+      refund,
+      refund_memo: memoResult.rows[0],
+      booking: {
+        booking_reference: booking.booking_reference,
+        booking_date: booking.booking_date,
+        check_in_date: booking.check_in_date,
+        expected_check_out_date: booking.expected_check_out_date,
+        booking_person_name: booking.booking_person_name,
+      },
+      passbook_attachment_reference: passbook.originalname,
+    });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    if ((error as { code?: string }).code === "23505") {
+      return res.status(409).json({ success: false, message: "A refund already exists for this payment." });
+    }
+    console.error("Pre-checkout refund memo save error:", error);
+    return res.status(500).json({ success: false, message: "Unable to save the pre-checkout refund memo." });
+  } finally {
+    client.release();
+  }
+});
+
+router.post("/:refundId/process", async (req: Request, res: Response) => {
+  if (!isRefundManager(req)) {
+    return res.status(403).json({ success: false, message: "Refund access is not allowed." });
+  }
+  const refundId = String(req.params.refundId ?? "");
+  if (!isUuid(refundId)) {
+    return res.status(400).json({ success: false, message: "A valid refund ID is required." });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const bookingResult = await client.query(
+      `SELECT booking.id FROM bookings booking
+       JOIN refunds refund ON refund.booking_id = booking.id
+       WHERE refund.id = $1 FOR UPDATE OF booking`,
+      [refundId],
+    );
+    if (!bookingResult.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ success: false, message: "Refund not found." });
+    }
+    const refundResult = await client.query(
+      `SELECT id, refund_workflow, refund_status FROM refunds WHERE id = $1 FOR UPDATE`,
+      [refundId],
+    );
+    const refund = refundResult.rows[0];
+    if (refund.refund_workflow !== "PRE_CHECKOUT") {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ success: false, message: "Only a pre-checkout refund can be confirmed here." });
+    }
+    if (refund.refund_status === "PROCESSED") {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ success: false, message: "This refund has already been processed." });
+    }
+    if (refund.refund_status !== "APPROVED") {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ success: false, message: "Save the refund memo before processing the refund." });
+    }
+    const memoResult = await client.query(
+      "SELECT 1 FROM refund_memos WHERE refund_id = $1 LIMIT 1",
+      [refundId],
+    );
+    if (!memoResult.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ success: false, message: "A saved refund memo is required before processing." });
+    }
+    const result = await client.query(
+      `
+      UPDATE refunds
+      SET refund_status = 'PROCESSED',
+          processed_at = CURRENT_TIMESTAMP,
+          processed_by = $2
+      WHERE id = $1 AND refund_status = 'APPROVED'
+      RETURNING id, booking_id, payment_id, refund_amount, deduction_amount,
+                refund_status, processed_at, processed_by
+      `,
+      [refundId, req.authUser!.id],
+    );
+    await client.query("COMMIT");
+    return res.json({ success: true, refund: result.rows[0] });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("Pre-checkout refund processing error:", error);
+    return res.status(500).json({ success: false, message: "Unable to process the refund." });
+  } finally {
+    client.release();
+  }
+});
 
 /**
  * POST /api/refunds/calculate
@@ -468,6 +860,7 @@ router.get(
           r.refund_amount,
           r.refund_reason,
           r.refund_status,
+          r.refund_workflow,
           r.calculated_by,
           r.calculated_at,
           r.processed_at,
@@ -756,8 +1149,7 @@ router.post(
           `
           UPDATE refunds
           SET
-            refund_status = 'APPROVED',
-            processed_at = CURRENT_TIMESTAMP
+            refund_status = 'APPROVED'
           WHERE id = $1
           RETURNING
             id,

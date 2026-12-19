@@ -1,0 +1,320 @@
+.pre-checkout-refund-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  grid-template-rows: minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 9px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.receptionist-room-checkout-layout > .receptionist-occupants-panel.pre-checkout-refund-workspace {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen.receptionist-dm-booking .receptionist-static-workspace.receptionist-dormitory-stay-workspace:has(> .pre-checkout-refund-workspace) {
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "applicant occupants";
+}
+
+.receptionist-dormitory-stay-workspace > .receptionist-occupants-panel.pre-checkout-refund-workspace {
+  grid-area: occupants;
+  align-self: stretch;
+  height: 100%;
+  max-height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen .receptionist-static-workspace .receptionist-occupants-panel.pre-checkout-refund-workspace {
+  display: grid;
+}
+
+.pre-checkout-refund-form-panel,
+.pre-checkout-refund-bank-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pre-checkout-refund-form-panel .receptionist-panel-heading {
+  justify-content: space-between;
+  min-height: 24px;
+  margin-bottom: 0;
+}
+
+.pre-checkout-refund-form-panel .receptionist-panel-heading h2,
+.pre-checkout-refund-bank-panel h2 {
+  margin: 0;
+  color: #263327;
+  font-size: 15px;
+}
+
+.pre-checkout-refund-form-panel .receptionist-panel-heading span {
+  color: #59675a;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pre-checkout-refund-bank-panel {
+  padding-left: 12px;
+  border-left: 1px solid #dfe7df;
+}
+
+.pre-checkout-refund-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  min-width: 0;
+}
+
+.pre-checkout-refund-amounts,
+.pre-checkout-refund-bank-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 9px;
+  min-width: 0;
+}
+
+.pre-checkout-refund-fields label,
+.pre-checkout-refund-bank-fields label,
+.pre-checkout-refund-passbook {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  color: #334438;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.pre-checkout-refund-fields input,
+.pre-checkout-refund-fields select,
+.pre-checkout-refund-fields textarea,
+.pre-checkout-refund-bank-fields input,
+.pre-checkout-refund-passbook input[type="file"] {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 5px 7px;
+  border: 1px solid #cbd6cc;
+  border-radius: 6px;
+  background: #fff;
+  color: #26352a;
+  font: inherit;
+}
+
+.pre-checkout-refund-fields input,
+.pre-checkout-refund-fields select,
+.pre-checkout-refund-bank-fields input {
+  height: 30px;
+}
+
+.pre-checkout-refund-fields textarea {
+  min-height: 38px;
+  resize: vertical;
+}
+
+.pre-checkout-refund-wide {
+  grid-column: 1 / -1;
+}
+
+.pre-checkout-refund-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  align-items: center;
+  margin-top: 1px;
+}
+
+.pre-checkout-refund-actions button {
+  min-height: 30px;
+  padding: 5px 9px;
+}
+
+.pre-checkout-refund-saved {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid #cbd9c7;
+  border-radius: 8px;
+  background: #f5faf2;
+  color: #344734;
+}
+
+.pre-checkout-refund-saved .pre-checkout-refund-actions {
+  justify-content: flex-start;
+}
+
+.pre-checkout-refund-error,
+.pre-checkout-refund-notice {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pre-checkout-refund-error {
+  color: #a32121;
+}
+
+.pre-checkout-refund-notice {
+  color: #315d39;
+  font-size: 12px;
+}
+
+.pre-checkout-refund-required-hint {
+  color: #765a16;
+  font-size: 11px;
+}
+
+.pre-checkout-refund-bank-fields {
+  gap: 7px 9px;
+}
+
+.pre-checkout-refund-passbook {
+  gap: 5px;
+  margin-top: 2px;
+  padding: 7px;
+  border: 1px solid #dfe7df;
+  border-radius: 6px;
+  background: #f8faf8;
+}
+
+.pre-checkout-refund-passbook-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.pre-checkout-refund-passbook-controls input[type="file"] {
+  flex: 1 1 auto;
+}
+
+.pre-checkout-refund-passbook-controls .booking-scan-button {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 5px 10px;
+}
+
+.pre-checkout-refund-passbook small {
+  overflow-wrap: anywhere;
+  color: #59675a;
+  font-weight: 400;
+}
+
+.pre-checkout-refund-bank-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 0;
+}
+
+.pre-checkout-refund-bank-summary > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pre-checkout-refund-bank-summary dt {
+  color: #69766b;
+  font-size: 11px;
+}
+
+.pre-checkout-refund-bank-summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: #293a2d;
+  font-weight: 700;
+}
+
+.pre-checkout-refund-memo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 18px;
+}
+
+.pre-checkout-refund-memo-grid > div {
+  display: grid;
+  gap: 2px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid #dfe4dc;
+}
+
+.pre-checkout-refund-memo-grid span {
+  color: #566256;
+  font-size: 9pt;
+}
+
+.pre-checkout-refund-memo-grid strong {
+  overflow-wrap: anywhere;
+  color: #1f2c21;
+  font-size: 10pt;
+}
+
+.pre-checkout-refund-generated-footer {
+  margin-top: 18px;
+  padding-top: 8px;
+  border-top: 1px solid #9ba69a;
+  color: #566256;
+  font-size: 9pt;
+  text-align: center;
+}
+
+@media (max-width: 1100px) {
+  .pre-checkout-refund-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-content: start;
+    overflow-y: auto;
+  }
+
+  .pre-checkout-refund-bank-panel {
+    padding-left: 0;
+    padding-top: 9px;
+    border-left: 0;
+    border-top: 1px solid #dfe7df;
+  }
+}
+
+@media (max-width: 760px) {
+  .pre-checkout-refund-amounts,
+  .pre-checkout-refund-bank-fields,
+  .pre-checkout-refund-bank-summary,
+  .pre-checkout-refund-memo-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-height: 760px) {
+  .pre-checkout-refund-workspace {
+    gap: 8px;
+    padding: 7px;
+  }
+
+  .pre-checkout-refund-bank-panel {
+    padding-left: 8px;
+  }
+
+  .pre-checkout-refund-fields,
+  .pre-checkout-refund-amounts,
+  .pre-checkout-refund-bank-fields {
+    gap: 5px 7px;
+  }
+
+  .pre-checkout-refund-fields input,
+  .pre-checkout-refund-fields select,
+  .pre-checkout-refund-bank-fields input {
+    height: 27px;
+  }
+}

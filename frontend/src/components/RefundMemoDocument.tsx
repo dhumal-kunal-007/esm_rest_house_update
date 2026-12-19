@@ -1,11 +1,15 @@
 import { formatTime } from "./cancellationFormat";
 import type { ReactNode } from "react";
+import BrandLogo from "./BrandLogo";
 
 interface RefundMemoDocumentProps {
   title: string;
   memoNumber: string | null;
   memoDate: string | null;
   generatedAt?: string | null;
+  brand?: string;
+  department?: string;
+  showLogo?: boolean;
   bookingPersonName: string | null;
   bookingPersonAddress?: string;
   officerName?: string;
@@ -16,13 +20,15 @@ interface RefundMemoDocumentProps {
 // Shared paper format for checkout refunds and cancelled bookings.
 export default function RefundMemoDocument({
   title, memoNumber, memoDate, generatedAt, bookingPersonName, bookingPersonAddress,
-  officerName, isMarathi, children,
+  officerName, isMarathi, brand = "ESM REST HOUSE, PUNE", department, showLogo, children,
 }: RefundMemoDocumentProps) {
   const tr = (en: string, mr: string) => isMarathi ? mr : en;
   return (
     <div className="refund-memo-print-document">
       <header className="refund-memo-print-header">
-        <div className="refund-memo-brand">ESM REST HOUSE, PUNE</div>
+        {showLogo && <BrandLogo className="refund-memo-document-logo" alt="ESM Rest House logo" />}
+        <div className="refund-memo-brand">{brand}</div>
+        {department && <div className="refund-memo-department">{department}</div>}
         <div className="refund-memo-print-title">{title}</div>
         <div className="refund-memo-print-number">
           {memoNumber && <>

@@ -17,7 +17,6 @@ interface CheckOutProps {
   userRole: string;
   userName: string;
   onBack: () => void;
-  refundFor?: { allotmentId: string; onApproved: () => void };
 }
 
 interface EligibleGuest {
@@ -255,7 +254,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
   userRole,
   userName,
   onBack,
-  refundFor,
 }) => {
   const [guests, setGuests] = useState<
     EligibleGuest[]
@@ -510,28 +508,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
           : [];
 
       setGuests(guestList);
-      if (refundFor) {
-        // Recheck the selected stay before starting the existing refund workflow.
-        const guest = guestList.find(item => item.allotment_id === refundFor.allotmentId);
-        if (!guest?.is_final_checkout_group) {
-          setError("This reservation is no longer the final checkout group. Refresh the checkout list.");
-          return;
-        }
-        if (guest.has_approved_refund_memo) {
-          refundFor.onApproved();
-          return;
-        }
-        setSelectedGuest(guest);
-        setCheckoutType(checkoutTypeFor(guest));
-        setPreCheckoutRefundChoice("YES");
-        setPreCheckoutStep("REFUND_CALCULATION");
-        setLoading(true);
-        try {
-          await loadPaymentForBooking(guest.booking_id);
-        } finally {
-          setLoading(false);
-        }
-      }
       return guestList;
     } catch (err: unknown) {
       console.error(
@@ -1019,11 +995,6 @@ const CheckOut: React.FC<CheckOutProps> = ({
       setRefundMemo(
         data.refund_memo
       );
-
-      if (refundFor) {
-        refundFor.onApproved();
-        return;
-      }
 
       setSuccess(
         "Refund memo generated successfully."
@@ -1579,7 +1550,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
               fontWeight: 800,
             }}
           >
-            {refundFor ? "Pre Check-Out Refund" : "Guest Check-Out"}
+            Guest Check-Out
           </h1>
 
           <p
@@ -1589,15 +1560,12 @@ const CheckOut: React.FC<CheckOutProps> = ({
               fontSize: 16,
             }}
           >
-            {refundFor
-              ? "Save the refund memo, then complete check-out on the dashboard."
-              : "Complete scheduled or pre check-out process"}
+            Complete scheduled or pre check-out process
           </p>
         </div>
 
         <button
           onClick={onBack}
-        disabled={Boolean(refundFor && loading)}
           style={{
             padding:
               "12px 24px",
@@ -1728,7 +1696,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
       {/* CURRENT OCCUPANTS */}
 
-      {!selectedGuest && !refundFor && (
+      {!selectedGuest && (
         <div
           style={{
             background: "#fff",
@@ -2140,10 +2108,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
               </div>
 
               <button
-                onClick={
-                  refundFor ? onBack : resetSelection
-                }
-                disabled={Boolean(refundFor && loading)}
+                onClick={resetSelection}
                 style={{
                   padding:
                     "10px 18px",

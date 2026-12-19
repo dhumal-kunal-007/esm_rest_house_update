@@ -205,7 +205,8 @@ router.get(
                     EXISTS (
                         SELECT 1 FROM refunds refund
                         JOIN refund_memos memo ON memo.refund_id = refund.id
-                        WHERE refund.booking_id = b.id AND refund.refund_status = 'APPROVED'
+                        WHERE refund.booking_id = b.id
+                          AND refund.refund_status IN ('APPROVED', 'PROCESSED')
                     ) AS has_approved_refund_memo,
 
                     NOT EXISTS (
@@ -563,7 +564,7 @@ router.post(
                     SELECT r.id
                     FROM refunds r
                     WHERE r.booking_id = $1
-                      AND r.refund_status = 'APPROVED'
+                      AND r.refund_status IN ('APPROVED', 'PROCESSED')
                       AND EXISTS (
                         SELECT 1 FROM refund_memos rm WHERE rm.refund_id = r.id
                       )
@@ -1064,7 +1065,7 @@ router.post(
                         FROM refunds r
                         WHERE
                             r.booking_id = $1
-                            AND r.refund_status = 'APPROVED'
+                            AND r.refund_status IN ('APPROVED', 'PROCESSED')
                             AND EXISTS (
                                 SELECT 1
                                 FROM refund_memos rm

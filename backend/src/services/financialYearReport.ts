@@ -83,7 +83,7 @@ const financialYearMovementsQuery = `
       )::DATE AS month_start,
       SUM(r.refund_amount) AS refunds
     FROM refunds r
-    WHERE UPPER(r.refund_status) = 'APPROVED'
+    WHERE UPPER(r.refund_status) = 'PROCESSED'
       AND r.processed_at IS NOT NULL
       AND EXISTS (
         SELECT 1

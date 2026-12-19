@@ -977,7 +977,18 @@ ipcMain.handle("refund-memo:save-pdf", async (event, memoNumber) => {
     "C:\\ESM_REFUND_MEMO"
   );
   const filename = memoNumber.startsWith("ESM-") ? `Refund Memo-${memoNumber}.pdf` : `${memoNumber}.pdf`;
-  const outputPath = path.join(outputDirectory, filename);
+  const extension = path.extname(filename);
+  const basename = path.basename(filename, extension);
+  let outputPath = path.join(outputDirectory, filename);
+  for (let copyNumber = 2; ; copyNumber += 1) {
+    try {
+      await fs.access(outputPath);
+      outputPath = path.join(outputDirectory, `${basename} (${copyNumber})${extension}`);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      break;
+    }
+  }
   return createPdf(event, outputPath, "refund memo");
 });
 

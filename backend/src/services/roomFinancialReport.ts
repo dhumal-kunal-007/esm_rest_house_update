@@ -77,7 +77,6 @@ interface CancellationRefundRow extends QueryResultRow {
   refund_status: string;
   processed_date: string;
   has_memo: boolean;
-  is_cancellation: boolean;
   amount: number | string;
 }
 
@@ -110,11 +109,10 @@ export interface ReportStayInterval {
   bookingStatus: string;
 }
 
-export interface CancellationRefundEligibility {
+export interface RefundEligibility {
   refundStatus: string;
   processedDate: string;
   hasMemo: boolean;
-  isCancellation: boolean;
 }
 
 export interface RelationshipGuest {
@@ -305,13 +303,12 @@ export const countOccupiedRoomDays = (
   return occupiedDaysByRoom;
 };
 
-export const isReportableCancellationRefund = (
-  refund: CancellationRefundEligibility,
+export const isReportableRefund = (
+  refund: RefundEligibility,
   range: Pick<RoomFinancialPeriodRange, "periodStart" | "endExclusive">
 ): boolean =>
   refund.refundStatus.trim().toUpperCase() === "PROCESSED" &&
   refund.hasMemo &&
-  refund.isCancellation &&
   isValidIsoDate(refund.processedDate) &&
   refund.processedDate >= range.periodStart &&
   refund.processedDate < range.endExclusive;
@@ -610,10 +607,6 @@ const cancellationRefundsQuery = `
     EXISTS (
       SELECT 1 FROM refund_memos memo WHERE memo.refund_id = r.id
     ) AS has_memo,
-    EXISTS (
-      SELECT 1 FROM booking_cancellations cancellation
-      WHERE cancellation.refund_id = r.id
-    ) AS is_cancellation,
     r.refund_amount::NUMERIC AS amount
   FROM refunds r
   LEFT JOIN booking_allocations allocation
@@ -697,11 +690,10 @@ const loadRoomFinancialReport = async (
       periodDays: range.periodDays,
     }));
   const eligibleRefundMovements = allocateFinancialMovementRows(refundResult.rows
-    .filter((refund) => isReportableCancellationRefund({
+    .filter((refund) => isReportableRefund({
       refundStatus: refund.refund_status,
       processedDate: refund.processed_date,
       hasMemo: refund.has_memo,
-      isCancellation: refund.is_cancellation,
     }, range))
     .map((refund) => ({
       movement_id: refund.movement_id,
@@ -759,10 +751,10 @@ const loadRoomFinancialReport = async (
     totals,
     notes: [
       "Online receipts include both UPI and ONLINE payment methods; CASH and CHEQUE remain separate, and unrecognized methods appear under Other.",
-      "Receipts and cancellation refunds are split across rooms in proportion to the booking-time room/bed charge snapshots. Older multi-room bookings without snapshots remain unallocated; single-room bookings remain fully assigned.",
+      "Receipts and refunds are split across rooms in proportion to the booking-time room/bed charge snapshots. Older multi-room bookings without snapshots remain unallocated; single-room bookings remain fully assigned.",
       "Room-day denominators use the current active guest-room inventory because historical room activation and maintenance snapshots are not stored.",
       "Occupied days use stays with recorded check-ins and check-outs, with check-in date included and check-out date excluded; a same-day stay counts as one day. Cancelled and no-show bookings are excluded.",
-      "Cancellation refunds include only PROCESSED refunds with an issued memo, dated by processed_at.",
+      "Refunds include only PROCESSED transactions with a saved memo, dated by processed_at.",
     ],
   };
 };

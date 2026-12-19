@@ -9,7 +9,7 @@ import {
   countOccupiedRoomDays,
   getReceiptMethodBucket,
   getRoomFinancialPeriodRange,
-  isReportableCancellationRefund,
+  isReportableRefund,
   isSuccessfulPaymentStatus,
   normalizeGuestRelationship,
 } from "../src/services/roomFinancialReport.js";
@@ -149,21 +149,19 @@ test("room charge allocation is proportional and reconciles every cent", () => {
   );
 });
 
-test("refunds count only when processed, memoed, cancellation-linked, and processed in-period", () => {
+test("processed refunds with a memo count in-period regardless of refund workflow", () => {
   const range = getRoomFinancialPeriodRange("MONTHLY", "2026-03-18");
   const eligible = {
     refundStatus: "PROCESSED",
     processedDate: "2026-03-12",
     hasMemo: true,
-    isCancellation: true,
   };
 
-  assert.equal(isReportableCancellationRefund(eligible, range), true);
-  assert.equal(isReportableCancellationRefund({ ...eligible, refundStatus: "APPROVED" }, range), false);
-  assert.equal(isReportableCancellationRefund({ ...eligible, refundStatus: "CALCULATED" }, range), false);
-  assert.equal(isReportableCancellationRefund({ ...eligible, hasMemo: false }, range), false);
-  assert.equal(isReportableCancellationRefund({ ...eligible, isCancellation: false }, range), false);
-  assert.equal(isReportableCancellationRefund({ ...eligible, processedDate: "2026-04-01" }, range), false);
+  assert.equal(isReportableRefund(eligible, range), true);
+  assert.equal(isReportableRefund({ ...eligible, refundStatus: "APPROVED" }, range), false);
+  assert.equal(isReportableRefund({ ...eligible, refundStatus: "CALCULATED" }, range), false);
+  assert.equal(isReportableRefund({ ...eligible, hasMemo: false }, range), false);
+  assert.equal(isReportableRefund({ ...eligible, processedDate: "2026-04-01" }, range), false);
 });
 
 test("room totals reconcile receipts, cancellation refunds, and unallocated amounts", () => {

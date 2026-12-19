@@ -20178,11 +20178,24 @@ input[type="datetime-local"] {
     border-bottom: 2px solid #304f35;
   }
 
+  .refund-memo-document-logo {
+    width: 16mm;
+    height: 16mm;
+    margin: 0 auto 4px;
+  }
+
   .refund-memo-brand {
     color: #243f2a;
     font-size: 15pt;
     font-weight: 800;
     letter-spacing: 0.7px;
+  }
+
+  .refund-memo-department {
+    margin-top: 2px;
+    color: #465046;
+    font-size: 10pt;
+    font-weight: 600;
   }
 
   .refund-memo-print-title {

@@ -130,7 +130,7 @@ test("report query uses exact selected-year bounds and successful payment status
     "2025-04-01",
     ["SUCCESS", "COMPLETED", "PAID", "RECEIVED"],
   ]);
-  assert.match(query, /UPPER\(r\.refund_status\) = 'APPROVED'/);
+  assert.match(query, /UPPER\(r\.refund_status\) = 'PROCESSED'/);
   assert.match(query, /memo\.refund_id = r\.id/);
   assert.match(query, /r\.processed_at::TIMESTAMPTZ AT TIME ZONE 'Asia\/Kolkata'/);
   assert.match(query, /UPPER\(p\.payment_status\) = ANY\(\$3::TEXT\[\]\)/);

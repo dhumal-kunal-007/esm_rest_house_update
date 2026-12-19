@@ -11,6 +11,7 @@ import BookingApplicationPrint from "../components/BookingApplicationPrint";
 import CheckoutEmailStatus from "../components/CheckoutEmailStatus";
 import BookingDocumentScan from "../components/BookingDocumentScan";
 import CheckoutHousekeepingStep from "../components/CheckoutHousekeepingStep";
+import PreCheckoutRefundWorkflow from "../components/PreCheckoutRefundWorkflow";
 import ReceptionistBookingResume from "./ReceptionistBookingResume";
 import { formatExpectedStay as formatScheduledDateTime, formatActualStay as formatActualCheckIn } from "../stayTimes";
 import type { User } from "../App";
@@ -18,7 +19,6 @@ import type { BookingDraft, DirectBookingDetails, Guest } from "./Booking";
 import {
   isBedRoom, MAX_BOOKING_GUESTS, normalizeRelationship, relationshipAvailable, relationshipOptions, roomGuestCapacity,
 } from "./receptionistGuests";
-const CheckOut = lazy(() => import("./CheckOut"));
 const BookingCancellation = lazy(() => import("./BookingCancellation"));
 type Operation = "CURRENT" | "ADVANCE" | "CHECK_IN" | "CHECK_OUT";
 type BookingView = "ROOMS" | "DORMITORY";
@@ -1244,6 +1244,13 @@ function ReceptionistDashboard({
     .join(", ");
   const selectedReservation =
     reservations.find((item) => item.allotment_id === selectedReservationId) ?? null;
+  const markRefundMemoSaved = useCallback((bookingId: string) => {
+    setReservations(current => current.map(item =>
+      item.booking_id === bookingId ? { ...item, has_approved_refund_memo: true } : item
+    ));
+    setRefundChoice("");
+    setMessage("Refund memo saved. Click Check-out to continue.");
+  }, []);
   const blockingBooking = selectedReservation?.blocking_booking_reference;
   const isCheckIn = operation === "CHECK_IN" || dormitoryAction === "CHECK_IN";
   const isCheckOut = operation === "CHECK_OUT" || dormitoryAction === "CHECK_OUT";
@@ -4019,6 +4026,14 @@ function ReceptionistDashboard({
             </p>
           )}
         </div>
+        {processingRefund && selectedReservation ? (
+          <PreCheckoutRefundWorkflow
+            booking={selectedReservation}
+            userName={user.name}
+            onBack={() => setProcessingRefund(false)}
+            onMemoSaved={markRefundMemoSaved}
+          />
+        ) : <>
         <div className="receptionist-occupants-panel">
           <div className="receptionist-panel-heading">
             <h2>Guest / Occupant Details</h2>
@@ -4092,33 +4107,9 @@ function ReceptionistDashboard({
             </small>
           </aside>
         )}
+        </>}
       </section>
     ) : null;
-
-  if (processingRefund && selectedReservation) {
-    return (
-      <Suspense fallback={<p role="status">Loading refund details…</p>}>
-        <CheckOut
-          userId={user.id}
-          userName={user.name}
-          userRole={user.role}
-          onBack={() => setProcessingRefund(false)}
-          refundFor={{
-            allotmentId: selectedReservation.allotment_id,
-            onApproved: () => {
-              setReservations(current => current.map(item =>
-                item.booking_id === selectedReservation.booking_id
-                  ? { ...item, has_approved_refund_memo: true } : item
-              ));
-              setProcessingRefund(false);
-              setRefundChoice("");
-              setMessage("Refund memo approved. Click Check-out to continue.");
-            },
-          }}
-        />
-      </Suspense>
-    );
-  }
 
   const dashboardStatus = (
       <section className="receptionist-static-status" aria-live="polite">
@@ -4596,6 +4587,14 @@ function ReceptionistDashboard({
               </div>
             )}
           </div>
+          {processingRefund && selectedReservation ? (
+            <PreCheckoutRefundWorkflow
+              booking={selectedReservation}
+              userName={user.name}
+              onBack={() => setProcessingRefund(false)}
+              onMemoSaved={markRefundMemoSaved}
+            />
+          ) : <>
           <div className="receptionist-occupants-panel">
             <h2>Guest / Occupant Details</h2>
             {selectedReservation && (
@@ -4672,6 +4671,7 @@ function ReceptionistDashboard({
               </small>
             </aside>
           )}
+          </>}
         </section>
         )
       ) : (
@@ -5344,7 +5344,7 @@ function ReceptionistDashboard({
         >
           Check-in
         </button>}
-        {(bookingView !== "ROOMS" || isCheckOut) && <button type="button" className="primary-action" disabled={busy || (isDormitoryBooking && !dormitoryAction) || (isCheckOut ? (!selectedReservation || selectedReservation.action_ineligible || missingLateRate) : true)}
+        {!processingRefund && (bookingView !== "ROOMS" || isCheckOut) && <button type="button" className="primary-action" disabled={busy || (isDormitoryBooking && !dormitoryAction) || (isCheckOut ? (!selectedReservation || selectedReservation.action_ineligible || missingLateRate) : true)}
           onClick={() => isCheckOut ? dormitoryAction === "CHECK_OUT" && bulkCheckOutBeds.length > 1 ? void performBulkCheckOut() : void performCheckOut() : openStayOperation("CHECK_OUT")}>
           {needsRefundChoice && refundChoice === "YES" ? "Process refund" : "Check-out"}
         </button>}

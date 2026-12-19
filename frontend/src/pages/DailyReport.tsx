@@ -1157,7 +1157,7 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
                   <th rowSpan={2}>{language === "mr" ? "खोली" : "Room"}</th>
                   <th rowSpan={2}>Occupancy / Days</th>
                   <th colSpan={5}>{language === "mr" ? "प्राप्ती" : "Receipts"}</th>
-                  <th rowSpan={2}>{language === "mr" ? "रद्द परतावा" : "Cancellation refunds"}</th>
+                  <th rowSpan={2}>{language === "mr" ? "परतावा" : "Refunds"}</th>
                   <th rowSpan={2}>{language === "mr" ? "निव्वळ प्राप्ती" : "Net receipts"}</th>
                 </tr>
                 <tr>
