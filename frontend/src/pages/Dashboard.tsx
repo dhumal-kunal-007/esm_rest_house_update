@@ -24,6 +24,7 @@ interface DashboardProps {
   onLostAndFound: () => void;
   onDailyReport: () => void;
   onFinancialReport: () => void;
+  onReceptionistAudit: (tab: "sessions" | "activities") => void;
 }
 
 interface DashboardSummary {
@@ -167,6 +168,7 @@ function Dashboard({
   onLostAndFound,
   onDailyReport,
   onFinancialReport,
+  onReceptionistAudit,
 }: DashboardProps) {
   const {
     language,
@@ -2148,6 +2150,31 @@ function Dashboard({
             </div>
 
           </section>
+
+          {user.role === "ADMIN" && (
+            <>
+              <section className="dashboard-admin-section">
+                <div>
+                  <span className="dashboard-eyebrow">RECEPTIONIST MANAGEMENT</span>
+                  <h3>Receptionist Session Log</h3>
+                  <p>Review receptionist login, logout, duration, and session activity history.</p>
+                </div>
+                <button type="button" className="dashboard-admin-button" onClick={() => onReceptionistAudit("sessions")}>
+                  View Session Log
+                </button>
+              </section>
+              <section className="dashboard-admin-section">
+                <div>
+                  <span className="dashboard-eyebrow">SECURITY &amp; OPERATIONS</span>
+                  <h3>Receptionist Activity Log / Audit Trail</h3>
+                  <p>Search and export the combined, append-only receptionist activity record.</p>
+                </div>
+                <button type="button" className="dashboard-admin-button" onClick={() => onReceptionistAudit("activities")}>
+                  View Activity Log
+                </button>
+              </section>
+            </>
+          )}
 
         </section>
 

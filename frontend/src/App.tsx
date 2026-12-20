@@ -59,6 +59,7 @@ const PreCheckOut = lazy(() => import("./pages/PreCheckOut"));
 const RefundCalculation = lazy(() => import("./pages/RefundCalculation"));
 const RefundMemo = lazy(() => import("./pages/RefundMemo"));
 const WhatsAppFeedback = lazy(() => import("./pages/WhatsAppFeedback"));
+const ReceptionistAudit = lazy(() => import("./pages/ReceptionistAudit"));
 
 import { LanguageProvider } from "./i18n/LanguageContext";
 import { useLanguage } from "./i18n/LanguageContext";
@@ -337,8 +338,10 @@ function AppContent() {
     | "lost-and-found"
     | "booking-cancellation"
     | "recent-bookings"
+    | "receptionist-audit"
     | "workflow"
   >("dashboard");
+  const [receptionistAuditTab, setReceptionistAuditTab] = useState<"sessions" | "activities">("activities");
 
   useEffect(() => {
     const restoreSession = async () => {
@@ -394,6 +397,29 @@ function AppContent() {
     if (!loggedInUser) return;
     return scheduleDailyReportPdfAutoSave();
   }, [loggedInUser]);
+
+  useEffect(() => {
+    if (loggedInUser?.role !== "RECEPTIONIST") return;
+    let active = true;
+    const sendHeartbeat = async () => {
+      try {
+        const response = await apiFetch("http://localhost:5000/api/auth/session/heartbeat", {
+          method: "POST",
+        });
+        if (!response.ok && active) {
+          console.error("Receptionist session heartbeat failed:", await response.text());
+        }
+      } catch (error) {
+        if (active) console.error("Receptionist session heartbeat failed:", error);
+      }
+    };
+    void sendHeartbeat();
+    const timer = window.setInterval(() => void sendHeartbeat(), 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [loggedInUser?.id, loggedInUser?.role]);
 
   /* =========================================
      WORKFLOW STATE
@@ -543,7 +569,7 @@ function AppContent() {
     return () => {
       isCurrent = false;
     };
-  }, [loggedInUser?.id, loggedInUser?.role]);
+  }, [loggedInUser]);
 
   /* =========================================
      CLOSE MODAL
@@ -679,7 +705,19 @@ function AppContent() {
      LOGOUT
   ========================================= */
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    if (loggedInUser?.role === "RECEPTIONIST") {
+      try {
+        const response = await apiFetch("http://localhost:5000/api/auth/logout", {
+          method: "POST",
+        });
+        if (!response.ok) {
+          throw new Error((await response.json()).message || "Unable to record logout.");
+        }
+      } catch (error) {
+        console.error("Receptionist logout could not be recorded:", error);
+      }
+    }
 
     sessionStorage.removeItem(receptionistMenuPageKey);
     clearAuthToken();
@@ -5383,6 +5421,20 @@ const handleRoomLockedContinue = async (
     );
   }
 
+  if (currentPage === "receptionist-audit" && loggedInUser.role === "ADMIN") {
+    return (
+      <>
+        <ReceptionistAudit
+          user={loggedInUser}
+          initialTab={receptionistAuditTab}
+          onBack={handleBackToDashboard}
+          onLogout={handleLogout}
+        />
+        {renderModal()}
+      </>
+    );
+  }
+
   /* =========================================
      DASHBOARD
   ========================================= */
@@ -5423,6 +5475,11 @@ const handleRoomLockedContinue = async (
           setCurrentPage(
             "create-user"
           );
+        }}
+
+        onReceptionistAudit={(tab) => {
+          setReceptionistAuditTab(tab);
+          setCurrentPage("receptionist-audit");
         }}
 
         onNewBooking={

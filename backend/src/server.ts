@@ -25,8 +25,11 @@ import refundRoutes from "./routes/refundRoutes.js";
 import feedbackRoutes from "./routes/feedbackRoutes.js";
 import bookingCancellationRoutes from "./routes/bookingCancellationRoutes.js";
 import { requireAuth } from "./auth/authMiddleware.js";
+import { captureReceptionistActivity } from "./auth/receptionistAuditMiddleware.js";
+import { markInterruptedReceptionistSessions } from "./services/receptionistAudit.js";
 import { startDailyReportScheduler } from "./services/dailyReport.js";
 import addressRoutes from "./routes/addressRoutes.js";
+import receptionistAuditRoutes from "./routes/receptionistAuditRoutes.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -39,6 +42,7 @@ app.use(cors({
     origin: corsOrigins?.length ? corsOrigins : "*",
 }));
 app.use(express.json());
+app.use("/api", captureReceptionistActivity);
 app.use("/api/auth", authRoutes);
 
 app.get("/api/health", async (_req, res) => {
@@ -69,6 +73,7 @@ app.get("/api/health", async (_req, res) => {
 });
 
 app.use("/api", requireAuth);
+app.use("/api/receptionist-audit", receptionistAuditRoutes);
 app.use("/api/address", addressRoutes);
 app.use("/api/acceptances", acceptanceRoutes);
 app.use("/api/rooms", roomRoutes);
@@ -102,6 +107,18 @@ app.listen(PORT, () => {
     console.log(
         `ESM Rest House Backend running on port ${PORT}`
     );
+    const interruptStaleSessions = async () => {
+        try {
+            await markInterruptedReceptionistSessions(pool);
+        } catch (error) {
+            console.error("Failed to mark interrupted receptionist sessions:", error);
+        }
+    };
+    void interruptStaleSessions();
+    const receptionistSessionMonitor = setInterval(() => {
+        void interruptStaleSessions();
+    }, 60_000);
+    receptionistSessionMonitor.unref();
     startDailyReportScheduler();
     startCheckoutMailer();
     startHousekeepingExpiryScheduler();

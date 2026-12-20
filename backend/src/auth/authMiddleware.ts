@@ -14,12 +14,15 @@ import { pool } from "../config/db.js";
 interface TokenClaims {
   sub: string;
   exp: number;
+  sessionId?: string;
 }
 
 export interface AuthenticatedUser {
   id: string;
   username: string;
   role: string;
+  name?: string;
+  sessionId?: string | null;
 }
 
 declare global {
@@ -49,13 +52,15 @@ const TOKEN_LIFETIME_SECONDS =
   8 * 60 * 60;
 
 export const createAuthToken = (
-  userId: string
+  userId: string,
+  sessionId?: string,
 ): string => {
   const claims: TokenClaims = {
     sub: userId,
     exp:
       Math.floor(Date.now() / 1000) +
       TOKEN_LIFETIME_SECONDS,
+    ...(sessionId ? { sessionId } : {}),
   };
 
   const encodedClaims =
@@ -133,6 +138,7 @@ const verifyAuthToken = (
     !("exp" in claims) ||
     typeof claims.sub !== "string" ||
     typeof claims.exp !== "number" ||
+    ("sessionId" in claims && typeof claims.sessionId !== "string") ||
     claims.sub.length === 0 ||
     claims.exp <=
       Math.floor(Date.now() / 1000)
@@ -140,9 +146,11 @@ const verifyAuthToken = (
     return null;
   }
 
+  const verifiedClaims = claims as unknown as Record<string, unknown>;
   return {
-    sub: claims.sub,
-    exp: claims.exp,
+    sub: String(verifiedClaims.sub),
+    exp: Number(verifiedClaims.exp),
+    ...(typeof verifiedClaims.sessionId === "string" ? { sessionId: verifiedClaims.sessionId } : {}),
   };
 };
 
@@ -196,6 +204,7 @@ export const requireAuth: RequestHandler = async (
       SELECT
         u.id,
         u.username,
+        u.full_name,
         r.role_name
       FROM users u
       INNER JOIN roles r
@@ -216,10 +225,46 @@ export const requireAuth: RequestHandler = async (
       return;
     }
 
+    const userRole = String(result.rows[0].role_name);
+    if (userRole === "RECEPTIONIST") {
+      if (!claims.sessionId) {
+        res.status(401).json({
+          success: false,
+          message: "Your receptionist session is not registered. Please log in again.",
+        });
+        return;
+      }
+      const sessionResult = await pool.query(
+        `UPDATE public.receptionist_sessions
+            SET last_activity_at = CURRENT_TIMESTAMP
+          WHERE id = $1 AND user_id = $2 AND status = 'ACTIVE'
+            AND last_activity_at >= CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+          RETURNING id`,
+        [claims.sessionId, result.rows[0].id],
+      );
+      if (sessionResult.rowCount === 0) {
+        await pool.query(
+          `UPDATE public.receptionist_sessions
+              SET status = 'INTERRUPTED',
+                  interrupted_at = CURRENT_TIMESTAMP
+            WHERE id = $1 AND user_id = $2 AND status = 'ACTIVE'
+              AND last_activity_at < CURRENT_TIMESTAMP - INTERVAL '2 minutes'`,
+          [claims.sessionId, result.rows[0].id],
+        );
+        res.status(401).json({
+          success: false,
+          message: "Your receptionist session expired after inactivity. Please log in again.",
+        });
+        return;
+      }
+    }
+
     const user: AuthenticatedUser = {
       id: result.rows[0].id,
       username: result.rows[0].username,
-      role: result.rows[0].role_name,
+      role: userRole,
+      name: result.rows[0].full_name,
+      sessionId: claims.sessionId ?? null,
     };
 
     req.authUser = user;
