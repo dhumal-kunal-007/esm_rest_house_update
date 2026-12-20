@@ -3252,6 +3252,36 @@ function ReceptionistDashboard({
     }
   };
 
+  const cancelSelectedBeds = async () => {
+    if (!selectedReservation || dormitoryAction !== "CHECK_IN" || bulkCheckInBeds.length === 0 || busy) return;
+    const selected = bulkCheckInBeds.map(id => reservations.find(item => item.allotment_id === id));
+    if (selected.some(item => !item || item.booking_id !== selectedReservation.booking_id || !item.bed_id)) {
+      setMessage("Select beds from the same booking to cancel.");
+      return;
+    }
+    if (!window.confirm(`Cancel ${bulkCheckInBeds.length} selected bed${bulkCheckInBeds.length === 1 ? "" : "s"}?`)) return;
+
+    setBusy(true);
+    try {
+      const response = await apiFetch("http://localhost:5000/api/check-ins/cancel-beds", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          booking_id: selectedReservation.booking_id,
+          allotment_ids: bulkCheckInBeds,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Unable to cancel the selected beds.");
+      startRoomBooking();
+      setMessage(`${data.cancelled_bed_count ?? bulkCheckInBeds.length} bed(s) cancelled and released successfully.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Unable to cancel the selected beds.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const performBulkCheckIn = async (preCheckIn: boolean) => {
     if (checkInSubmitting.current || !selectedReservation || bulkCheckInBeds.length < 2) return;
     const selected = bulkCheckInBeds.map(id => reservations.find(item => item.allotment_id === id));
@@ -5333,6 +5363,9 @@ function ReceptionistDashboard({
           disabled={!selectedReservation || cancellableBedBooking !== selectedReservation.booking_id || busy}
           onClick={() => setCancellationOverlay(selectedReservation?.booking_id ?? "")}>Booking Cancellation Form</button>}
         {isCheckIn && <button type="button" className="primary-action" disabled={busy || !selectedReservation?.pre_check_in_available || Boolean(blockingBooking) || selectedReservation?.housekeeping_incomplete || busy} onClick={() => dormitoryAction === "CHECK_IN" && bulkCheckInBeds.length > 1 ? void performBulkCheckIn(true) : void performCheckIn(true)}>Pre Check-in</button>}
+        {isCheckIn && dormitoryAction === "CHECK_IN" && <button type="button" className="secondary-action"
+          disabled={busy || bulkCheckInBeds.length === 0}
+          onClick={() => void cancelSelectedBeds()}>Cancel selected bed(s)</button>}
         {(bookingView !== "ROOMS" || isCheckIn) && <button
           type="button"
           className="primary-action"

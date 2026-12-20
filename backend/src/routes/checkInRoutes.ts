@@ -275,6 +275,152 @@ router.get(
   }
 );
 
+router.post("/cancel-beds", async (req: Request, res: Response) => {
+  if (!["ADMIN", "RECEPTIONIST"].includes(req.authUser?.role ?? "")) {
+    return res.status(403).json({ message: "Bed cancellation access is required." });
+  }
+
+  const bookingId = String(req.body?.booking_id ?? "");
+  const allotmentIds = Array.isArray(req.body?.allotment_ids)
+    ? (req.body.allotment_ids as unknown[]).map((id: unknown) => String(id))
+    : [];
+  const uuidPattern = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+  if (!uuidPattern.test(bookingId) || allotmentIds.length === 0 || allotmentIds.some(id => !uuidPattern.test(id))) {
+    return res.status(400).json({ message: "Select a booking and one or more valid beds to cancel." });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const bookingResult = await client.query(
+      `SELECT id, booking_status FROM bookings WHERE id = $1 FOR UPDATE`,
+      [bookingId]
+    );
+    const booking = bookingResult.rows[0];
+    if (!booking) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ message: "Booking was not found." });
+    }
+    if (booking.booking_status === "CANCELLED") {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: "A cancelled booking cannot be changed." });
+    }
+
+    const allotmentsResult = await client.query<{
+      id: string; guest_id: string; room_id: string; bed_id: string;
+    }>(
+      `SELECT id, guest_id, room_id, bed_id
+       FROM allotments
+       WHERE booking_id = $1
+         AND id = ANY($2::uuid[])
+         AND allotment_status = 'ALLOTTED'
+         AND bed_id IS NOT NULL
+       FOR UPDATE`,
+      [bookingId, allotmentIds]
+    );
+    if (allotmentsResult.rowCount !== allotmentIds.length) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: "One or more selected beds are no longer cancellable." });
+    }
+    const checkedIn = await client.query(
+      `SELECT 1 FROM check_ins ci
+       JOIN allotments a ON a.id = ci.allotment_id
+       WHERE a.id = ANY($1::uuid[])
+       LIMIT 1`,
+      [allotmentIds]
+    );
+    if (checkedIn.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: "Checked-in beds cannot be cancelled." });
+    }
+
+    const remaining = await client.query(
+      `SELECT 1 FROM allotments
+       WHERE booking_id = $1
+         AND allotment_status = 'ALLOTTED'
+         AND id <> ALL($2::uuid[])
+       LIMIT 1`,
+      [bookingId, allotmentIds]
+    );
+    if (!remaining.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: "Use booking cancellation when cancelling every bed in the booking." });
+    }
+
+    const selected = allotmentsResult.rows;
+    await client.query(
+      `UPDATE allotments SET allotment_status = 'RELEASED', released_at = $2
+       WHERE id = ANY($1::uuid[])`,
+      [allotmentIds, new Date()]
+    );
+    await client.query(
+      `UPDATE booking_acceptances SET acceptance_status = 'REJECTED'
+       WHERE booking_id = $1 AND guest_id = ANY($2::uuid[])`,
+      [bookingId, selected.map(item => item.guest_id)]
+    );
+
+    const roomIds = [...new Set(selected.map(item => item.room_id))];
+    const bedIds = selected.map(item => item.bed_id);
+    await client.query(
+      "SELECT id FROM rooms WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE",
+      [roomIds]
+    );
+    await client.query(
+      `WITH stays AS (
+         SELECT a.room_id, a.bed_id, ci.id IS NOT NULL AS occupied
+         FROM allotments a
+         LEFT JOIN check_ins ci ON ci.allotment_id = a.id
+         LEFT JOIN check_outs co ON co.allotment_id = a.id
+         WHERE a.room_id = ANY($1::uuid[])
+           AND (a.allotment_status = 'ALLOTTED' OR ci.id IS NOT NULL)
+           AND co.id IS NULL
+       )
+       UPDATE beds b SET bed_status = CASE
+         WHEN EXISTS (SELECT 1 FROM stays s WHERE s.room_id = b.room_id
+           AND (s.bed_id IS NULL OR s.bed_id = b.id) AND s.occupied) THEN 'OCCUPIED'
+         WHEN EXISTS (
+           SELECT 1 FROM bed_housekeeping_cycles c
+             WHERE c.bed_id = b.id
+             AND c.state = 'CLEANING'
+             AND c.auto_available_at > CURRENT_TIMESTAMP
+         ) THEN 'CLEANING'
+         WHEN EXISTS (SELECT 1 FROM stays s WHERE s.room_id = b.room_id
+           AND (s.bed_id IS NULL OR s.bed_id = b.id)) THEN 'BOOKED'
+         ELSE 'AVAILABLE'
+       END
+       WHERE b.id = ANY($2::uuid[])`,
+      [roomIds, bedIds]
+    );
+    await client.query(
+      `WITH stays AS (
+         SELECT a.room_id, a.bed_id, ci.id IS NOT NULL AS occupied
+         FROM allotments a
+         LEFT JOIN check_ins ci ON ci.allotment_id = a.id
+         LEFT JOIN check_outs co ON co.allotment_id = a.id
+         WHERE a.room_id = ANY($1::uuid[])
+           AND (a.allotment_status = 'ALLOTTED' OR ci.id IS NOT NULL)
+           AND co.id IS NULL
+       )
+       UPDATE rooms r SET room_status = CASE
+         WHEN EXISTS (SELECT 1 FROM stays s WHERE s.room_id = r.id AND s.occupied) THEN 'OCCUPIED'
+         WHEN EXISTS (SELECT 1 FROM stays s WHERE s.room_id = r.id) THEN 'BOOKED'
+         ELSE 'AVAILABLE'
+       END, updated_at = CURRENT_TIMESTAMP
+       WHERE r.id = ANY($1::uuid[])`,
+      [roomIds]
+    );
+
+    await client.query("COMMIT");
+    return res.json({ success: true, cancelled_bed_count: selected.length });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("Cancel check-in beds error:", error);
+    return res.status(500).json({ message: "Unable to cancel the selected beds." });
+  } finally {
+    client.release();
+  }
+});
+
 router.post(
   "/room",
   async (req: Request, res: Response): Promise<void> => {
