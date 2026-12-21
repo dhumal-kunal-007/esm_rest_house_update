@@ -32,6 +32,10 @@ export interface CheckoutBillPreviewData {
   total_amount: number | string;
   payment_status?: string;
   payment_method?: string | null;
+  original_amount_paid?: number | string;
+  additional_amount_paid?: number | string;
+  delayed_checkout_charges?: number | string;
+  amount_paid?: number | string;
 }
 
 interface CheckoutBillPreviewProps {
@@ -165,6 +169,9 @@ function CheckoutBillPreview({
             <tbody>
               <tr><td>Accommodation charges</td><td>{money(bill.room_charges)}</td></tr>
               <tr><td>Food charges</td><td>{money(bill.food_charges)}</td></tr>
+              {Number(bill.delayed_checkout_charges ?? 0) > 0 && (
+                <tr><td>Late checkout charges</td><td>{money(bill.delayed_checkout_charges ?? 0)}</td></tr>
+              )}
               <tr><td>Other charges</td><td>{money(bill.other_charges)}</td></tr>
               <tr><td>Discount</td><td>−{money(bill.discount_amount)}</td></tr>
             </tbody>
@@ -174,6 +181,14 @@ function CheckoutBillPreview({
           </table>
 
           <p className="checkout-followup-bill-payment">
+            Original booking payment: <strong>{money(bill.original_amount_paid ?? 0)}</strong>
+            <br />
+            Additional checkout payment: <strong>{money(bill.additional_amount_paid ?? 0)}</strong>
+            <br />
+            Total paid: <strong>{money(bill.amount_paid ?? 0)}</strong>
+            <br />
+            Outstanding balance: <strong>{money(Math.max(0, Number(bill.total_amount) - Number(bill.amount_paid ?? 0)))}</strong>
+            <br />
             Payment status: <strong>{bill.payment_status || "PENDING"}</strong>
             {bill.payment_method ? ` · Method: ${bill.payment_method}` : ""}
           </p>

@@ -221,7 +221,11 @@ export default function ReceptionistBookingResume({
   const generateInvoice = async (payment: NonNullable<ResumeData["payment"]>, invoiceDate: string) => {
     await post("/invoices", {
       booking_id: bookingId, payment_id: payment.id, invoice_type: invoiceType,
-      invoice_date: invoiceDate, amount: Number(payment.amount), generated_by: userId,
+      invoice_date: invoiceDate,
+      amount: payment.payment_method === "CREDIT_MEMO"
+        ? Number(data?.pricing?.totalAmount ?? 0)
+        : Number(payment.amount),
+      generated_by: userId,
     }, requestKey);
     await load();
   };
@@ -368,7 +372,10 @@ export default function ReceptionistBookingResume({
     invoiceType: printedInvoice.invoice_type, invoiceDate: printedInvoice.invoice_date, invoiceNumber: confirmed ? printedInvoice.invoice_number : "Pending confirmation",
     guestName: applicant.full_name || booking.guests[0]?.guest_name || "",
     guestType: pricing.guestType, totalAmount: Number(pricing.totalAmount),
-    paidAmount: Number(printedInvoice.amount), balanceAmount: remaining,
+    paidAmount: printedPayment.payment_method === "CREDIT_MEMO" ? 0 : Number(printedInvoice.amount),
+    balanceAmount: printedPayment.payment_method === "CREDIT_MEMO"
+      ? Number(pricing.totalAmount)
+      : remaining,
     paymentMethod: printedPayment.payment_method, transactionNumber: printedPayment.transaction_number || "", remarks: printedPayment.remarks || "",
   } satisfies InvoiceData : null;
   const invoiceView = receipt && printedPayment && pricing && <Invoice printOnly officerName={userName} {...receipt}
@@ -399,13 +406,17 @@ export default function ReceptionistBookingResume({
       {error || notice || (confirmed && pdf?.error ? `Invoice PDF could not be saved. ${pdf.error}` : confirmed && !pdf?.path ? "Saving invoice PDF…" : "")}
     </span>
     {receipt && !confirmed && <button type="button" className="secondary-action" disabled={busy} onClick={() => previewDialog.current?.showModal()}>Preview Invoice</button>}
+    {receipt && !confirmed && <button type="submit" className="primary-action" disabled={busy || reloadRequired}>Book</button>}
     {confirmed && <button type="button" className="secondary-action" disabled={busy || !pdf?.path} onClick={printInvoice}>Print Invoice</button>}
     {confirmed && pdf?.error && <button type="button" className="secondary-action" disabled={busy} onClick={() => void saveInvoicePdf()}>Retry PDF Save</button>}
     {reloadRequired && <button type="button" className="secondary-action" disabled={busy} onClick={reload}>Refresh Booking</button>}
-    {!confirmed && step === "ROOM_LOCKED" && <button type="submit" className="primary-action" disabled={busy || reloadRequired || !receipt}
-      title={busy ? "Saving booking…" : reloadRequired ? "Refresh booking before confirming." : !receipt ? "Waiting for the invoice." : undefined}>
-      {busy ? "Saving…" : "Book"}
-    </button>}
+    {!confirmed && step !== "AWAITING_APPROVAL" &&
+      !receipt &&
+      <button type="submit" className="primary-action"
+        disabled={busy || reloadRequired || (step === "ROOM_LOCKED" && !receipt)}
+        title={busy ? "Saving…" : reloadRequired ? "Refresh booking before continuing." : step === "ROOM_LOCKED" && !receipt ? "Waiting for the invoice." : undefined}>
+        {busy ? "Saving…" : actionLabel}
+      </button>}
     {invoiceView && (confirmed ? createPortal(invoiceView, document.body) : <dialog ref={previewDialog} className="receptionist-invoice-preview" aria-label="Invoice preview">
       <header><h2>Invoice preview</h2><button type="button" className="secondary-action" onClick={() => previewDialog.current?.close()}>Close</button></header>
       {invoiceView}

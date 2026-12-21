@@ -8,11 +8,12 @@ import {
 
 import { pool } from "../config/db.js";
 import { effectiveRoomGenderRestriction, isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
-import { datesOverlap } from "../services/dateOverlap.js";
 import { checkBedDateConflict } from "../services/bedDateConflict.js";
+import { checkRoomDateConflict } from "../services/roomDateConflict.js";
 import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 import { hasHousekeepingDateConflict, isHousekeepingApplicableCategory } from "../services/roomHousekeeping.js";
-import { canReserveDormitoryBed, competingHold, occupiedBedHasStay } from "../services/dormitoryHolds.js";
+import { canReserveDormitoryBed, competingHold } from "../services/dormitoryHolds.js";
+import { isWholeRoomCategory } from "../services/accommodationType.js";
 
 const router = Router();
 
@@ -118,25 +119,6 @@ async function getSuccessfulPaymentStatus(
    AC / VIP / NAC = WHOLE ROOM
    DM / HALL      = INDIVIDUAL BED
 ========================================================= */
-
-function isWholeRoomCategory(
-  categoryName: string
-): boolean {
-
-  const category =
-    categoryName
-      .trim()
-      .toUpperCase();
-
-  return (
-    category === "AC" ||
-    category === "NAC" ||
-    category === "NON_AC" ||
-    category === "VIP" ||
-    category.includes("AC VIP")
-  );
-
-}
 
 /* =========================================================
    HELPER
@@ -368,103 +350,6 @@ async function createBookingApprovals(
    AC / VIP / NAC
 ========================================================= */
 
-async function checkRoomDateConflict(
-  client: any,
-  roomId: string,
-  bookingId: string,
-  checkInDate: string,
-  checkOutDate: string
-): Promise<{
-  conflict: boolean;
-  bookingReference?: string;
-  checkInDate?: string;
-  checkOutDate?: string;
-}> {
-
-  await client.query(
-    `
-    SELECT id
-    FROM rooms
-    WHERE id = $1
-    FOR UPDATE
-    `,
-    [roomId]
-  );
-
-  if (await competingHold(client, roomId, null, bookingId)) {
-    throw new Error("Another booking is holding a bed in this room for the selected dates.");
-  }
-
-  const result =
-    await client.query(
-      `
-      SELECT
-        b.booking_reference,
-        b.check_in_date,
-        b.expected_check_out_date
-
-      FROM allotments a
-
-      INNER JOIN bookings b
-        ON b.id = a.booking_id
-
-      WHERE
-        a.room_id = $1
-
-        AND a.booking_id <> $2
-
-        AND a.allotment_status = 'ALLOTTED'
-
-        AND b.booking_status NOT IN (
-          'CANCELLED',
-          'REJECTED'
-        )
-
-      ORDER BY
-        b.check_in_date ASC
-      `,
-      [
-        roomId,
-        bookingId,
-      ]
-    );
-
-
-  for (
-    const row of result.rows
-  ) {
-
-    if (
-      datesOverlap(
-        row.check_in_date,
-        row.expected_check_out_date,
-        checkInDate,
-        checkOutDate
-      )
-    ) {
-
-      return {
-        conflict: true,
-        bookingReference:
-          row.booking_reference,
-        checkInDate:
-          row.check_in_date,
-        checkOutDate:
-          row.expected_check_out_date,
-      };
-
-    }
-
-  }
-
-
-  return {
-    conflict: false,
-  };
-
-}
-
-
 /* =========================================================
    HELPER
    VERIFY ROOM PERMISSION
@@ -564,6 +449,8 @@ async function verifyRoomPermission(
          SELECT 1 FROM payments p
          INNER JOIN booking_invoices i ON i.payment_id = p.id AND i.booking_id = p.booking_id
          WHERE p.booking_id = $2 AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
+       ) OR EXISTS (
+         SELECT 1 FROM credit_memo_settlements memo WHERE memo.booking_id = $2
        ) AS invoiced`,
     [roomId, booking.id]
   );
@@ -1242,11 +1129,7 @@ router.post(
         }
 
 
-        if (
-          !["AVAILABLE", "BOOKED"].includes(
-            String(bed.bed_status).toUpperCase()
-          )
-        ) {
+        if (!canReserveDormitoryBed(String(bed.bed_status))) {
 
           throw new Error(
             `Bed ${bed.bed_number} in room ${room.room_number} is not available.`
@@ -1383,34 +1266,6 @@ router.post(
           );
 
         }
-
-
-        /* -----------------------------
-           WHOLE ROOM:
-           ALL BEDS BECOME OCCUPIED
-        ------------------------------ */
-
-        await client.query(
-          `
-          UPDATE beds
-
-          SET
-            bed_status =
-              CASE
-                WHEN $2 = 'ADVANCE'
-                  THEN 'BOOKED'
-                ELSE 'OCCUPIED'
-              END
-
-          WHERE
-            room_id = $1
-            AND is_active = TRUE
-          `,
-          [
-            roomSelection.roomId,
-            booking.booking_type,
-          ]
-        );
 
 
         /* -----------------------------
@@ -2112,33 +1967,6 @@ router.post(
           );
 
 
-        /* -------------------------------
-           WHOLE ROOM OCCUPIED
-        -------------------------------- */
-
-        await client.query(
-          `
-          UPDATE beds
-
-          SET
-            bed_status =
-              CASE
-                WHEN $2 = 'ADVANCE'
-                  THEN 'BOOKED'
-                ELSE 'OCCUPIED'
-              END
-
-          WHERE
-            room_id = $1
-            AND is_active = TRUE
-          `,
-          [
-            room_id,
-            booking.booking_type,
-          ]
-        );
-
-
         await client.query(
           `
           UPDATE rooms
@@ -2281,11 +2109,7 @@ router.post(
       }
 
 
-      if (
-        !["AVAILABLE", "BOOKED"].includes(
-          String(bed.bed_status).toUpperCase()
-        )
-      ) {
+      if (!canReserveDormitoryBed(String(bed.bed_status))) {
 
         throw new Error(
           `Bed ${bed.bed_number} is not available.`
@@ -2900,103 +2724,64 @@ router.post(
          PAYMENT
       =================================== */
 
-      const successfulPaymentStatus =
-        await getSuccessfulPaymentStatus(
-          client
+      const creditMemoResult = await client.query(
+        `SELECT memo.id, memo.credit_memo_reference
+         FROM credit_memo_settlements memo
+         INNER JOIN booking_pricing pricing ON pricing.booking_id = memo.booking_id
+         WHERE memo.booking_id = $1
+           AND memo.original_amount = pricing.total_amount
+           AND NOT EXISTS (SELECT 1 FROM payments WHERE booking_id = memo.booking_id)
+           AND NOT EXISTS (SELECT 1 FROM booking_invoices WHERE booking_id = memo.booking_id)
+         FOR UPDATE OF memo`,
+        [booking_id]
+      );
+      const creditMemo = creditMemoResult.rows[0] ?? null;
+      let payment: Record<string, unknown> | null = null;
+      let invoice: Record<string, unknown> | null = null;
+
+      if (!creditMemo) {
+        const successfulPaymentStatus = await getSuccessfulPaymentStatus(client);
+        const paymentResult = await client.query(
+          `SELECT id, amount, payment_status, payment_method, transaction_number, payment_date
+           FROM payments
+           WHERE booking_id = $1 AND payment_status = $2
+           ORDER BY created_at DESC LIMIT 1`,
+          [booking_id, successfulPaymentStatus]
         );
+        if (paymentResult.rowCount === 0) {
+          throw new Error("Successful payment or a valid Credit Memo booking is required before room locking.");
+        }
+        const paymentRow: Record<string, unknown> = paymentResult.rows[0];
+        payment = paymentRow;
 
-      const paymentResult =
-        await client.query(
-          `
-          SELECT
-            id,
-            amount,
-            payment_status,
-            payment_method,
-            transaction_number,
-            payment_date
-          FROM payments
-          WHERE
-            booking_id = $1
-            AND payment_status = $2
-          ORDER BY created_at DESC
-          LIMIT 1
-          `,
-          [
-            booking_id,
-            successfulPaymentStatus,
-          ]
+        const invoiceResult = await client.query(
+          `SELECT bi.id, bi.invoice_number, bi.invoice_type, bi.invoice_date, bi.amount, bi.payment_id,
+                  ${invoiceGeneratedAtSql} AS generated_at
+           FROM booking_invoices bi
+           INNER JOIN payments p ON p.id = bi.payment_id AND p.booking_id = bi.booking_id
+           WHERE bi.booking_id = $1 AND p.id = $2 AND p.payment_status = $3
+           ORDER BY bi.created_at DESC LIMIT 1`,
+          [booking_id, paymentRow.id, successfulPaymentStatus]
         );
+        if (invoiceResult.rowCount === 0) {
+          throw new Error("Invoice must be generated before room locking.");
+        }
+        const invoiceRow: Record<string, unknown> = invoiceResult.rows[0];
+        invoice = invoiceRow;
 
-      if (paymentResult.rowCount === 0) {
-        throw new Error(
-          "Successful payment is required before room locking."
-        );
-      }
+        if (booking.booking_reference.startsWith("DRAFT-")) {
+          const { rows: [balance] } = await client.query(`
+            SELECT COALESCE(SUM(p.amount), 0) >= bp.total_amount AS paid_in_full
+            FROM booking_pricing bp
+            LEFT JOIN payments p ON p.booking_id = bp.booking_id AND p.payment_status = $2
+            WHERE bp.booking_id = $1 GROUP BY bp.total_amount
+          `, [booking_id, successfulPaymentStatus]);
+          if (!balance?.paid_in_full) throw new Error("Record the full booking payment before confirming.");
+        }
 
-      const payment =
-        paymentResult.rows[0];
-
-      /* ===================================
-         INVOICE
-      =================================== */
-
-      const invoiceResult =
-        await client.query(
-          `
-          SELECT
-            bi.id,
-            bi.invoice_number,
-            bi.invoice_type,
-            bi.invoice_date,
-            bi.amount,
-            bi.payment_id,
-            ${invoiceGeneratedAtSql} AS generated_at
-          FROM booking_invoices bi
-          INNER JOIN payments p
-            ON p.id = bi.payment_id
-           AND p.booking_id = bi.booking_id
-          WHERE
-            bi.booking_id = $1
-            AND p.id = $2
-            AND p.payment_status = $3
-          ORDER BY bi.created_at DESC
-          LIMIT 1
-          `,
-          [
-            booking_id,
-            payment.id,
-            successfulPaymentStatus,
-          ]
-        );
-
-      if (invoiceResult.rowCount === 0) {
-        throw new Error(
-          "Invoice must be generated before room locking."
-        );
-      }
-
-      const invoice =
-        invoiceResult.rows[0];
-
-      if (booking.booking_reference.startsWith("DRAFT-")) {
-        const { rows: [balance] } = await client.query(`
-          SELECT COALESCE(SUM(p.amount), 0) >= bp.total_amount AS paid_in_full
-          FROM booking_pricing bp
-          LEFT JOIN payments p ON p.booking_id = bp.booking_id AND p.payment_status = $2
-          WHERE bp.booking_id = $1 GROUP BY bp.total_amount
-        `, [booking_id, successfulPaymentStatus]);
-        if (!balance?.paid_in_full) throw new Error("Record the full booking payment before confirming.");
-      }
-
-      if (
-        Number(invoice.amount) <= 0 ||
-        Number(invoice.amount) >
-          Number(payment.amount)
-      ) {
-        throw new Error(
-          "The invoice must be valid and cannot exceed its successful payment."
-        );
+        if (Number(invoiceRow.amount) <= 0 || Number(invoiceRow.amount) > Number(paymentRow.amount)) {
+          throw new Error("The invoice must be valid and cannot exceed its successful payment.");
+        }
       }
 
       /* ===================================
@@ -3353,18 +3138,6 @@ router.post(
 
           await client.query(
             `
-            UPDATE beds
-            SET
-              bed_status = 'BOOKED'
-            WHERE
-              room_id = $1
-              AND is_active = TRUE
-            `,
-            [roomId]
-          );
-
-          await client.query(
-            `
             UPDATE rooms
             SET
               room_status = 'BOOKED',
@@ -3409,8 +3182,7 @@ router.post(
               room_id,
               bed_number,
               bed_status,
-              is_active,
-              ${occupiedBedHasStay} AS has_occupying_stay
+              is_active
 
             FROM beds b
 
@@ -3444,7 +3216,7 @@ router.post(
         }
 
         if (
-          !canReserveDormitoryBed(String(bed.bed_status), bed.has_occupying_stay)
+          !canReserveDormitoryBed(String(bed.bed_status))
         ) {
           throw new Error(
             `Bed ${bed.bed_number} in room ${room.room_number} is not available.`
@@ -3651,34 +3423,28 @@ router.post(
             booking.acceptance_status,
         },
 
-        payment: {
-          id:
-            payment.id,
+        payment: payment ? {
+          id: payment.id,
+          amount: payment.amount,
+          payment_status: payment.payment_status,
+        } : null,
 
-          amount:
-            payment.amount,
-
-          payment_status:
-            payment.payment_status,
-        },
-
-        invoice: {
-          id:
-            invoice.id,
-
-          invoice_number:
-            booking.booking_reference.startsWith("DRAFT-") ? confirmedBooking.rows[0].booking_reference : invoice.invoice_number,
-
-          invoice_type:
-            invoice.invoice_type,
-
+        invoice: invoice ? {
+          id: invoice.id,
+          invoice_number: booking.booking_reference.startsWith("DRAFT-")
+            ? confirmedBooking.rows[0].booking_reference
+            : invoice.invoice_number,
+          invoice_type: invoice.invoice_type,
           generated_at: booking.booking_reference.startsWith("DRAFT-")
             ? confirmedBooking.rows[0].confirmed_at
             : invoice.generated_at,
+          amount: invoice.amount,
+        } : null,
 
-          amount:
-            invoice.amount,
-        },
+        credit_memo: creditMemo ? {
+          id: creditMemo.id,
+          reference: creditMemo.credit_memo_reference,
+        } : null,
 
         allotments:
           createdAllotments,

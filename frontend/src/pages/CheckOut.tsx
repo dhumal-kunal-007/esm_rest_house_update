@@ -5,6 +5,7 @@ import { formatActualStay, formatExpectedStay } from "../stayTimes";
 import { checkoutTypeFor, needsCheckoutRefundDecision, type CheckoutType } from "../checkoutTiming";
 import BrandLogo from "../components/BrandLogo";
 import CheckoutHousekeepingStep from "../components/CheckoutHousekeepingStep";
+import CheckoutSettlementStep from "../components/CheckoutSettlementStep";
 import CheckoutEmailStatus, { type EmailStatus } from "../components/CheckoutEmailStatus";
 import RefundMemo, {
   type RefundMemoData,
@@ -276,6 +277,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
 
   const [otherRelationCount, setOtherRelationCount] =
     useState(0);
+  const [checkoutSettlementReady, setCheckoutSettlementReady] = useState(false);
 
   const [completedCheckout, setCompletedCheckout] =
     useState<CheckoutRecord | null>(null);
@@ -749,6 +751,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
     guest: EligibleGuest
   ) => {
     resumePendingBillId.current = null;
+    setCheckoutSettlementReady(false);
     setSelectedGuest(guest);
 
     setCheckoutType(null);
@@ -1053,6 +1056,10 @@ const CheckOut: React.FC<CheckOutProps> = ({
         return;
       }
     }
+    if (!checkoutSettlementReady) {
+      setError("Calculate and collect the outstanding checkout payment before completing check-out.");
+      return;
+    }
     try {
       setLoading(true);
       setError("");
@@ -1074,6 +1081,8 @@ const CheckOut: React.FC<CheckOutProps> = ({
             room_id: selectedGuest.room_id,
             checked_out_by: userId,
             checkout_type: checkoutType,
+            additional_person_count: additionalPersonCount,
+            other_relation_count: otherRelationCount,
             skip_refund:
               needsRefundDecision &&
               preCheckoutRefundChoice === "NO",
@@ -1100,6 +1109,8 @@ const CheckOut: React.FC<CheckOutProps> = ({
             checkout_type:
               checkoutType,
 
+            additional_person_count: additionalPersonCount,
+            other_relation_count: otherRelationCount,
             skip_refund:
               needsRefundDecision &&
               preCheckoutRefundChoice === "NO",
@@ -2832,6 +2843,22 @@ const CheckOut: React.FC<CheckOutProps> = ({
                 </div>
                 )}
 
+                {selectedGuest && checkoutType && (
+                  <CheckoutSettlementStep
+                    request={{
+                      booking_id: selectedGuest.booking_id,
+                      ...(selectedGuest.bed_id
+                        ? { allotment_id: selectedGuest.allotment_id }
+                        : { room_id: selectedGuest.room_id }),
+                      checkout_type: checkoutType,
+                      additional_person_count: 0,
+                      other_relation_count: 0,
+                    }}
+                    receivedBy={userId}
+                    onReadinessChange={setCheckoutSettlementReady}
+                  />
+                )}
+
                 <label
                   style={{
                     display:
@@ -2879,7 +2906,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                     processCheckOut
                   }
                   disabled={
-                    loading
+                    loading || !checkoutSettlementReady
                   }
                   style={{
                     marginTop:

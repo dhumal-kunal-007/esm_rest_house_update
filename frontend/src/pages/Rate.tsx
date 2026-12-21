@@ -1,5 +1,6 @@
 import "../App.css";
 import { useLanguage } from "../i18n/LanguageContext";
+import { calculateAccommodationDays } from "../stayTimes";
 
 export type GuestTypeValue =
   | "ESM"
@@ -58,18 +59,6 @@ interface RateProps {
   onContinue: (selection: RateSelection) => void;
 }
 
-const calculateStayDays = (checkIn: string, checkOut: string): number => {
-  if (!checkIn || !checkOut) return 0;
-  const checkInDate = checkIn.slice(0, 10);
-  const checkOutDate = checkOut.slice(0, 10);
-  const difference =
-    new Date(`${checkOutDate}T00:00:00`).getTime() -
-    new Date(`${checkInDate}T00:00:00`).getTime();
-  return difference >= 0
-    ? Math.max(1, Math.ceil(difference / (1000 * 60 * 60 * 24)))
-    : 0;
-};
-
 const formatScheduledDateTime = (
   value: string,
   hour: number,
@@ -112,7 +101,7 @@ function Rate({
   const tr = (english: string, marathi: string) =>
     isMarathi ? marathi : english;
 
-  const stayDays = calculateStayDays(checkIn, checkOut);
+  const stayDays = calculateAccommodationDays(checkIn, checkOut);
   const datesAreValid = stayDays > 0;
   const guestTypeLabel =
     accommodationCategory === "DORMITORY"

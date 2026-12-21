@@ -14,7 +14,8 @@ export type PaymentMethod =
   | "CASH"
   | "ONLINE"
   | "UPI"
-  | "CHEQUE";
+  | "CHEQUE"
+  | "CREDIT_MEMO";
 
 export interface PaymentData {
   bookingId?: string;
@@ -179,7 +180,7 @@ function Payment({
     useState<{ upi_id: string; payee_name: string } | null>(null);
   const [upiQrCode, setUpiQrCode] = useState("");
   const [upiQrError, setUpiQrError] = useState("");
-  const receivedAmount = Number(amountReceived) || 0;
+  const receivedAmount = paymentMethod === "CREDIT_MEMO" ? 0 : Number(amountReceived) || 0;
 
   useEffect(() => {
     let cancelled = false;
@@ -388,6 +389,10 @@ function Payment({
       );
 
       return false;
+    }
+
+    if (paymentMethod === "CREDIT_MEMO") {
+      return true;
     }
 
     if (
@@ -1136,12 +1141,12 @@ function Payment({
               value={
                 paymentMethod
               }
-              onChange={(event) =>
-                setPaymentMethod(
-                  event.target
-                    .value as PaymentMethod
-                )
-              }
+              onChange={(event) => {
+                const nextMethod = event.target.value as PaymentMethod;
+                setPaymentMethod(nextMethod);
+                if (nextMethod === "CREDIT_MEMO") setAmountReceived("0");
+                else if (paymentMethod === "CREDIT_MEMO") setAmountReceived(approvedAmount.toString());
+              }}
             >
 
               <option value="CASH">
@@ -1168,6 +1173,9 @@ function Payment({
                   "धनादेश"
                 )}
               </option>
+              <option value="CREDIT_MEMO">
+                {tr("Credit", "क्रेडिट")}
+              </option>
 
             </select>
 
@@ -1176,7 +1184,7 @@ function Payment({
 
           {/* TRANSACTION NUMBER */}
 
-          <div className="form-field">
+          {paymentMethod !== "CREDIT_MEMO" && <div className="form-field">
 
             <label>
               {paymentMethod === "CHEQUE" ? tr("Cheque No. *", "धनादेश क्रमांक *") : paymentMethod ===
@@ -1214,17 +1222,17 @@ function Payment({
               }
             />
 
-          </div>
+          </div>}
 
 
-          {paymentMethod === "CHEQUE" && <label className="form-field">
+          {paymentMethod !== "CREDIT_MEMO" && paymentMethod === "CHEQUE" && <label className="form-field">
             {tr("Cheque Date *", "धनादेशाची तारीख *")}
             <input type="date" value={chequeDate} required onChange={(event) => setChequeDate(event.target.value)} />
           </label>}
 
           {/* PAYMENT DATE */}
 
-          <div className="form-field">
+          {paymentMethod !== "CREDIT_MEMO" && <div className="form-field">
 
             <label>
               {tr(
@@ -1248,12 +1256,17 @@ function Payment({
               }
             />
 
-          </div>
+          </div>}
 
 
           {/* AMOUNT */}
 
-          <div className="form-field">
+          {paymentMethod === "CREDIT_MEMO" ? (
+            <div className="form-field">
+              <label>{tr("Amount Paid", "भरलेली रक्कम")}</label>
+              <input value="₹0.00" readOnly />
+            </div>
+          ) : <div className="form-field">
 
             <label>
               {tr(
@@ -1279,7 +1292,7 @@ function Payment({
               placeholder="₹ 0"
             />
 
-          </div>
+          </div>}
 
           {paymentMethod === "UPI" && (
             <div className="form-field full">

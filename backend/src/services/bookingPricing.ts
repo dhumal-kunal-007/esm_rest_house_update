@@ -1,3 +1,5 @@
+import { isBookingTime } from "./bookingSchedule.js";
+
 export type GuestType =
   | "ESM"
   | "SERVING"
@@ -97,26 +99,41 @@ const toUtcDate = (value: string): number => {
   return timestamp;
 };
 
+const toUtcDateTime = (date: string, time: string): number => {
+  const timestamp = toUtcDate(date);
+  if (!isBookingTime(time)) {
+    throw new BookingPricingInputError(
+      "Expected check-in and check-out times must use HH:mm format."
+    );
+  }
+
+  const [hours, minutes] = time.split(":").map(Number);
+  return timestamp + (hours * 60 + minutes) * 60_000;
+};
+
 export const calculateBookingPricing = (input: {
   guestType: GuestType;
   accommodationCategory: AccommodationCategory;
   checkInDate: string;
+  checkInTime: string;
   checkOutDate: string;
+  checkOutTime: string;
   roomCount: number;
   unitRates: number[];
 }): BookingPricingResult => {
-  const checkIn = toUtcDate(input.checkInDate);
-  const checkOut = toUtcDate(input.checkOutDate);
-  const stayDays = Math.ceil(
-    (checkOut - checkIn) / millisecondsPerDay
-  );
+  const checkIn = toUtcDateTime(input.checkInDate, input.checkInTime);
+  const checkOut = toUtcDateTime(input.checkOutDate, input.checkOutTime);
+  const stayDuration = checkOut - checkIn;
 
-  if (stayDays < 0) {
+  if (stayDuration < 0) {
     throw new BookingPricingInputError(
       "Check-out cannot be before check-in to calculate a rate."
     );
   }
-  const accommodationDays = Math.max(1, stayDays);
+  const accommodationDays = Math.max(
+    1,
+    Math.ceil(stayDuration / millisecondsPerDay)
+  );
 
   const units = input.roomCount;
 

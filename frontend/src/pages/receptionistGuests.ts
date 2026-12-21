@@ -1,3 +1,5 @@
+import { isBedwiseAccommodationCategory } from "../accommodationType";
+
 // Matches the booking upload limit and the largest configured hall (30 beds).
 export const MAX_BOOKING_GUESTS = 30;
 
@@ -26,9 +28,7 @@ export function relationshipAvailable(
 }
 
 export const isBedRoom = (room: { category_name: string } | null) =>
-  Boolean(room && ["DM", "DORMITORY", "HALL"].includes(
-    room.category_name.trim().toUpperCase().replace(/[\s-]+/g, "_")
-  ));
+  Boolean(room && isBedwiseAccommodationCategory(room.category_name));
 
 export interface GuestCapacity {
   total_beds: number;

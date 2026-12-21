@@ -34,6 +34,7 @@ export interface DailyReportSnapshot {
     roomNumber: string;
     category: string;
     advanceAmount: number;
+    additionalAmount: number;
   }>;
   totals: OccupancyTotals;
   genderTotals?: { male: number; female: number };
@@ -72,6 +73,8 @@ export interface DailyReportSnapshot {
     online: number;
     cheque: number;
     total: number;
+    regular: { cash: number; upi: number; online: number; cheque: number; total: number };
+    creditMemoSettlement: { cash: number; upi: number; online: number; cheque: number; total: number };
   };
 }
 
@@ -95,6 +98,7 @@ interface RoomReportRow extends QueryResultRow {
   guests: number | string;
   amount: number | string;
   advance_amount: number | string;
+  additional_amount: number | string;
 }
 
 interface ActivityReportRow extends QueryResultRow {
@@ -295,6 +299,19 @@ const queryReportRooms = (
         AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
       GROUP BY b.id
     ),
+    additional_payments AS (
+      SELECT
+        COALESCE(csp.room_id, a.room_id) AS room_id,
+        SUM(p.amount)::NUMERIC(12, 2) AS additional_amount
+      FROM payments p
+      INNER JOIN checkout_settlement_payments csp ON csp.payment_id = p.id
+      LEFT JOIN allotments a ON csp.scope_type = 'ALLOTMENT' AND a.id = csp.scope_id
+      CROSS JOIN report_period rp
+      WHERE p.payment_status = ANY(ARRAY['SUCCESS','COMPLETED','PAID','RECEIVED'])
+        AND p.payment_date >= rp.period_start
+        AND p.payment_date < rp.period_end
+      GROUP BY COALESCE(csp.room_id, a.room_id)
+    ),
     checked_in_guests AS (
       SELECT
         a.room_id,
@@ -386,7 +403,7 @@ const queryReportRooms = (
           2
         )::NUMERIC(12, 2) AS advance_amount
       FROM checked_in_guests
-      GROUP BY room_id
+      GROUP BY checked_in_guests.room_id
     )
     SELECT
       r.id AS room_id,
@@ -401,10 +418,12 @@ const queryReportRooms = (
       COALESCE(rt.gender_female, 0) AS gender_female,
       COALESCE(rt.guests, 0)::INTEGER AS guests,
       COALESCE(rt.amount, 0)::NUMERIC(12, 2) AS amount,
-      COALESCE(rt.advance_amount, 0)::NUMERIC(12, 2) AS advance_amount
+      COALESCE(rt.advance_amount, 0)::NUMERIC(12, 2) AS advance_amount,
+      COALESCE(ap.additional_amount, 0)::NUMERIC(12, 2) AS additional_amount
     FROM rooms r
     INNER JOIN room_categories rc ON rc.id = r.category_id
     LEFT JOIN room_totals rt ON rt.room_id = r.id
+    LEFT JOIN additional_payments ap ON ap.room_id = r.id
     WHERE
       CASE WHEN $4::UUID[] IS NULL THEN
         r.is_active = TRUE AND UPPER(COALESCE(r.room_status, '')) <> 'STORE'
@@ -446,6 +465,7 @@ export async function withDailyOccupancyCounts(
   const rooms = snapshot.rooms.map((room) => ({
     ...room,
     advanceAmount: Number(rowsByRoom.get(room.roomId)?.advance_amount ?? room.advanceAmount ?? 0),
+    additionalAmount: Number(rowsByRoom.get(room.roomId)?.additional_amount ?? 0),
     ...(snapshot.totals.relationships
       ? {}
       : { relationships: rowsByRoom.get(room.roomId)?.relationships }),
@@ -675,7 +695,7 @@ export const buildDailyReportSnapshot = async (
     `,
     [periodStart, periodEnd]
   );
-  const paymentTotals = paymentResult.rows.reduce(
+  const regularPaymentTotals = paymentResult.rows.reduce(
     (totals, row) => {
       const amount = Number(row.total);
       const method = row.payment_method;
@@ -688,6 +708,37 @@ export const buildDailyReportSnapshot = async (
     },
     { cash: 0, upi: 0, online: 0, cheque: 0, total: 0 }
   );
+  const creditMemoResult = await db.query<{
+    payment_mode: string;
+    total: number | string;
+  } & QueryResultRow>(
+    `SELECT UPPER(payment_mode) AS payment_mode, COALESCE(SUM(amount), 0)::NUMERIC(12, 2) AS total
+     FROM credit_memo_settlement_transactions
+     WHERE (payment_date::TIMESTAMP AT TIME ZONE 'Asia/Kolkata') >= $1::TIMESTAMPTZ
+       AND (payment_date::TIMESTAMP AT TIME ZONE 'Asia/Kolkata') < $2::TIMESTAMPTZ
+     GROUP BY UPPER(payment_mode)`,
+    [periodStart, periodEnd]
+  );
+  const creditMemoSettlement = creditMemoResult.rows.reduce(
+    (totals, row) => {
+      const amount = Number(row.total);
+      if (row.payment_mode === "CASH") totals.cash += amount;
+      if (row.payment_mode === "UPI") totals.upi += amount;
+      if (row.payment_mode === "CHEQUE") totals.cheque += amount;
+      totals.total += amount;
+      return totals;
+    },
+    { cash: 0, upi: 0, online: 0, cheque: 0, total: 0 }
+  );
+  const paymentTotals = {
+    cash: regularPaymentTotals.cash + creditMemoSettlement.cash,
+    upi: regularPaymentTotals.upi + creditMemoSettlement.upi,
+    online: regularPaymentTotals.online + creditMemoSettlement.online,
+    cheque: regularPaymentTotals.cheque + creditMemoSettlement.cheque,
+    total: regularPaymentTotals.total + creditMemoSettlement.total,
+    regular: regularPaymentTotals,
+    creditMemoSettlement,
+  };
 
   const rooms: DailyReportSnapshot["rooms"] = roomsResult.rows.map((row) => ({
     roomId: String(row.room_id),
@@ -701,6 +752,7 @@ export const buildDailyReportSnapshot = async (
     guests: Number(row.guests),
     amount: Number(row.amount),
     advanceAmount: Number(row.advance_amount),
+    additionalAmount: Number(row.additional_amount),
   }));
   return {
     reportType,
@@ -744,6 +796,47 @@ export const buildDailyReportSnapshot = async (
     payments: paymentTotals,
   };
 };
+
+export async function withCreditMemoSettlementReceipts(
+  snapshot: DailyReportSnapshot,
+  db: ReportDbConnection = pool
+): Promise<DailyReportSnapshot> {
+  const result = await db.query<{
+    payment_mode: string;
+    total: number | string;
+  } & QueryResultRow>(
+    `SELECT UPPER(payment_mode) AS payment_mode, COALESCE(SUM(amount), 0)::NUMERIC(12, 2) AS total
+     FROM credit_memo_settlement_transactions
+     WHERE (payment_date::TIMESTAMP AT TIME ZONE 'Asia/Kolkata') >= $1::TIMESTAMPTZ
+       AND (payment_date::TIMESTAMP AT TIME ZONE 'Asia/Kolkata') < $2::TIMESTAMPTZ
+     GROUP BY UPPER(payment_mode)`,
+    [snapshot.periodStart, snapshot.periodEnd]
+  );
+  const creditMemoSettlement = result.rows.reduce(
+    (totals, row) => {
+      const amount = Number(row.total);
+      if (row.payment_mode === "CASH") totals.cash += amount;
+      if (row.payment_mode === "UPI") totals.upi += amount;
+      if (row.payment_mode === "CHEQUE") totals.cheque += amount;
+      totals.total += amount;
+      return totals;
+    },
+    { cash: 0, upi: 0, online: 0, cheque: 0, total: 0 }
+  );
+  const regular = snapshot.payments.regular ?? snapshot.payments;
+  return {
+    ...snapshot,
+    payments: {
+      cash: regular.cash + creditMemoSettlement.cash,
+      upi: regular.upi + creditMemoSettlement.upi,
+      online: regular.online + creditMemoSettlement.online,
+      cheque: regular.cheque + creditMemoSettlement.cheque,
+      total: regular.total + creditMemoSettlement.total,
+      regular,
+      creditMemoSettlement,
+    },
+  };
+}
 
 export const persistDailyReportSnapshot = async (
   reportDate: string,

@@ -69,6 +69,7 @@ test("monthly and annual totals reconcile exactly, including negative actual amo
     cash: "20000.10",
     online: "30000.20",
     cheque: "10000.30",
+    additionalAmount: "0.00",
   };
   rows[1] = { ...rows[1], refunds: "60000.61" };
 
@@ -80,6 +81,15 @@ test("monthly and annual totals reconcile exactly, including negative actual amo
     cash: "20000.10",
     online: "30000.20",
     cheque: "10000.30",
+    regularCash: "20000.10",
+    regularOnline: "30000.20",
+    regularCheque: "10000.30",
+    regularTotalAmount: "60000.60",
+    creditMemoSettlementCash: "0.00",
+    creditMemoSettlementOnline: "0.00",
+    creditMemoSettlementCheque: "0.00",
+    creditMemoSettlementTotal: "0.00",
+    additionalAmount: "0.00",
     totalAmount: "60000.60",
     refundAmount: "0.00",
     actualAmount: "60000.60",
@@ -137,4 +147,27 @@ test("report query uses exact selected-year bounds and successful payment status
   assert.match(query, /payment_method\) = 'CASH'/);
   assert.match(query, /payment_method\) IN \('ONLINE', 'UPI'\)/);
   assert.match(query, /payment_method\) = 'CHEQUE'/);
+  assert.match(query, /FROM credit_memo_settlement_transactions/);
+  assert.match(query, /payment_date >= \$1::DATE AND payment_date < \$2::DATE/);
+});
+
+test("Credit Memo collections are included once and remain separately categorized", () => {
+  const rows = monthRows(2026);
+  rows[0] = {
+    ...rows[0],
+    cash: "125.00",
+    online: "35.00",
+    cheque: "40.00",
+    regular_cash: "100.00",
+    regular_online: "10.00",
+    regular_cheque: "0.00",
+    credit_memo_settlement_cash: "25.00",
+    credit_memo_settlement_online: "25.00",
+    credit_memo_settlement_cheque: "40.00",
+  };
+  const report = buildFinancialYearReport(2026, rows);
+  assert.equal(report.months[0].totalAmount, "200.00");
+  assert.equal(report.months[0].regularTotalAmount, "110.00");
+  assert.equal(report.months[0].creditMemoSettlementTotal, "90.00");
+  assert.equal(report.totals.totalAmount, "200.00");
 });

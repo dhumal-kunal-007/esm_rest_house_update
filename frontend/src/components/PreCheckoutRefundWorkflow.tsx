@@ -87,7 +87,7 @@ export default function PreCheckoutRefundWorkflow({
   const [confirmAccountNumber, setConfirmAccountNumber] = useState("");
   const [passbook, setPassbook] = useState<File | null>(null);
   const [memo, setMemo] = useState<MemoDetails | null>(null);
-  const [pdfSaved, setPdfSaved] = useState(false);
+  const [savedPdfPath, setSavedPdfPath] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
@@ -158,6 +158,7 @@ export default function PreCheckoutRefundWorkflow({
               passbookReference: refundData.refund.passbook_document_name,
               processed: refundData.refund.refund_status === "PROCESSED",
             };
+            setSavedPdfPath("");
             setMemo(details);
             onMemoSaved(booking.booking_id);
           } else if (refundResponse.status !== 404) {
@@ -179,19 +180,21 @@ export default function PreCheckoutRefundWorkflow({
     return () => controller.abort();
   }, [booking.booking_id, onMemoSaved]);
 
-  const createMemoPdf = async (details: MemoDetails) => {
+  const createMemoPdf = async (details: MemoDetails): Promise<string | null> => {
     if (!window.electronAPI?.saveRefundMemoPdf) {
       setError("Refund memo PDF saving is available only in the ESM Rest House desktop app.");
-      return;
+      return null;
     }
     try {
       const saved = await window.electronAPI.saveRefundMemoPdf(details.memoNumber);
-      setPdfSaved(true);
+      setSavedPdfPath(saved.filePath);
       setNotice(`Refund memo PDF saved: ${saved.filePath}`);
       setError("");
+      return saved.filePath;
     } catch (pdfError) {
-      setPdfSaved(false);
+      setSavedPdfPath("");
       setError(pdfError instanceof Error ? pdfError.message : "Unable to save the refund memo PDF.");
+      return null;
     }
   };
 
@@ -250,11 +253,9 @@ export default function PreCheckoutRefundWorkflow({
         processed: false,
       };
       flushSync(() => setMemo(details));
+      setSavedPdfPath("");
       onMemoSaved(booking.booking_id);
-      await createMemoPdf(details);
-      if (!window.electronAPI?.saveRefundMemoPdf) {
-        setNotice("Refund memo saved. Save or print its PDF from this screen.");
-      }
+      setNotice("Refund memo saved. Process / Confirm Refund will save the PDF and process the refund.");
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Unable to save refund memo.");
     } finally {
@@ -263,18 +264,20 @@ export default function PreCheckoutRefundWorkflow({
   };
 
   const processRefund = async () => {
-    if (!memo || memo.processed || saving || !pdfSaved) return;
+    if (!memo || memo.processed || saving) return;
     setSaving(true);
     setError("");
     setNotice("");
     try {
+      const memoPdfPath = savedPdfPath || await createMemoPdf(memo);
+      if (!memoPdfPath) return;
       const response = await apiFetch(`http://localhost:5000/api/refunds/${memo.refundId}/process`, {
         method: "POST",
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Unable to process refund.");
       setMemo((current) => current ? { ...current, processed: true } : current);
-      setNotice("Refund processed. Check-out remains a separate dashboard action.");
+      setNotice(`Refund processed. Memo PDF saved: ${memoPdfPath}. Check-out remains a separate dashboard action.`);
     } catch (processError) {
       setError(processError instanceof Error ? processError.message : "Unable to process refund.");
     } finally {
@@ -301,21 +304,18 @@ export default function PreCheckoutRefundWorkflow({
                 <span>Refund {formatMoney(memo.refundAmount)} · Deduction {formatMoney(memo.deductionAmount)}</span>
                 <span>{memo.processed ? "Refund processed" : "Refund not yet processed"}</span>
                 <div className="pre-checkout-refund-actions">
-                  <button type="button" className="secondary-action" onClick={() => void createMemoPdf(memo)}>
-                    Save Refund Memo PDF
-                  </button>
                   <button type="button" className="secondary-action" onClick={() => window.print()}>
                     Print Refund Memo
                   </button>
                   {!memo.processed && (
-                    <button type="button" className="primary-action" disabled={saving || !pdfSaved} onClick={() => void processRefund()}>
+                    <button type="button" className="primary-action" disabled={saving} onClick={() => void processRefund()}>
                       {saving ? "Processing…" : "Process / Confirm Refund"}
                     </button>
                   )}
                   <button type="button" className="secondary-action" onClick={onBack}>Return to Check-out</button>
                 </div>
                 {!memo.processed && <small>
-                  {pdfSaved ? "Processing the refund does not check out the guest." : "Save the memo PDF before confirming the refund."}
+                  The memo PDF is saved automatically before processing. This does not check out the guest.
                 </small>}
               </div>
             ) : (

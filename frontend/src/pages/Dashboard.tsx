@@ -25,6 +25,7 @@ interface DashboardProps {
   onDailyReport: () => void;
   onFinancialReport: () => void;
   onReceptionistAudit: (tab: "sessions" | "activities") => void;
+  onCreditMemoSettlement: () => void;
 }
 
 interface DashboardSummary {
@@ -169,6 +170,7 @@ function Dashboard({
   onDailyReport,
   onFinancialReport,
   onReceptionistAudit,
+  onCreditMemoSettlement,
 }: DashboardProps) {
   const {
     language,
@@ -1492,6 +1494,21 @@ function Dashboard({
                 </span>
                 <b>→</b>
               </button>
+
+              {user.role === "ADMIN" && (
+                <button
+                  type="button"
+                  className="dashboard-action action-blue"
+                  onClick={onCreditMemoSettlement}
+                >
+                  <span className="action-symbol">CM</span>
+                  <span>
+                    <strong>{language === "mr" ? "क्रेडिट मेमो सेटलमेंट" : "Credit Memo Settlement"}</strong>
+                    <small>{language === "mr" ? "बाकी रक्कम आणि पेमेंट इतिहास" : "Outstanding balances and payment history"}</small>
+                  </span>
+                  <b>→</b>
+                </button>
+              )}
 
               {/* NEW BOOKING */}
 

@@ -12,6 +12,15 @@ interface FinancialYearMonth {
   cash: string;
   online: string;
   cheque: string;
+  regularCash: string;
+  regularOnline: string;
+  regularCheque: string;
+  regularTotalAmount: string;
+  creditMemoSettlementCash: string;
+  creditMemoSettlementOnline: string;
+  creditMemoSettlementCheque: string;
+  creditMemoSettlementTotal: string;
+  additionalAmount: string;
   totalAmount: string;
   refundAmount: string;
   actualAmount: string;
@@ -30,6 +39,7 @@ interface FinancialYearReportData {
 interface FinancialReportProps {
   user: User;
   onBack: () => void;
+  onSelectReport: (reportType: "DAILY" | "WEEKLY" | "MONTHLY" | "ANNUAL") => void;
 }
 
 const getCurrentIndianFinancialYearStart = (): number => {
@@ -63,7 +73,7 @@ const formatDate = (value: string, locale: string): string =>
     timeZone: "UTC",
   }).format(new Date(`${value}T00:00:00Z`));
 
-export default function FinancialReport({ user, onBack }: FinancialReportProps) {
+export default function FinancialReport({ user, onBack, onSelectReport }: FinancialReportProps) {
   const { language } = useLanguage();
   const currentFinancialYearStart = getCurrentIndianFinancialYearStart();
   const [financialYearStart, setFinancialYearStart] = useState(currentFinancialYearStart);
@@ -148,6 +158,24 @@ export default function FinancialReport({ user, onBack }: FinancialReportProps) 
           <small>{user.name}</small>
         </div>
         <label>
+          {language === "mr" ? "अहवाल प्रकार" : "Report type"}
+          <select
+            value="FINANCIAL_REPORT"
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === "DAILY" || value === "WEEKLY" || value === "MONTHLY" || value === "ANNUAL") {
+                onSelectReport(value);
+              }
+            }}
+          >
+            <option value="DAILY">{language === "mr" ? "दैनिक" : "Daily"}</option>
+            <option value="WEEKLY">{language === "mr" ? "साप्ताहिक" : "Weekly"}</option>
+            <option value="MONTHLY">{language === "mr" ? "मासिक" : "Monthly"}</option>
+            <option value="ANNUAL">{language === "mr" ? "वार्षिक" : "Annual"}</option>
+            <option value="FINANCIAL_REPORT">{language === "mr" ? "आर्थिक अहवाल" : "Financial Report"}</option>
+          </select>
+        </label>
+        <label>
           {language === "mr" ? "आर्थिक वर्ष" : "Financial year"}
           <select
             value={financialYearStart}
@@ -211,6 +239,7 @@ export default function FinancialReport({ user, onBack }: FinancialReportProps) 
               <tr>
                 <th rowSpan={2}>{language === "mr" ? "महिना" : "Month"}</th>
                 <th colSpan={3}>{language === "mr" ? "प्राप्ती" : "Receipts"}</th>
+                <th rowSpan={2}>{language === "mr" ? "अतिरिक्त रक्कम (₹)" : "Additional Amount (₹)"}</th>
                 <th rowSpan={2}>{language === "mr" ? "एकूण रक्कम (₹)" : "Total Amount (₹)"}</th>
                 <th rowSpan={2}>{language === "mr" ? "परतावा (₹)" : "Refund Amount (₹)"}</th>
                 <th rowSpan={2} className="financial-year-report-actual">
@@ -230,6 +259,7 @@ export default function FinancialReport({ user, onBack }: FinancialReportProps) 
                   <td>{formatMoney(month.cash)}</td>
                   <td>{formatMoney(month.online)}</td>
                   <td>{formatMoney(month.cheque)}</td>
+                  <td>{formatMoney(month.additionalAmount)}</td>
                   <td>{formatMoney(month.totalAmount)}</td>
                   <td>{formatMoney(month.refundAmount)}</td>
                   <td className="financial-year-report-actual">{formatMoney(month.actualAmount)}</td>
@@ -242,11 +272,45 @@ export default function FinancialReport({ user, onBack }: FinancialReportProps) 
                 <td>{formatMoney(report.totals.cash)}</td>
                 <td>{formatMoney(report.totals.online)}</td>
                 <td>{formatMoney(report.totals.cheque)}</td>
+                <td>{formatMoney(report.totals.additionalAmount)}</td>
                 <td>{formatMoney(report.totals.totalAmount)}</td>
                 <td>{formatMoney(report.totals.refundAmount)}</td>
                 <td className="financial-year-report-actual">{formatMoney(report.totals.actualAmount)}</td>
               </tr>
             </tfoot>
+          </table>
+
+          <h2>{language === "mr" ? "जमा विभागणी" : "Receipt Breakdown"}</h2>
+          <table className="financial-year-report-table">
+            <thead><tr>
+              <th>{language === "mr" ? "महिना" : "Month"}</th>
+              <th>{language === "mr" ? "नियमित जमा" : "Regular Booking Collection"}</th>
+              <th>{language === "mr" ? "क्रेडिट मेमो रोख" : "Credit Memo Cash"}</th>
+              <th>{language === "mr" ? "क्रेडिट मेमो UPI / Online" : "Credit Memo UPI / Online"}</th>
+              <th>{language === "mr" ? "क्रेडिट मेमो धनादेश" : "Credit Memo Cheque"}</th>
+              <th>{language === "mr" ? "क्रेडिट मेमो एकूण" : "Credit Memo Settlement Total"}</th>
+              <th>{language === "mr" ? "एकूण प्राप्ती" : "Total Receipts"}</th>
+            </tr></thead>
+            <tbody>{report.months.map((month) => (
+              <tr key={`breakdown-${month.monthStart}`}>
+                <th scope="row">{month.month} {month.year}</th>
+                <td>{formatMoney(month.regularTotalAmount)}</td>
+                <td>{formatMoney(month.creditMemoSettlementCash)}</td>
+                <td>{formatMoney(month.creditMemoSettlementOnline)}</td>
+                <td>{formatMoney(month.creditMemoSettlementCheque)}</td>
+                <td>{formatMoney(month.creditMemoSettlementTotal)}</td>
+                <td>{formatMoney(month.totalAmount)}</td>
+              </tr>
+            ))}</tbody>
+            <tfoot><tr>
+              <th scope="row">{language === "mr" ? "आर्थिक वर्षाची एकूण" : "Financial Year Total"}</th>
+              <td>{formatMoney(report.totals.regularTotalAmount)}</td>
+              <td>{formatMoney(report.totals.creditMemoSettlementCash)}</td>
+              <td>{formatMoney(report.totals.creditMemoSettlementOnline)}</td>
+              <td>{formatMoney(report.totals.creditMemoSettlementCheque)}</td>
+              <td>{formatMoney(report.totals.creditMemoSettlementTotal)}</td>
+              <td>{formatMoney(report.totals.totalAmount)}</td>
+            </tr></tfoot>
           </table>
 
           <footer className="financial-year-report-formula">

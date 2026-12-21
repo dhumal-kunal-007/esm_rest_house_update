@@ -1,4 +1,5 @@
 import type { DirectBookingDetails } from "./pages/Booking";
+import { isBedwiseAccommodationCategory } from "./accommodationType";
 
 export type BookingRequest = { key: string; bookingId?: string };
 type PaymentIntent = {
@@ -61,7 +62,9 @@ export function beginBookingRequest(scope: string): BookingRequest {
 
 export function bookingIntent(details: DirectBookingDetails, guestCount: number): BookingIntent {
   const normalized = details.roomCategory.trim().toUpperCase().replace(/[\s-]+/g, "_");
-  const category = ["DORMITORY", "HALL", "VIP", "AC"].includes(normalized) ? normalized : "NON_AC";
+  const category = isBedwiseAccommodationCategory(normalized)
+    ? normalized === "HALL" ? "HALL" : "DORMITORY"
+    : ["VIP", "AC"].includes(normalized) ? normalized : "NON_AC";
   const paymentDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Kolkata" });
   return {
     guestType: details.guestType, category, permissionTakenFrom: details.permissionTakenFrom,
@@ -70,7 +73,9 @@ export function bookingIntent(details: DirectBookingDetails, guestCount: number)
     invoiceType: details.invoiceType ?? "CASH_MEMO", invoiceDate: details.invoiceDate || paymentDate,
     selections: Array.from({ length: guestCount }, (_, index) => ({
       roomId: details.roomIdsByIndex?.[index] ?? details.roomId,
-      bedId: details.roomType === "BED" ? details.bedIds[String(index)] : null,
+      bedId: isBedwiseAccommodationCategory(details.roomCategory)
+        ? details.bedIds[String(index)] ?? null
+        : null,
       guestType: details.guestTypesByIndex?.[index] ?? details.guestType,
     })),
   };
@@ -130,12 +135,21 @@ export async function continueBookingRequest(
     state = await refresh();
   }
   if (legacyAuthorityApproval) return { state, next: "RESUME" as const };
+  if (intent.paymentMethod === "CREDIT_MEMO") {
+    await send(`/credit-memo-settlements/bookings/${id}`, {});
+    await send("/allotments/lock", {
+      booking_id: id,
+      allotted_by: userId,
+      remarks: "Room locked for a Credit Memo booking.",
+    });
+    state = await refresh();
+  }
   if (!state.payment_id) {
     const amount = Number(state.total_amount);
     if (!Number.isFinite(amount) || amount <= 0) throw new Error("The server did not return a valid booking amount.");
     await send("/payments", {
       booking_id: id, guest_id: guests[0],
-      amount: intent.paymentMethod === "CASH" ? intent.cashAmountReceived ?? amount : amount,
+      amount: intent.paymentMethod === "CREDIT_MEMO" ? 0 : intent.paymentMethod === "CASH" ? intent.cashAmountReceived ?? amount : amount,
       payment_method: intent.paymentMethod, transaction_number: intent.transactionNumber || null,
       cheque_date: intent.chequeDate, payment_date: intent.paymentDate,
       remarks: "Receptionist direct booking payment.", received_by: userId,
@@ -146,7 +160,9 @@ export async function continueBookingRequest(
     if (!state.payment_id) throw new Error("Unable to confirm the saved payment.");
     await send("/invoices", {
       booking_id: id, payment_id: state.payment_id, invoice_type: intent.invoiceType,
-      invoice_date: intent.invoiceDate, amount: Number(state.payment_amount), generated_by: userId,
+      invoice_date: intent.invoiceDate,
+      amount: intent.paymentMethod === "CREDIT_MEMO" ? Number(state.total_amount) : Number(state.payment_amount),
+      generated_by: userId,
     });
     state = await refresh();
   }

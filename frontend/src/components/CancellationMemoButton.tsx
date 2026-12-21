@@ -25,7 +25,21 @@ export interface CancellationRecord {
   memo_number: string | null;
 }
 
-export default function CancellationMemoButton({ cancellation }: { cancellation: CancellationRecord }) {
+export interface CancellationBankDetails {
+  accountHolder: string;
+  bankName: string;
+  branch: string;
+  ifsc: string;
+  accountNumber: string;
+}
+
+interface CancellationMemoButtonProps {
+  cancellation: CancellationRecord;
+  bankDetails?: CancellationBankDetails | null;
+  bankProofName?: string | null;
+}
+
+export default function CancellationMemoButton({ cancellation, bankDetails, bankProofName }: CancellationMemoButtonProps) {
   const record = cancellation;
   const hasMemo = Boolean(record.memo_number);
   const cancelledAt = formatTime(record.cancelled_at);
@@ -66,6 +80,15 @@ export default function CancellationMemoButton({ cancellation }: { cancellation:
             <section className="refund-memo-print-remarks">
               <strong>Cancellation reason</strong> · {record.cancellation_reason}
             </section>
+            {bankDetails && <section className="refund-memo-print-remarks">
+              <strong>Refund bank details</strong>
+              <div>Account holder · {bankDetails.accountHolder}</div>
+              <div>Bank · {bankDetails.bankName}</div>
+              <div>Branch · {bankDetails.branch}</div>
+              <div>IFSC · {bankDetails.ifsc}</div>
+              <div>Account number · {bankDetails.accountNumber}</div>
+              {bankProofName && <div>Bank proof · {bankProofName}</div>}
+            </section>}
           </RefundMemoDocument>
         </section>,
         document.body

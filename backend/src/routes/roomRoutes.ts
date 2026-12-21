@@ -3,9 +3,15 @@ import { pool } from "../config/db.js";
 import { getSuccessfulPaymentStatus } from "../services/successfulPaymentStatus.js";
 import { completeExpiredHousekeepingCycles } from "../services/roomHousekeeping.js";
 import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
-import { BedHoldConflict, occupiedBedHasStay, syncBedHolds, validBedSelections } from "../services/dormitoryHolds.js";
+import { BedHoldConflict, syncBedHolds, validBedSelections } from "../services/dormitoryHolds.js";
 import { isRequestId } from "../services/receptionistBookingRequests.js";
 import { AUTHORITY_ROLES } from "../services/vipRoomPermission.js";
+import {
+  accommodationConflictPredicate,
+  isBedwiseAccommodation,
+  isReservableBedStatus,
+  isWholeRoomCategory,
+} from "../services/accommodationType.js";
 
 const router = Router();
 
@@ -1872,7 +1878,7 @@ router.get("/", async (req, res) => {
         assignment.expected_check_out_date === requestedDates.checkIn &&
         assignment.check_in_date < requestedDates.checkIn;
       const overlappingAssignments = roomAssignments.filter((assignment) => !isDepartingOnArrival(assignment));
-      const isBedRoom = ["DM", "DORMITORY", "HALL"].includes(String(room.category_name ?? "").trim().toUpperCase());
+      const isBedRoom = isBedwiseAccommodation(room.category_name);
       /*
       -----------------------------------------------------
       CURRENT CHECKED-IN GUESTS
@@ -1890,9 +1896,6 @@ router.get("/", async (req, res) => {
           INNER JOIN allotments a
             ON a.id = ci.allotment_id
 
-          INNER JOIN bookings b
-            ON b.id = a.booking_id
-
           LEFT JOIN check_outs co
             ON co.allotment_id = ci.allotment_id
 
@@ -1900,15 +1903,8 @@ router.get("/", async (req, res) => {
             a.room_id = $1
             AND a.allotment_status = 'ALLOTTED'
             AND co.id IS NULL
-            AND (
-              ($2::date IS NULL AND $3::date IS NULL)
-              OR (
-                ci.check_in_time::date < GREATEST($3::date, $2::date + 1)
-                AND GREATEST(b.expected_check_out_date, b.check_in_date + 1) > $2::date
-              )
-            )
           `,
-          [room.id, requestedDates.checkIn, requestedDates.checkOut]
+          [room.id]
         );
 
       const checkedInCount = Number(
@@ -1972,7 +1968,7 @@ router.get("/", async (req, res) => {
             INNER JOIN bookings b
               ON b.id = a.booking_id
             WHERE a.room_id = $1
-              AND a.bed_id IS NULL
+              AND (a.bed_id IS NULL OR NOT $4::boolean)
               AND a.allotment_status = 'ALLOTTED'
               AND NOT EXISTS (
                 SELECT 1
@@ -1993,7 +1989,7 @@ router.get("/", async (req, res) => {
             INNER JOIN bookings b
               ON b.id = ba.booking_id
             WHERE ba.room_id = $1
-              AND ba.bed_id IS NULL
+              AND (ba.bed_id IS NULL OR NOT $4::boolean)
               AND ba.acceptance_status = 'ACCEPTED'
               AND b.approval_status <> 'REJECTED'
               AND b.booking_status NOT IN (
@@ -2022,7 +2018,7 @@ router.get("/", async (req, res) => {
               )
           ) overlapping_bookings
           `,
-          [room.id, requestedDates.checkIn, requestedDates.checkOut]
+          [room.id, requestedDates.checkIn, requestedDates.checkOut, isBedRoom]
         );
 
       const overlappingRoomBookingCount = Number(
@@ -2201,9 +2197,7 @@ router.get("/", async (req, res) => {
 
       const availableBeds = beds.filter((bed) => {
         const status = String(bed.bed_status).toUpperCase();
-        return !activeBedIds.has(bed.id) && (requestedDates.checkIn
-          ? !["NEEDS_CLEANING", "NEEDS CLEANING", "CLEANING", "OUT", "OUT_OF_SERVICE", "OUT OF SERVICE"].includes(status)
-          : status === "AVAILABLE");
+        return !activeBedIds.has(bed.id) && isReservableBedStatus(status);
       });
 
       /*
@@ -2232,28 +2226,12 @@ router.get("/", async (req, res) => {
         availableBedCount = 0;
       }
 
-      const roomLevelCategory =
-        String(
-          room.category_name || ""
-        ).toUpperCase();
+      const isRoomLevel = isWholeRoomCategory(room.category_name);
 
-      const isRoomLevel =
-        roomLevelCategory.includes(
-          "AC"
-        ) ||
-        roomLevelCategory.includes(
-          "NAC"
-        ) ||
-        roomLevelCategory.includes(
-          "VIP"
-        );
-
-      if (
-        isRoomLevel &&
-        calculatedRoomStatus !==
-          "AVAILABLE"
-      ) {
-        availableBedCount = 0;
+      if (isRoomLevel) {
+        availableBedCount = calculatedRoomStatus === "AVAILABLE"
+          ? Number(room.total_beds)
+          : 0;
       }
 
       /*
@@ -2544,8 +2522,7 @@ router.get(
                   ON bk.id = a.booking_id
                 WHERE a.room_id = b.room_id
                   AND (
-                    a.bed_id = b.id
-                    OR a.bed_id IS NULL
+                    ${accommodationConflictPredicate("a.bed_id", "b.id")}
                   )
                   AND a.allotment_status = 'ALLOTTED'
                   AND NOT EXISTS (
@@ -2562,12 +2539,6 @@ router.get(
                       SELECT 1
                       FROM check_ins ci
                       WHERE ci.allotment_id = a.id
-                        AND ci.check_in_time::date <
-                          GREATEST($3::date, $2::date + 1)
-                        AND GREATEST(
-                          bk.expected_check_out_date,
-                          bk.check_in_date + 1
-                        ) > $2::date
                     )
                     OR (
                       NOT EXISTS (
@@ -2598,8 +2569,7 @@ router.get(
                       ba.booking_id
                   WHERE ba.room_id = b.room_id
                     AND (
-                      ba.bed_id = b.id
-                      OR ba.bed_id IS NULL
+                      ${accommodationConflictPredicate("ba.bed_id", "b.id")}
                     )
                     AND ba.acceptance_status =
                       'ACCEPTED'
@@ -2643,8 +2613,7 @@ router.get(
                       ON ci.allotment_id = a.id
                     WHERE a.room_id = b.room_id
                       AND (
-                        a.bed_id = b.id
-                        OR a.bed_id IS NULL
+                        ${accommodationConflictPredicate("a.bed_id", "b.id")}
                       )
                       AND a.allotment_status =
                         'ALLOTTED'
@@ -2674,8 +2643,6 @@ router.get(
                 'OUT OF SERVICE', 'BLOCKED', 'MAINTENANCE', 'STORE'
               )
                 THEN UPPER(b.bed_status)
-              WHEN UPPER(b.bed_status) = 'OCCUPIED' AND NOT ${occupiedBedHasStay}
-                THEN 'BLOCKED'
               WHEN EXISTS (
                 SELECT 1 FROM receptionist_bed_holds h
                 WHERE h.bed_id=b.id AND h.expires_at>clock_timestamp()
@@ -2746,14 +2713,14 @@ router.get(
               SELECT a.id AS allotment_id, a.booking_id, a.guest_id, a.allotted_at AS selected_at
               FROM allotments a
               WHERE a.room_id = b.room_id
-                AND (a.bed_id = b.id OR a.bed_id IS NULL)
+                AND ${accommodationConflictPredicate("a.bed_id", "b.id")}
                 AND a.allotment_status = 'ALLOTTED'
                 AND NOT EXISTS (SELECT 1 FROM check_outs co WHERE co.allotment_id = a.id)
               UNION ALL
               SELECT NULL, ba.booking_id, ba.guest_id, NULL
               FROM booking_acceptances ba
               WHERE ba.room_id = b.room_id
-                AND (ba.bed_id = b.id OR ba.bed_id IS NULL)
+                AND ${accommodationConflictPredicate("ba.bed_id", "b.id")}
                 AND ba.acceptance_status = 'ACCEPTED'
                 AND NOT EXISTS (
                   SELECT 1 FROM allotments a

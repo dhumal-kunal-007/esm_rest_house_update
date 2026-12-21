@@ -37,7 +37,7 @@ export async function createCancellationRefundMemo(
        refund_id, memo_number, memo_date, amount, generated_by, remarks, created_at
      )
      SELECT c.id, CASE WHEN b.booking_reference ~ '^ESM-[0-9]{12,}$'
-              THEN b.booking_reference ELSE 'RM-C-' || UPPER(c.id::text) END,
+              THEN 'RM_' || b.booking_reference ELSE 'RM_' || UPPER(c.id::text) END,
             calculated_at::date, refund_amount, calculated_by, $9, calculated_at
      FROM calculation c JOIN bookings b ON b.id = c.booking_id
      RETURNING refund_id, memo_number`,

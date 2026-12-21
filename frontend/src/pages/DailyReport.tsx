@@ -20,6 +20,7 @@ interface DailyReportRoom extends OccupancyTotals {
   roomNumber: string;
   category: string;
   advanceAmount?: number;
+  additionalAmount?: number;
 }
 
 interface UpcomingAdvanceBooking {
@@ -77,6 +78,8 @@ interface DailyReportData {
     online: number;
     cheque: number;
     total: number;
+    regular: { cash: number; upi: number; online: number; cheque: number; total: number };
+    creditMemoSettlement: { cash: number; upi: number; online: number; cheque: number; total: number };
   };
   summaries: {
     acVacantRooms: number;
@@ -154,6 +157,10 @@ interface RoomFinancialReportData {
     occupiedDays: number;
     availableRoomDays: number;
   };
+  collectionBreakdown: {
+    regularBooking: { online: number; cash: number; cheque: number; other: number; totalReceipts: number };
+    creditMemoSettlement: { online: number; cash: number; cheque: number; other: number; totalReceipts: number };
+  };
   notes: string[];
 }
 
@@ -191,6 +198,7 @@ interface DailyReportProps {
   user: User;
   onBack: () => void;
   onFinancialReport: () => void;
+  initialReportType: ReportType;
 }
 
 const getLocalDateValue = (): string => {
@@ -216,11 +224,11 @@ const getCurrentFinancialYearStart = (): number => {
 const normalizeCategory = (value: string): string =>
   value.toUpperCase().replace(/[\s_-]/g, "");
 
-function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
+function DailyReport({ user, onBack, onFinancialReport, initialReportType }: DailyReportProps) {
   const { language } = useLanguage();
   const today = getLocalDateValue();
   const currentFinancialYearStart = getCurrentFinancialYearStart();
-  const [reportType, setReportType] = useState<ReportType>("DAILY");
+  const [reportType, setReportType] = useState<ReportType>(initialReportType);
   const [date, setDate] = useState(today);
   const [selectedFinancialYear, setSelectedFinancialYear] = useState<number | null>(null);
   const financialYearStart = selectedFinancialYear ?? currentFinancialYearStart;
@@ -501,6 +509,7 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
     const guestTotal = rooms.reduce((total, room) => total + room.guests, 0);
     const amountTotal = rooms.reduce((total, room) => total + room.amount, 0);
     const advanceAmountTotal = rooms.reduce((total, room) => total + (room.advanceAmount ?? 0), 0);
+    const additionalAmountTotal = rooms.reduce((total, room) => total + (room.additionalAmount ?? 0), 0);
     return (
       <section className={showRelationships ? "daily-report-column daily-report-relationships" : "daily-report-column"}>
         <h2>{title}</h2>
@@ -512,6 +521,7 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
               <th>{language === "mr" ? "एकूण" : "Total"}</th>
               <th>{language === "mr" ? "रक्कम" : "Amt"}</th>
               {showRelationships && <th>{language === "mr" ? "आगाऊ रक्कम" : "Advance Amount"}</th>}
+              {showRelationships && <th>{language === "mr" ? "अतिरिक्त रक्कम" : "Additional Amount"}</th>}
             </tr>
           </thead>
           <tbody>
@@ -522,11 +532,12 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
                 <td>{room.guests}</td>
                 <td>{formatAmount(room.amount)}</td>
                 {showRelationships && <td>{formatAmount(room.advanceAmount ?? 0)}</td>}
+                {showRelationships && <td>{formatAmount(room.additionalAmount ?? 0)}</td>}
               </tr>
             ))}
             {rooms.length === 0 && (
               <tr>
-                <td colSpan={columns.length + (showRelationships ? 4 : 3)} className="daily-report-empty">
+                <td colSpan={columns.length + (showRelationships ? 5 : 3)} className="daily-report-empty">
                   {language === "mr" ? "खोल्या उपलब्ध नाहीत" : "No rooms configured"}
                 </td>
               </tr>
@@ -539,6 +550,7 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
               <td>{guestTotal}</td>
               <td>{formatAmount(amountTotal)}</td>
               {showRelationships && <td>{formatAmount(advanceAmountTotal)}</td>}
+              {showRelationships && <td>{formatAmount(additionalAmountTotal)}</td>}
             </tr>
           </tbody>
         </table>
@@ -939,6 +951,21 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
               </div>
             </section>
           )}
+          <section className="daily-report-payment-summary">
+            <h2>{language === "mr" ? "जमा तपशील" : "COLLECTION BREAKDOWN"}</h2>
+            <div><strong>{language === "mr" ? "नियमित बुकिंग जमा" : "Regular Booking Collection"}</strong>
+              <span>₹{formatAmount(report.payments.regular.total)}</span></div>
+            <div><strong>{language === "mr" ? "क्रेडिट मेमो रोख" : "Credit Memo Cash"}</strong>
+              <span>₹{formatAmount(report.payments.creditMemoSettlement.cash)}</span></div>
+            <div><strong>{language === "mr" ? "क्रेडिट मेमो UPI / Online" : "Credit Memo UPI / Online"}</strong>
+              <span>₹{formatAmount(report.payments.creditMemoSettlement.upi + report.payments.creditMemoSettlement.online)}</span></div>
+            <div><strong>{language === "mr" ? "क्रेडिट मेमो धनादेश" : "Credit Memo Cheque"}</strong>
+              <span>₹{formatAmount(report.payments.creditMemoSettlement.cheque)}</span></div>
+            <div><strong>{language === "mr" ? "क्रेडिट मेमो जमा" : "Credit Memo Settlement Collection"}</strong>
+              <span>₹{formatAmount(report.payments.creditMemoSettlement.total)}</span></div>
+            <div><strong>{language === "mr" ? "एकूण प्राप्ती" : "Total Receipts"}</strong>
+              <span>₹{formatAmount(report.payments.total)}</span></div>
+          </section>
           {user.role === "ADMIN" && (
             <section className="daily-report-feedback">
               <h2>{language === "mr" ? "चेक-आउट अतिथी अभिप्राय" : "CHECK-OUT GUEST FEEDBACK"}</h2>
@@ -1226,10 +1253,28 @@ function DailyReport({ user, onBack, onFinancialReport }: DailyReportProps) {
               {" = "}₹{formatAmount(roomFinancialReport.totals.netReceipts)}
             </span>
           </section>
+          <section className="daily-report-grand-total collection-breakdown">
+            <strong>{language === "mr" ? "जमा तपशील" : "Collection Breakdown"}</strong>
+            <span>
+              {language === "mr" ? "नियमित बुकिंग" : "Regular Booking"} ₹{formatAmount(roomFinancialReport.collectionBreakdown.regularBooking.totalReceipts)}
+              <span className="collection-breakdown-separator">·</span>{language === "mr" ? "क्रेडिट मेमो" : "Credit Memo Settlement"} ₹{formatAmount(roomFinancialReport.collectionBreakdown.creditMemoSettlement.totalReceipts)}
+              <span className="collection-breakdown-separator">·</span>{language === "mr" ? "एकूण प्राप्ती" : "Total Receipts"} ₹{formatAmount(roomFinancialReport.totals.totalReceipts)}
+            </span>
+            <span>
+              {language === "mr" ? "क्रेडिट मेमो पद्धत" : "Credit Memo by mode"}:
+              {" Cash ₹"}{formatAmount(roomFinancialReport.collectionBreakdown.creditMemoSettlement.cash)}
+              <span className="collection-breakdown-separator">·</span>UPI / Online ₹{formatAmount(roomFinancialReport.collectionBreakdown.creditMemoSettlement.online)}
+              <span className="collection-breakdown-separator">·</span>{language === "mr" ? "धनादेश ₹" : "Cheque ₹"}{formatAmount(roomFinancialReport.collectionBreakdown.creditMemoSettlement.cheque)}
+            </span>
+          </section>
           <section className="room-financial-relationships">
             <strong>
               {language === "mr" ? "नात्यानुसार चेक-इन अतिथी" : "Checked-in guests by relationship"}
             </strong>
+            <span>
+              {language === "mr" ? "एकूण अतिथी" : "Total Guests"}:{" "}
+              {relationshipColumns.reduce((total, [key]) => total + roomFinancialReport.relationshipTotals[key], 0)}
+            </span>
             {relationshipColumns.map(([key, english, marathi]) => (
               <span key={key}>
                 {language === "mr" ? marathi : english}: {roomFinancialReport.relationshipTotals[key]}

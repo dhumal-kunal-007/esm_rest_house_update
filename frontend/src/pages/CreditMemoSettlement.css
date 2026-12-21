@@ -1,0 +1,268 @@
+.credit-memo-page {
+  min-height: 100vh;
+  padding: 28px;
+  background: #f5f7f3;
+  color: #263a2a;
+}
+
+.credit-memo-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.credit-memo-header span {
+  color: #71806d;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .12em;
+}
+
+.credit-memo-header h1 {
+  margin: 4px 0 0;
+}
+
+.credit-memo-header button,
+.credit-memo-payment-form button {
+  border: 0;
+  border-radius: 8px;
+  padding: 10px 16px;
+  background: #355d3b;
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.credit-memo-layout {
+  display: grid;
+  gap: 18px;
+}
+
+.credit-memo-card {
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid #dfe5dc;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.credit-memo-card h2,
+.credit-memo-card h3 {
+  margin: 0 0 14px;
+}
+
+.credit-memo-table-wrap {
+  overflow: auto;
+}
+
+.credit-memo-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+
+.credit-memo-table-wrap th,
+.credit-memo-table-wrap td {
+  padding: 10px;
+  border-bottom: 1px solid #e8ece6;
+  text-align: left;
+}
+
+.credit-memo-table-wrap th {
+  color: #657064;
+  font-size: 12px;
+}
+
+.credit-memo-table-wrap tr.selected {
+  background: #f2f7f0;
+}
+
+.credit-memo-row-select {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #245c32;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.credit-memo-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin: 0 0 22px;
+}
+
+.credit-memo-details div {
+  padding: 12px;
+  border-radius: 8px;
+  background: #f7f9f6;
+}
+
+.credit-memo-details dt {
+  color: #6b7768;
+  font-size: 12px;
+}
+
+.credit-memo-details dd {
+  margin: 5px 0 0;
+  font-weight: 700;
+}
+
+.credit-memo-payment-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  align-items: end;
+  gap: 12px;
+  margin: 18px 0 24px;
+  padding: 16px;
+  border-radius: 10px;
+  background: #f7f9f6;
+}
+
+.credit-memo-payment-form h3 {
+  grid-column: 1 / -1;
+}
+
+.credit-memo-payment-form label {
+  display: grid;
+  gap: 6px;
+  color: #53614f;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.credit-memo-payment-form input,
+.credit-memo-payment-form select {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #d7dfd4;
+  border-radius: 7px;
+  background: #fff;
+  font: inherit;
+}
+
+.credit-memo-payment-form button:disabled {
+  opacity: .6;
+  cursor: wait;
+}
+
+.credit-memo-message {
+  padding: 10px 14px;
+  border-radius: 8px;
+}
+
+.credit-memo-message.error {
+  background: #fff0ef;
+  color: #a3312c;
+}
+
+.credit-memo-message.success {
+  background: #edf7eb;
+  color: #2f6533;
+}
+
+.credit-memo-final-actions {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.credit-memo-final-actions button {
+  border: 0;
+  border-radius: 7px;
+  padding: 9px 12px;
+  background: #355d3b;
+  color: #fff;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.credit-memo-final-header {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-bottom: 18px;
+  text-align: left;
+}
+
+.credit-memo-final-header img {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+}
+
+.credit-memo-final-header strong,
+.credit-memo-final-header span {
+  display: block;
+  color: #355d3b;
+  font-size: 11px;
+  letter-spacing: 1px;
+}
+
+.credit-memo-final-header h2 {
+  margin: 3px 0;
+  color: #17365d;
+  font-size: 20px;
+}
+
+@media print {
+  .credit-memo-final-header {
+    display: flex !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .credit-memo-page,
+  .credit-memo-page *,
+  .credit-memo-layout,
+  .credit-memo-layout *,
+  .credit-memo-card:last-child,
+  .credit-memo-card:last-child * {
+    visibility: visible !important;
+  }
+
+  .credit-memo-page {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+  }
+
+  .credit-memo-header button,
+  .credit-memo-final-actions,
+  .credit-memo-payment-form,
+  .credit-memo-layout > section:first-child {
+    display: none !important;
+  }
+
+  .credit-memo-page {
+    min-height: auto;
+    padding: 0;
+    background: #fff;
+  }
+
+  .credit-memo-layout {
+    display: block;
+  }
+
+  .credit-memo-card {
+    box-shadow: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .credit-memo-page {
+    padding: 16px;
+  }
+
+  .credit-memo-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

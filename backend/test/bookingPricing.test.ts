@@ -49,7 +49,9 @@ test("prices a mixed dormitory assignment with each occupant's selected rate", (
     guestType: "ESM",
     accommodationCategory: "DORMITORY",
     checkInDate: "2026-10-01",
+    checkInTime: "13:00",
     checkOutDate: "2026-10-04",
+    checkOutTime: "13:00",
     roomCount: rates.length,
     unitRates: rates,
   });
@@ -71,7 +73,9 @@ test("calculates room rates from guest type and duration", () => {
     guestType: "ESM",
     accommodationCategory: "AC",
     checkInDate: "2026-10-01",
+    checkInTime: "13:00",
     checkOutDate: "2026-10-04",
+    checkOutTime: "13:00",
     roomCount: 2,
     unitRates: [500, 500],
   });
@@ -87,7 +91,9 @@ test("charges one day for a same-day check-in and check-out", () => {
     guestType: "ESM",
     accommodationCategory: "AC",
     checkInDate: "2026-10-12",
+    checkInTime: "12:00",
     checkOutDate: "2026-10-12",
+    checkOutTime: "12:00",
     roomCount: 1,
     unitRates: [500],
   });
@@ -96,13 +102,50 @@ test("charges one day for a same-day check-in and check-out", () => {
   assert.equal(pricing.accommodationAmount, 500);
 });
 
+test("prices stay duration in 24-hour periods from the expected check-in time", () => {
+  const rate = (checkInDate: string, checkInTime: string, checkOutDate: string, checkOutTime: string) =>
+    calculateBookingPricing({
+      guestType: "ESM",
+      accommodationCategory: "AC",
+      checkInDate,
+      checkInTime,
+      checkOutDate,
+      checkOutTime,
+      roomCount: 1,
+      unitRates: [500],
+    });
+
+  assert.equal(rate("2026-10-12", "12:00", "2026-10-13", "12:00").accommodationDays, 1);
+  assert.equal(rate("2026-10-12", "12:00", "2026-10-13", "12:01").accommodationDays, 2);
+  assert.equal(rate("2026-12-20", "15:11", "2026-12-23", "13:00").accommodationDays, 3);
+});
+
+test("rejects a checkout time earlier than check-in on the same day", () => {
+  assert.throws(
+    () =>
+      calculateBookingPricing({
+        guestType: "ESM",
+        accommodationCategory: "AC",
+        checkInDate: "2026-10-12",
+        checkInTime: "13:00",
+        checkOutDate: "2026-10-12",
+        checkOutTime: "12:59",
+        roomCount: 1,
+        unitRates: [500],
+      }),
+    BookingPricingInputError
+  );
+});
+
 test("charges a room rate once for multiple occupants using beds in one room", () => {
   for (const guestType of ["SERVING", "CIVILIAN"] as const) {
     const pricing = calculateBookingPricing({
       guestType,
       accommodationCategory: "DORMITORY",
       checkInDate: "2026-10-01",
+      checkInTime: "13:00",
       checkOutDate: "2026-10-02",
+      checkOutTime: "13:00",
       roomCount: 1,
       unitRates: [100],
     });
@@ -119,7 +162,9 @@ test("rejects a check-out date before check-in", () => {
         guestType: "ESM",
         accommodationCategory: "AC",
         checkInDate: "2026-10-12",
+        checkInTime: "13:00",
         checkOutDate: "2026-10-11",
+        checkOutTime: "13:00",
         roomCount: 1,
         unitRates: [500],
       }),
@@ -132,7 +177,9 @@ test("calculates dormitory totals from mixed per-bed rates", () => {
     guestType: "ESM",
     accommodationCategory: "DORMITORY",
     checkInDate: "2026-10-01",
+    checkInTime: "13:00",
     checkOutDate: "2026-10-04",
+    checkOutTime: "13:00",
     roomCount: 2,
     unitRates: [70, 35],
   });
@@ -149,7 +196,9 @@ test("rejects invalid dates and zero accommodation units", () => {
         guestType: "ESM",
         accommodationCategory: "NON_AC",
         checkInDate: "2026-02-30",
+        checkInTime: "13:00",
         checkOutDate: "2026-03-02",
+        checkOutTime: "13:00",
         roomCount: 1,
         unitRates: [100],
       }),
@@ -162,7 +211,9 @@ test("rejects invalid dates and zero accommodation units", () => {
         guestType: "ESM",
         accommodationCategory: "HALL",
         checkInDate: "2026-10-01",
+        checkInTime: "13:00",
         checkOutDate: "2026-10-02",
+        checkOutTime: "13:00",
         roomCount: 0,
         unitRates: [],
       }),
@@ -175,7 +226,9 @@ test("uses configured per-room rates and refuses incomplete rate cards", () => {
     guestType: "ESM",
     accommodationCategory: "AC",
     checkInDate: "2026-10-01",
+    checkInTime: "13:00",
     checkOutDate: "2026-10-03",
+    checkOutTime: "13:00",
     roomCount: 2,
     unitRates: [100, 250],
   });
@@ -189,7 +242,9 @@ test("uses configured per-room rates and refuses incomplete rate cards", () => {
         guestType: "ESM",
         accommodationCategory: "AC",
         checkInDate: "2026-10-01",
+        checkInTime: "13:00",
         checkOutDate: "2026-10-02",
+        checkOutTime: "13:00",
         roomCount: 1,
         unitRates: [Number.NaN],
       }),

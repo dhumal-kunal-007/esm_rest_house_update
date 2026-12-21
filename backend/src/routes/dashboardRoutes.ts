@@ -6,6 +6,7 @@ import {
   buildLiveDailyReportSnapshot,
   getUpcomingAdvanceBookings,
   persistDailyReportSnapshot,
+  withCreditMemoSettlementReceipts,
   withDailyOccupancyCounts,
 } from "../services/dailyReport.js";
 import {
@@ -638,36 +639,59 @@ router.get("/monthly-payment-transactions", async (req, res) => {
       total: string | number;
     }>(
       `
-      SELECT
-        p.payment_date::TEXT AS payment_date,
-        COALESCE(TO_CHAR(p.created_at, 'HH12:MI AM'), '—') AS payment_time,
-        b.booking_reference,
-        COALESCE(primary_guest.guest_name, 'Guest not assigned') AS guest_name,
-        p.amount,
-        SUM(p.amount) OVER () AS total
-      FROM payments p
-      INNER JOIN bookings b
-        ON b.id = p.booking_id
-      LEFT JOIN LATERAL (
-        SELECT g.guest_name
-        FROM booking_guests bg
-        INNER JOIN guests g
-          ON g.id = bg.guest_id
-        WHERE bg.booking_id = p.booking_id
-        ORDER BY bg.is_primary_guest DESC, bg.created_at ASC
-        LIMIT 1
-      ) primary_guest
-        ON TRUE
-      WHERE
-        p.payment_date >= DATE_TRUNC('month', $1::DATE)::DATE
-        AND p.payment_date <
-          (DATE_TRUNC('month', $1::DATE) + INTERVAL '1 month')::DATE
-        AND UPPER(p.payment_method) = $2
-        AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
+      WITH movements AS (
+        SELECT
+          p.payment_date::TEXT AS payment_date,
+          COALESCE(TO_CHAR(p.created_at, 'HH12:MI AM'), '—') AS payment_time,
+          b.booking_reference,
+          COALESCE(primary_guest.guest_name, 'Guest not assigned') AS guest_name,
+          p.amount,
+          p.created_at AS sort_at
+        FROM payments p
+        INNER JOIN bookings b ON b.id = p.booking_id
+        LEFT JOIN LATERAL (
+          SELECT g.guest_name
+          FROM booking_guests bg
+          INNER JOIN guests g ON g.id = bg.guest_id
+          WHERE bg.booking_id = p.booking_id
+          ORDER BY bg.is_primary_guest DESC, bg.created_at ASC
+          LIMIT 1
+        ) primary_guest ON TRUE
+        WHERE p.payment_date >= DATE_TRUNC('month', $1::DATE)::DATE
+          AND p.payment_date < (DATE_TRUNC('month', $1::DATE) + INTERVAL '1 month')::DATE
+          AND UPPER(p.payment_method) = $2
+          AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
+
+        UNION ALL
+
+        SELECT
+          cmt.payment_date::TEXT AS payment_date,
+          COALESCE(TO_CHAR(cmt.created_at, 'HH12:MI AM'), '—') AS payment_time,
+          b.booking_reference,
+          COALESCE(applicant.full_name, primary_guest.guest_name, 'Guest not assigned') AS guest_name,
+          cmt.amount,
+          cmt.created_at AS sort_at
+        FROM credit_memo_settlement_transactions cmt
+        INNER JOIN bookings b ON b.id = cmt.booking_id
+        LEFT JOIN booking_service_members applicant ON applicant.booking_id = b.id
+        LEFT JOIN LATERAL (
+          SELECT g.guest_name
+          FROM booking_guests bg
+          INNER JOIN guests g ON g.id = bg.guest_id
+          WHERE bg.booking_id = b.id
+          ORDER BY bg.is_primary_guest DESC, bg.created_at ASC
+          LIMIT 1
+        ) primary_guest ON TRUE
+        WHERE cmt.payment_date >= DATE_TRUNC('month', $1::DATE)::DATE
+          AND cmt.payment_date < (DATE_TRUNC('month', $1::DATE) + INTERVAL '1 month')::DATE
+          AND UPPER(cmt.payment_mode) = $2
+      )
+      SELECT payment_date, payment_time, booking_reference, guest_name, amount, SUM(amount) OVER () AS total
+      FROM movements
       ORDER BY
-        p.payment_date ASC,
-        p.created_at ASC,
-        p.id ASC
+        payment_date ASC,
+        sort_at ASC,
+        booking_reference ASC
       `,
       [reportDate, paymentMethod]
     );
@@ -724,6 +748,10 @@ router.get("/annual-report", async (req, res) => {
       month_start: string;
       cash_total: string | number;
       upi_total: string | number;
+      credit_memo_cash_total: string | number;
+      credit_memo_upi_total: string | number;
+      credit_memo_cheque_total: string | number;
+      credit_memo_settlement_total: string | number;
       total_collection: string | number;
       checkin_male: string | number;
       checkin_female: string | number;
@@ -735,6 +763,10 @@ router.get("/annual-report", async (req, res) => {
       checkout_total: string | number;
       annual_cash_total: string | number;
       annual_upi_total: string | number;
+      annual_credit_memo_cash_total: string | number;
+      annual_credit_memo_upi_total: string | number;
+      annual_credit_memo_cheque_total: string | number;
+      annual_credit_memo_settlement_total: string | number;
       annual_total_collection: string | number;
       annual_checkin_male: string | number;
       annual_checkin_female: string | number;
@@ -768,6 +800,22 @@ router.get("/annual-report", async (req, res) => {
           AND UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
           AND UPPER(p.payment_method) IN ('CASH', 'UPI')
         GROUP BY DATE_TRUNC('month', p.payment_date)::DATE
+      ), credit_memo_totals AS (
+        SELECT
+          DATE_TRUNC('month', cmt.payment_date)::DATE AS month_start,
+          COALESCE(SUM(cmt.amount) FILTER (
+            WHERE UPPER(cmt.payment_mode) = 'CASH'
+          ), 0)::NUMERIC(12, 2) AS cash_total,
+          COALESCE(SUM(cmt.amount) FILTER (
+            WHERE UPPER(cmt.payment_mode) = 'UPI'
+          ), 0)::NUMERIC(12, 2) AS upi_total,
+          COALESCE(SUM(cmt.amount) FILTER (
+            WHERE UPPER(cmt.payment_mode) = 'CHEQUE'
+          ), 0)::NUMERIC(12, 2) AS cheque_total
+        FROM credit_memo_settlement_transactions cmt
+        WHERE cmt.payment_date >= $1::DATE
+          AND cmt.payment_date < $2::DATE
+        GROUP BY DATE_TRUNC('month', cmt.payment_date)::DATE
       ), guest_events AS (
         SELECT
           'CHECK_IN'::TEXT AS event_type,
@@ -817,9 +865,20 @@ router.get("/annual-report", async (req, res) => {
           months.month_start,
           COALESCE(payment_totals.cash_total, 0)::NUMERIC(12, 2) AS cash_total,
           COALESCE(payment_totals.upi_total, 0)::NUMERIC(12, 2) AS upi_total,
+          COALESCE(credit_memo_totals.cash_total, 0)::NUMERIC(12, 2) AS credit_memo_cash_total,
+          COALESCE(credit_memo_totals.upi_total, 0)::NUMERIC(12, 2) AS credit_memo_upi_total,
+          COALESCE(credit_memo_totals.cheque_total, 0)::NUMERIC(12, 2) AS credit_memo_cheque_total,
+          (
+            COALESCE(credit_memo_totals.cash_total, 0)
+            + COALESCE(credit_memo_totals.upi_total, 0)
+            + COALESCE(credit_memo_totals.cheque_total, 0)
+          )::NUMERIC(12, 2) AS credit_memo_settlement_total,
           (
             COALESCE(payment_totals.cash_total, 0)
             + COALESCE(payment_totals.upi_total, 0)
+            + COALESCE(credit_memo_totals.cash_total, 0)
+            + COALESCE(credit_memo_totals.upi_total, 0)
+            + COALESCE(credit_memo_totals.cheque_total, 0)
           )::NUMERIC(12, 2) AS total_collection,
           COALESCE(checkins.male, 0)::INTEGER AS checkin_male,
           COALESCE(checkins.female, 0)::INTEGER AS checkin_female,
@@ -832,6 +891,8 @@ router.get("/annual-report", async (req, res) => {
         FROM months
         LEFT JOIN payment_totals
           ON payment_totals.month_start = months.month_start
+        LEFT JOIN credit_memo_totals
+          ON credit_memo_totals.month_start = months.month_start
         LEFT JOIN guest_totals checkins
           ON checkins.month_start = months.month_start
          AND checkins.event_type = 'CHECK_IN'
@@ -843,6 +904,10 @@ router.get("/annual-report", async (req, res) => {
         TO_CHAR(monthly.month_start, 'YYYY-MM-DD') AS month_start,
         monthly.cash_total,
         monthly.upi_total,
+        monthly.credit_memo_cash_total,
+        monthly.credit_memo_upi_total,
+        monthly.credit_memo_cheque_total,
+        monthly.credit_memo_settlement_total,
         monthly.total_collection,
         monthly.checkin_male,
         monthly.checkin_female,
@@ -854,6 +919,10 @@ router.get("/annual-report", async (req, res) => {
         monthly.checkout_total,
         SUM(cash_total) OVER ()::NUMERIC(12, 2) AS annual_cash_total,
         SUM(upi_total) OVER ()::NUMERIC(12, 2) AS annual_upi_total,
+        SUM(credit_memo_cash_total) OVER ()::NUMERIC(12, 2) AS annual_credit_memo_cash_total,
+        SUM(credit_memo_upi_total) OVER ()::NUMERIC(12, 2) AS annual_credit_memo_upi_total,
+        SUM(credit_memo_cheque_total) OVER ()::NUMERIC(12, 2) AS annual_credit_memo_cheque_total,
+        SUM(credit_memo_settlement_total) OVER ()::NUMERIC(12, 2) AS annual_credit_memo_settlement_total,
         SUM(total_collection) OVER ()::NUMERIC(12, 2) AS annual_total_collection,
         SUM(checkin_male) OVER ()::INTEGER AS annual_checkin_male,
         SUM(checkin_female) OVER ()::INTEGER AS annual_checkin_female,
@@ -877,6 +946,12 @@ router.get("/annual-report", async (req, res) => {
       monthStart: row.month_start,
       cashTotal: Number(row.cash_total),
       upiTotal: Number(row.upi_total),
+      creditMemoSettlement: {
+        cash: Number(row.credit_memo_cash_total),
+        upi: Number(row.credit_memo_upi_total),
+        cheque: Number(row.credit_memo_cheque_total),
+        total: Number(row.credit_memo_settlement_total),
+      },
       totalCollection: Number(row.total_collection),
       checkIns: guestCounts(row.checkin_male, row.checkin_female, row.checkin_children, row.checkin_total),
       checkOuts: guestCounts(row.checkout_male, row.checkout_female, row.checkout_children, row.checkout_total),
@@ -894,6 +969,12 @@ router.get("/annual-report", async (req, res) => {
       totals: {
         cash: Number(totals?.annual_cash_total ?? 0),
         upi: Number(totals?.annual_upi_total ?? 0),
+        creditMemoSettlement: {
+          cash: Number(totals?.annual_credit_memo_cash_total ?? 0),
+          upi: Number(totals?.annual_credit_memo_upi_total ?? 0),
+          cheque: Number(totals?.annual_credit_memo_cheque_total ?? 0),
+          total: Number(totals?.annual_credit_memo_settlement_total ?? 0),
+        },
         totalCollection: Number(totals?.annual_total_collection ?? 0),
         checkIns: guestCounts(totals?.annual_checkin_male ?? 0, totals?.annual_checkin_female ?? 0,
           totals?.annual_checkin_children ?? 0, totals?.annual_checkin_total ?? 0),
@@ -1001,7 +1082,8 @@ router.get("/daily-report", async (req, res) => {
           ? await persistDailyReportSnapshot(normalizedReportDate, reportType)
           : await buildLiveDailyReportSnapshot(reportDate, reportType);
 
-    const { feedback, ...reportData } = snapshot;
+    const reportWithSettlements = await withCreditMemoSettlementReceipts(snapshot);
+    const { feedback, ...reportData } = reportWithSettlements;
     const upcomingAdvanceBookings =
       await getUpcomingAdvanceBookings(pool);
     return res.json({

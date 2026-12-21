@@ -2999,6 +2999,22 @@ router.post("/:bookingId/pricing", async (req, res) => {
                 number_of_guests,
                 check_in_date::TEXT AS check_in_date,
                 expected_check_out_date::TEXT AS check_out_date,
+                COALESCE(
+                    NULLIF((
+                        SELECT progress_data ->> 'check_in_time'
+                        FROM booking_workflow_progress
+                        WHERE booking_id = bookings.id
+                    ), ''),
+                    '13:00'
+                ) AS check_in_time,
+                COALESCE(
+                    NULLIF((
+                        SELECT progress_data ->> 'expected_check_out_time'
+                        FROM booking_workflow_progress
+                        WHERE booking_id = bookings.id
+                    ), ''),
+                    '13:00'
+                ) AS check_out_time,
                 approval_status
             FROM bookings
             WHERE id = $1
@@ -3414,7 +3430,9 @@ router.post("/:bookingId/pricing", async (req, res) => {
             guestType,
             accommodationCategory,
             checkInDate: booking.check_in_date,
+            checkInTime: booking.check_in_time,
             checkOutDate: booking.check_out_date,
+            checkOutTime: booking.check_out_time,
             roomCount: accommodationUnits,
             unitRates,
         });

@@ -18,6 +18,7 @@ import {
   getAuthToken,
 } from "./api";
 import { scheduleDailyReportPdfAutoSave } from "./reportPdf";
+import { isBedwiseAccommodationCategory } from "./accommodationType";
 
 import AppModal from "./components/AppModal";
 import BrandLogo from "./components/BrandLogo";
@@ -26,6 +27,8 @@ import DailyReport from "./pages/DailyReport";
 import FinancialReport from "./pages/FinancialReport";
 import LostAndFound from "./pages/LostAndFound";
 import RecentBookings from "./pages/RecentBookings";
+import RefundLog from "./pages/RefundLog";
+import CreditMemoSettlement from "./pages/CreditMemoSettlement";
 
 import type {
   AppModalType,
@@ -131,14 +134,9 @@ const isDormitoryCategory = (
   category: string | undefined,
   roomName = ""
 ): boolean => {
-  const normalizedCategory = String(category ?? "")
-    .trim()
-    .toUpperCase()
-    .replace(/[\s-]+/g, "_");
   return (
-    normalizedCategory === "DM" ||
-    normalizedCategory === "DORMITORY" ||
-    /^DM(?:\s|$)/i.test(roomName.trim())
+    isBedwiseAccommodationCategory(category) ||
+    isBedwiseAccommodationCategory(roomName)
   );
 };
 
@@ -177,7 +175,8 @@ export interface User {
 }
 
 const receptionistMenuPages = [
-  "lost-and-found", "daily-report", "financial-report", "booking-cancellation", "recent-bookings",
+  "lost-and-found", "daily-report", "financial-report", "refund-log", "booking-cancellation", "recent-bookings",
+  "credit-memo-settlement",
 ] as const;
 type ReceptionistMenuPage = (typeof receptionistMenuPages)[number];
 const receptionistMenuPageKey = "esm-receptionist-menu-page";
@@ -328,6 +327,7 @@ function AppContent() {
     | "dashboard"
     | "daily-report"
     | "financial-report"
+    | "credit-memo-settlement"
     | "booking"
     | "availability"
     | "customize-rates"
@@ -339,9 +339,13 @@ function AppContent() {
     | "booking-cancellation"
     | "recent-bookings"
     | "receptionist-audit"
+    | "refund-log"
     | "workflow"
   >("dashboard");
   const [receptionistAuditTab, setReceptionistAuditTab] = useState<"sessions" | "activities">("activities");
+  const [initialDailyReportType, setInitialDailyReportType] = useState<
+    "DAILY" | "WEEKLY" | "MONTHLY" | "ANNUAL"
+  >("DAILY");
 
   useEffect(() => {
     const restoreSession = async () => {
@@ -2063,7 +2067,9 @@ function AppContent() {
                   rateResult.totalAmount -
                   Number(savedInvoice.amount),
                 paymentMethod:
-                  resumedPayment.paymentMethod,
+                  resumedPayment.paymentMethod === "CREDIT_MEMO"
+                    ? "CASH"
+                    : resumedPayment.paymentMethod,
                 transactionNumber:
                   resumedPayment.transactionNumber,
                 remarks: resumedPayment.remarks,
@@ -2975,6 +2981,27 @@ console.log(
       return;
     }
 
+    if (payment.paymentMethod === "CREDIT_MEMO") {
+      try {
+        const createResponse = await apiFetch(
+          `http://localhost:5000/api/credit-memo-settlements/bookings/${workflow.booking.id}`,
+          { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) }
+        );
+        if (!createResponse.ok) {
+          const createData = await createResponse.json();
+          throw new Error(createData.message || "Unable to create Credit Memo settlement.");
+        }
+      } catch (error) {
+        setModal({
+          type: "error",
+          title: "Credit Memo Booking Failed",
+          message: error instanceof Error ? error.message : "Unable to create Credit Memo settlement.",
+        });
+        return;
+      }
+    }
+
+
     const primaryGuest =
       workflow.booking.guests[0];
 
@@ -3004,7 +3031,9 @@ console.log(
               guest_id:
                 primaryGuest.id,
               amount:
-                payment.amountReceived,
+                payment.paymentMethod === "CREDIT_MEMO"
+                  ? 0
+                  : payment.amountReceived,
               payment_method:
                 payment.paymentMethod,
               transaction_number:
@@ -3054,9 +3083,9 @@ console.log(
         title:
           "Payment Recorded",
         message:
-          `Payment of ₹${payment.amountReceived.toFixed(
-            2
-          )} has been recorded successfully.`,
+          payment.paymentMethod === "CREDIT_MEMO"
+            ? "Credit Memo settlement was recorded with ₹0 paid."
+            : `Payment of ₹${payment.amountReceived.toFixed(2)} has been recorded successfully.`,
         onCloseAction: () => {
           setCurrentPage(
             "workflow"
@@ -3136,7 +3165,9 @@ console.log(
             invoice_date:
               invoice.invoiceDate,
             amount:
-              invoice.paidAmount,
+              workflow.payment?.paymentMethod === "CREDIT_MEMO"
+                ? workflow.rateResult?.totalAmount
+                : invoice.paidAmount,
             generated_by:
               loggedInUser.id,
           }),
@@ -3717,8 +3748,10 @@ const handleRoomLockedContinue = async (
             onLogout={handleLogout}
             onLostAndFound={() => openReceptionistMenuPage("lost-and-found")}
             onDailyReport={() => openReceptionistMenuPage("daily-report")}
+            onRefundLog={() => openReceptionistMenuPage("refund-log")}
             onBookingCancellation={(bookingId) => openReceptionistMenuPage("booking-cancellation", bookingId)}
             onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
+            onCreditMemoSettlement={() => openReceptionistMenuPage("credit-memo-settlement")}
             resumeBookingId={receptionistResumeId}
             resumeBookingActionsOnly={receptionistResumeActionsOnly}
           resumeBookingKey={receptionistResumeKey}
@@ -4463,13 +4496,15 @@ const handleRoomLockedContinue = async (
           }
 
           paidAmount={
-            workflow.payment
-              .amountReceived
+            workflow.payment.paymentMethod === "CREDIT_MEMO"
+              ? 0
+              : workflow.payment.amountReceived
           }
 
           paymentMethod={
-            workflow.payment
-              .paymentMethod
+            workflow.payment.paymentMethod === "CREDIT_MEMO"
+              ? "CREDIT_MEMO"
+              : workflow.payment.paymentMethod
           }
 
           transactionNumber={
@@ -5330,6 +5365,15 @@ const handleRoomLockedContinue = async (
     );
   }
 
+  if (loggedInUser.role === "RECEPTIONIST" && currentPage === "refund-log") {
+    return (
+      <>
+        <RefundLog user={loggedInUser} onBack={handleBackToDashboard} />
+        {renderModal()}
+      </>
+    );
+  }
+
   /* =========================================
      APPROVALS
   ========================================= */
@@ -5400,6 +5444,7 @@ const handleRoomLockedContinue = async (
         <DailyReport
           user={loggedInUser}
           onBack={handleBackToDashboard}
+          initialReportType={initialDailyReportType}
           onFinancialReport={() => loggedInUser.role === "RECEPTIONIST"
             ? openReceptionistMenuPage("financial-report")
             : setCurrentPage("financial-report")}
@@ -5415,6 +5460,14 @@ const handleRoomLockedContinue = async (
         <FinancialReport
           user={loggedInUser}
           onBack={handleBackToDashboard}
+          onSelectReport={(reportType) => {
+            setInitialDailyReportType(reportType);
+            if (loggedInUser.role === "RECEPTIONIST") {
+              openReceptionistMenuPage("daily-report");
+            } else {
+              setCurrentPage("daily-report");
+            }
+          }}
         />
         {renderModal()}
       </>
@@ -5435,6 +5488,13 @@ const handleRoomLockedContinue = async (
     );
   }
 
+  if (
+    currentPage === "credit-memo-settlement" &&
+    ["ADMIN", "RECEPTIONIST"].includes(loggedInUser.role)
+  ) {
+    return <CreditMemoSettlement onBack={handleBackToDashboard} />;
+  }
+
   /* =========================================
      DASHBOARD
   ========================================= */
@@ -5447,8 +5507,10 @@ const handleRoomLockedContinue = async (
           onLogout={handleLogout}
           onLostAndFound={() => openReceptionistMenuPage("lost-and-found")}
           onDailyReport={() => openReceptionistMenuPage("daily-report")}
+          onRefundLog={() => openReceptionistMenuPage("refund-log")}
           onBookingCancellation={(bookingId) => openReceptionistMenuPage("booking-cancellation", bookingId)}
           onRecentBookings={() => openReceptionistMenuPage("recent-bookings")}
+          onCreditMemoSettlement={() => openReceptionistMenuPage("credit-memo-settlement")}
           resumeBookingId={receptionistResumeId}
           resumeBookingActionsOnly={receptionistResumeActionsOnly}
           resumeBookingKey={receptionistResumeKey}
@@ -5520,6 +5582,10 @@ const handleRoomLockedContinue = async (
 
         onFinancialReport={() => {
           setCurrentPage("financial-report");
+        }}
+
+        onCreditMemoSettlement={() => {
+          setCurrentPage("credit-memo-settlement");
         }}
       />
 

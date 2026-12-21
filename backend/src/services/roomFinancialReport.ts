@@ -45,6 +45,10 @@ export interface RoomFinancialReport {
     occupiedDays: number;
     availableRoomDays: number;
   };
+  collectionBreakdown: {
+    regularBooking: Omit<RoomFinancialAmounts, "cancellationRefunds" | "netReceipts">;
+    creditMemoSettlement: Omit<RoomFinancialAmounts, "cancellationRefunds" | "netReceipts">;
+  };
   notes: string[];
 }
 
@@ -589,6 +593,20 @@ const financialMovementsQuery = `
     WHERE p.payment_date >= rp.period_start
       AND p.payment_date < rp.end_exclusive
       AND UPPER(p.payment_status) = ANY($3::TEXT[])
+    UNION ALL
+    SELECT
+      ('CM-' || cmt.id::TEXT) AS movement_id,
+      allocation.room_id,
+      'RECEIPT'::TEXT AS movement_type,
+      UPPER(cmt.payment_mode)::TEXT AS payment_method,
+      cmt.amount::NUMERIC AS amount,
+      allocation.charge_weight
+    FROM credit_memo_settlement_transactions cmt
+    LEFT JOIN booking_allocations allocation
+      ON allocation.booking_id = cmt.booking_id
+    CROSS JOIN report_period rp
+    WHERE cmt.payment_date >= rp.period_start
+      AND cmt.payment_date < rp.end_exclusive
   )
   SELECT * FROM receipts ORDER BY movement_id, room_id
 `;
@@ -664,6 +682,13 @@ const loadRoomFinancialReport = async (
   const movementResult = await db.query<FinancialMovementRow>(
     financialMovementsQuery, [...period, successfulPaymentStatuses]
   );
+  const creditMemoResult = await db.query<{ payment_mode: string; total: string | number } & QueryResultRow>(
+    `SELECT UPPER(payment_mode) AS payment_mode, COALESCE(SUM(amount), 0)::NUMERIC(12, 2) AS total
+     FROM credit_memo_settlement_transactions
+     WHERE payment_date >= $1::DATE AND payment_date < $2::DATE
+     GROUP BY UPPER(payment_mode)`,
+    period
+  );
   const refundResult = await db.query<CancellationRefundRow>(cancellationRefundsQuery, period);
   const relationshipResult = await db.query<RelationshipGuestRow>(relationshipGuestsQuery, period);
   const currentOccupantResult = periodType === "WEEKLY"
@@ -727,6 +752,28 @@ const loadRoomFinancialReport = async (
     totals.occupiedDays += room.occupiedDays;
   }
 
+  const creditMemoSettlementPaise = { online: 0, cash: 0, cheque: 0, other: 0, totalReceipts: 0 };
+  for (const row of creditMemoResult.rows) {
+    const bucket = getReceiptMethodBucket(row.payment_mode);
+    const amount = parsePaise(row.total);
+    creditMemoSettlementPaise[bucket] = addCurrency(creditMemoSettlementPaise[bucket], amount);
+    creditMemoSettlementPaise.totalReceipts = addCurrency(creditMemoSettlementPaise.totalReceipts, amount);
+  }
+  const creditMemoSettlement = {
+    online: creditMemoSettlementPaise.online / 100,
+    cash: creditMemoSettlementPaise.cash / 100,
+    cheque: creditMemoSettlementPaise.cheque / 100,
+    other: creditMemoSettlementPaise.other / 100,
+    totalReceipts: creditMemoSettlementPaise.totalReceipts / 100,
+  };
+  const regularBooking = {
+    online: (parsePaise(totals.online) - creditMemoSettlementPaise.online) / 100,
+    cash: (parsePaise(totals.cash) - creditMemoSettlementPaise.cash) / 100,
+    cheque: (parsePaise(totals.cheque) - creditMemoSettlementPaise.cheque) / 100,
+    other: (parsePaise(totals.other) - creditMemoSettlementPaise.other) / 100,
+    totalReceipts: (parsePaise(totals.totalReceipts) - creditMemoSettlementPaise.totalReceipts) / 100,
+  };
+
   return {
     periodType,
     periodStart: range.periodStart,
@@ -749,6 +796,7 @@ const loadRoomFinancialReport = async (
       ),
     } : {}),
     totals,
+    collectionBreakdown: { regularBooking, creditMemoSettlement },
     notes: [
       "Online receipts include both UPI and ONLINE payment methods; CASH and CHEQUE remain separate, and unrecognized methods appear under Other.",
       "Receipts and refunds are split across rooms in proportion to the booking-time room/bed charge snapshots. Older multi-room bookings without snapshots remain unallocated; single-room bookings remain fully assigned.",

@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import "../App.css";
 import "./BookingCancellation.css";
 import { apiFetch } from "../api";
 import type { User } from "../App";
 import BookingDocumentScan from "../components/BookingDocumentScan";
-import CancellationMemoButton, { type CancellationRecord } from "../components/CancellationMemoButton";
+import CancellationMemoButton, {
+  type CancellationBankDetails,
+  type CancellationRecord,
+} from "../components/CancellationMemoButton";
 import { formatMoney, formatTime } from "../components/cancellationFormat";
 
 interface CancellableBooking {
@@ -67,7 +70,38 @@ function Summary({ details, preview = false, noRefund = false }: { details: Canc
   );
 }
 
-function CancellationReceipt({ record }: { record: CancellationRecord }) {
+function CancellationReceipt({
+  record, bankDetails, bankProofName, autoSavePdf = false,
+}: {
+  record: CancellationRecord;
+  bankDetails?: CancellationBankDetails | null;
+  bankProofName?: string | null;
+  autoSavePdf?: boolean;
+}) {
+  const [pdfStatus, setPdfStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [pdfMessage, setPdfMessage] = useState("");
+
+  const savePdf = useCallback(async () => {
+    setPdfStatus("saving");
+    setPdfMessage("");
+    try {
+      const savePrintablePdf = window.electronAPI?.savePrintablePdf;
+      if (!savePrintablePdf) throw new Error("PDF saving is available in the desktop app.");
+      const saved = await savePrintablePdf("refund-memos", `Cancellation-${record.booking_reference}`);
+      setPdfStatus("saved");
+      setPdfMessage(`Cancellation PDF saved: ${saved.filePath}`);
+    } catch (saveError) {
+      setPdfStatus("error");
+      setPdfMessage(saveError instanceof Error ? saveError.message : "Unable to save cancellation PDF.");
+    }
+  }, [record.booking_reference]);
+
+  useEffect(() => {
+    if (!autoSavePdf) return;
+    const frame = window.requestAnimationFrame(() => void savePdf());
+    return () => window.cancelAnimationFrame(frame);
+  }, [autoSavePdf, savePdf]);
+
   return (
     <>
       <h2>Booking Cancelled</h2>
@@ -79,8 +113,14 @@ function CancellationReceipt({ record }: { record: CancellationRecord }) {
           `Refund status · ${record.refund_status.replaceAll("_", " ")}`}
       </p>
       <div className="booking-cancellation-actions">
-        <CancellationMemoButton cancellation={record} />
+        <CancellationMemoButton cancellation={record} bankDetails={bankDetails} bankProofName={bankProofName} />
+        {autoSavePdf && pdfStatus === "error" && (
+          <button type="button" className="secondary-action" onClick={() => void savePdf()}>Retry PDF Save</button>
+        )}
       </div>
+      {autoSavePdf && <p className={pdfStatus === "error" ? "booking-cancellation-error" : "booking-cancellation-success"} role={pdfStatus === "error" ? "alert" : "status"}>
+        {pdfMessage || "Saving cancellation PDF…"}
+      </p>}
     </>
   );
 }
@@ -98,7 +138,11 @@ interface CancellationFormProps {
   booking: CancellableBooking;
   saving: boolean;
   onSaving: (value: boolean) => void;
-  onCancelled: (record: CancellationRecord) => void;
+  onCancelled: (
+    record: CancellationRecord,
+    bankDetails: CancellationBankDetails | null,
+    bankProofName: string | null,
+  ) => void;
   onUnavailable: (message: string) => void;
 }
 
@@ -194,7 +238,7 @@ function CancellationForm({
         return;
       }
       if (!response.ok) throw new Error(data.message || "Booking cancellation failed.");
-      onCancelled(data.cancellation);
+      onCancelled(data.cancellation, noRefund ? null : bankDetails, passbook?.name ?? null);
     } catch (cancelError) {
       setError(cancelError instanceof Error ? cancelError.message : "Booking cancellation failed.");
     } finally {
@@ -279,6 +323,9 @@ function BookingCancellation({ user, onBack, initialBookingId }: BookingCancella
   const [records, setRecords] = useState<CancellationRecord[]>([]);
   const [selectedId, setSelectedId] = useState(initialBookingId ?? "");
   const [receipt, setReceipt] = useState<CancellationRecord | null>(null);
+  const [receiptBankDetails, setReceiptBankDetails] = useState<CancellationBankDetails | null>(null);
+  const [receiptBankProofName, setReceiptBankProofName] = useState<string | null>(null);
+  const [autoSaveReceiptPdf, setAutoSaveReceiptPdf] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -315,6 +362,9 @@ function BookingCancellation({ user, onBack, initialBookingId }: BookingCancella
     setHistory(showHistory);
     setSelectedId("");
     setReceipt(null);
+    setReceiptBankDetails(null);
+    setReceiptBankProofName(null);
+    setAutoSaveReceiptPdf(false);
     setError("");
     setLoading(true);
     setBookings([]);
@@ -358,6 +408,9 @@ function BookingCancellation({ user, onBack, initialBookingId }: BookingCancella
                   onClick={() => {
                     setSelectedId(booking.booking_id);
                     setReceipt("cancellation_reason" in booking ? booking : null);
+                    setReceiptBankDetails(null);
+                    setReceiptBankProofName(null);
+                    setAutoSaveReceiptPdf(false);
                     setError("");
                   }}
                 >
@@ -374,7 +427,12 @@ function BookingCancellation({ user, onBack, initialBookingId }: BookingCancella
         </div>
         <div className="booking-cancellation-form">
           {error ? <p className="booking-cancellation-error" role="alert">{error}</p> :
-            receipt ? <CancellationReceipt record={receipt} /> :
+            receipt ? <CancellationReceipt
+              record={receipt}
+              bankDetails={receiptBankDetails}
+              bankProofName={receiptBankProofName}
+              autoSavePdf={autoSaveReceiptPdf}
+            /> :
             selectedBooking ? (
               <CancellationForm
                 key={selectedBooking.booking_id}
@@ -382,7 +440,17 @@ function BookingCancellation({ user, onBack, initialBookingId }: BookingCancella
                 user={user}
                 saving={saving}
                 onSaving={setSaving}
-                onCancelled={() => { removeSelected(); onBack(); }}
+                onCancelled={(record, bankDetails, bankProofName) => {
+                  setHistory(true);
+                  setRecords((current) => [record, ...current.filter((item) => item.id !== record.id)]);
+                  setBookings((current) => current.filter((item) => item.booking_id !== record.booking_id));
+                  setSelectedId(record.booking_id);
+                  setReceipt(record);
+                  setReceiptBankDetails(bankDetails);
+                  setReceiptBankProofName(bankProofName);
+                  setAutoSaveReceiptPdf(true);
+                  setError("");
+                }}
                 onUnavailable={(message) => { removeSelected(); setError(message); }}
               />
             ) : selectedId && !loading ? (

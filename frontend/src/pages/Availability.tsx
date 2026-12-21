@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import "../App.css";
 import { apiFetch } from "../api";
+import { isBedwiseAccommodationCategory } from "../accommodationType";
 import { formatActualStay, formatExpectedStay } from "../stayTimes";
 
 import type { AccommodationCategory, UserRole } from "../App";
@@ -247,7 +248,8 @@ const isWholeRoom = (room: Room): boolean =>
   isVipRoom(room);
 
 const isBedRoom = (room: Room): boolean =>
-  isDmRoom(room) || isHallRoom(room);
+  isBedwiseAccommodationCategory(room.category) ||
+  isBedwiseAccommodationCategory(room.name);
 
 const getRoomGroup = (
   room: Room

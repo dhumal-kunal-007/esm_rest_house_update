@@ -1,5 +1,5 @@
 import { acknowledgeOrClaimDirectStep } from "../services/receptionistBookingRequests.js";
-import { canReserveDormitoryBed, competingHold, occupiedBedHasStay } from "../services/dormitoryHolds.js";
+import { canReserveDormitoryBed, competingHold } from "../services/dormitoryHolds.js";
 import { isAuthorityRole, isVipPermissionRoom } from "../services/vipRoomPermission.js";
 import { Router, Request, Response } from "express";
 import { pool } from "../config/db.js";
@@ -7,6 +7,13 @@ import { childSharingRoom } from "../services/roomOccupancy.js";
 import { isGuestType } from "../services/bookingPricing.js";
 import { hasCompleteAcceptedAccommodations } from "../services/bookingWorkflowProgress.js";
 import { effectiveRoomGenderRestriction, isRoomGenderAllowed } from "../services/roomGenderRestriction.js";
+import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
+import { hasHousekeepingDateConflict, isHousekeepingApplicableCategory } from "../services/roomHousekeeping.js";
+import {
+  accommodationConflictPredicate,
+  isBedwiseAccommodation,
+  validateAccommodationSelection,
+} from "../services/accommodationType.js";
 
 const router = Router();
 
@@ -309,10 +316,15 @@ router.post("/", async (req: Request, res: Response) => {
     }
 
     const room = roomResult.rows[0];
-    const normalizedRoomCategory = String(room.category_name ?? "")
-      .trim()
-      .toUpperCase()
-      .replace(/[\s-]+/g, "_");
+    const isDormitory = isBedwiseAccommodation(room.category_name);
+    const selectionError = validateAccommodationSelection(room.category_name, bedId);
+    if (selectionError) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        success: false,
+        message: selectionError,
+      });
+    }
     const guestType = isGuestType(requestedGuestType)
       ? requestedGuestType
       : null;
@@ -362,18 +374,6 @@ router.post("/", async (req: Request, res: Response) => {
       approvalAuthorityRole = "RECEPTIONIST";
     }
 
-    if (
-      normalizedRoomCategory === "DORMITORY" &&
-      !bedId
-    ) {
-      await client.query("ROLLBACK");
-      return res.status(400).json({
-        success: false,
-        message:
-          "Select a bed for every guest assigned to a Dormitory room.",
-      });
-    }
-
     if (!room.is_active) {
       await client.query("ROLLBACK");
 
@@ -405,6 +405,23 @@ router.post("/", async (req: Request, res: Response) => {
       return res.status(409).json({
         success: false,
         message: "Selected room is under maintenance and unavailable.",
+      });
+    }
+
+    if (
+      isHousekeepingApplicableCategory(room.category_name) &&
+      await hasHousekeepingDateConflict(
+        client,
+        roomId,
+        booking.check_in_date,
+        BOOKING_CHECK_IN_TIME,
+        BOOKING_TIME_ZONE,
+      )
+    ) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        success: false,
+        message: "Selected room is awaiting housekeeping or will still be cleaning at the scheduled check-in time.",
       });
     }
 
@@ -460,7 +477,6 @@ router.post("/", async (req: Request, res: Response) => {
         capacity !== null && Number.isFinite(capacity)
     );
     const roomOccupantCapacity = Math.min(...configuredCapacities);
-    const isDormitory = ["DM", "DORMITORY", "HALL"].includes(String(room.category_name).trim().toUpperCase());
     if (isDormitory && await competingHold(client, roomId, bedId, bookingId)) {
       await client.query("ROLLBACK");
       return res.status(409).json({ message: "Another booking is holding this bed for the selected dates." });
@@ -573,8 +589,7 @@ router.post("/", async (req: Request, res: Response) => {
           room_id,
           bed_number,
           bed_status,
-          is_active,
-          ${occupiedBedHasStay} AS has_occupying_stay
+          is_active
         FROM beds b
         WHERE id = $1
           AND room_id = $2
@@ -609,7 +624,7 @@ router.post("/", async (req: Request, res: Response) => {
        */
 
       if (
-        !canReserveDormitoryBed(String(bed.bed_status), isDormitory && bed.has_occupying_stay)
+        !canReserveDormitoryBed(String(bed.bed_status))
       ) {
         await client.query("ROLLBACK");
 
@@ -623,51 +638,7 @@ router.post("/", async (req: Request, res: Response) => {
 
     /*
      * ------------------------------------------------------------
-     * 5. Whole-room selection
-     * ------------------------------------------------------------
-     */
-
-    if (!bedId) {
-      const bedStatusResult =
-        await client.query(
-          `
-          SELECT
-            COUNT(*)::INTEGER AS total_beds,
-            COUNT(*) FILTER (
-              WHERE UPPER(bed_status) NOT IN ('AVAILABLE', 'BOOKED')
-            )::INTEGER AS unavailable_beds
-          FROM beds
-          WHERE room_id = $1
-            AND is_active = TRUE
-          `,
-          [roomId]
-        );
-
-      const totalBeds =
-        bedStatusResult.rows[0]
-          ?.total_beds ?? 0;
-
-      const unavailableBeds =
-        bedStatusResult.rows[0]
-          ?.unavailable_beds ?? 0;
-
-      if (
-        totalBeds === 0 ||
-        unavailableBeds > 0
-      ) {
-        await client.query("ROLLBACK");
-
-        return res.status(409).json({
-          success: false,
-          message:
-            "Selected room is not completely available.",
-        });
-      }
-    }
-
-    /*
-     * ------------------------------------------------------------
-     * 6. Prevent conflicting accepted selections
+     * 5. Prevent conflicting accepted selections
      * ------------------------------------------------------------
      */
 
@@ -694,11 +665,7 @@ router.post("/", async (req: Request, res: Response) => {
             existing_booking.expected_check_out_date,
             existing_booking.check_in_date + 1
           ) > $3::DATE
-          AND (
-            $5::uuid IS NULL
-            OR ba.bed_id IS NULL
-            OR ba.bed_id = $5
-          )
+          AND ${accommodationConflictPredicate("ba.bed_id", "$5::uuid")}
         LIMIT 1
         `,
         [
@@ -735,11 +702,7 @@ router.post("/", async (req: Request, res: Response) => {
           existing_booking.expected_check_out_date,
           existing_booking.check_in_date + 1
         ) > $2::DATE
-        AND (
-          $4::uuid IS NULL
-          OR a.bed_id IS NULL
-          OR a.bed_id = $4
-        )
+        AND ${accommodationConflictPredicate("a.bed_id", "$4::uuid")}
       LIMIT 1
       `,
       [

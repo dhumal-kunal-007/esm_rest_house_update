@@ -1,4 +1,5 @@
 import express, { Request, Response } from "express";
+import type { PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
 import { pool } from "../config/db.js";
 import { calculateDelayedCheckoutFine } from "../services/delayedCheckoutFine.js";
@@ -6,6 +7,8 @@ import { queueCheckoutEmail, wakeCheckoutMailer } from "../services/checkoutEmai
 import { BOOKING_CHECK_OUT_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 import { getCheckoutWindow } from "../services/checkoutWindow.js";
 import { isHousekeepingApplicableCategory } from "../services/roomHousekeeping.js";
+import { getSuccessfulPaymentStatus } from "../services/successfulPaymentStatus.js";
+import { calculateCheckoutSettlement, roundCheckoutMoney } from "../services/checkoutSettlement.js";
 
 const router = express.Router();
 
@@ -24,6 +27,109 @@ const checkoutTypeError = (type: ReturnType<typeof getCheckoutWindow>["type"]) =
     }
     return "Use Scheduled Check-Out during the scheduled window and its grace period.";
 };
+
+async function getCheckoutSettlementDue(
+    client: PoolClient,
+    input: {
+        bookingId: string;
+        isFinalScope: boolean;
+        checkoutType: string;
+        roomId?: string;
+        allotmentId?: string;
+        additionalPersonCount: number;
+        otherRelationCount: number;
+    },
+) {
+    const status = await getSuccessfulPaymentStatus(client);
+    const pricingResult = await client.query(
+        `SELECT bp.total_amount, COALESCE(bp.guest_type, 'ESM') AS guest_type,
+                EXISTS (
+                    SELECT 1 FROM credit_memo_settlements memo
+                    WHERE memo.booking_id = bp.booking_id
+                      AND memo.original_amount = bp.total_amount
+                ) AS is_credit_memo
+         FROM booking_pricing bp WHERE bp.booking_id = $1`,
+        [input.bookingId],
+    );
+    if (pricingResult.rowCount === 0) return null;
+    const paidResult = await client.query(
+        `SELECT
+           COALESCE(SUM(amount) FILTER (WHERE UPPER(payment_status) = $2), 0) AS total_paid,
+           COALESCE(SUM(amount) FILTER (WHERE UPPER(payment_status) = $2 AND remarks LIKE 'CHECKOUT_SETTLEMENT:%'), 0) AS settlement_paid
+         FROM payments WHERE booking_id = $1`,
+        [input.bookingId, status],
+    );
+    let delayedCheckoutCharges = 0;
+    if (input.isFinalScope && input.checkoutType === "DELAYED_CHECKOUT") {
+        const scopePredicate = input.roomId
+            ? "a.room_id = $2 AND a.bed_id IS NULL"
+            : "a.id = $2";
+        const scopeId = input.roomId ?? input.allotmentId;
+        if (scopeId) {
+            const delayedResult = await client.query(
+                `SELECT MAX(delayed_rate.hourly_rate) AS hourly_rate,
+                        (b.expected_check_out_date + TIME '${BOOKING_CHECK_OUT_TIME}')
+                          AT TIME ZONE '${BOOKING_TIME_ZONE}' AS expected_checkout_at,
+                        CURRENT_TIMESTAMP AS checkout_at
+                 FROM allotments a
+                 INNER JOIN bookings b ON b.id = a.booking_id
+                 INNER JOIN rooms r ON r.id = a.room_id
+                 INNER JOIN room_categories rc ON rc.id = r.category_id
+                 LEFT JOIN delayed_checkout_rate_cards delayed_rate
+                   ON delayed_rate.rate_category = CASE
+                     WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_'))
+                            IN ('DM', 'DORMITORY', 'HALL')
+                       OR UPPER(rc.category_name) LIKE '%DORMITORY%' THEN 'DM_BED'
+                     WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) LIKE '%VIP%' THEN 'VIP'
+                     WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) IN ('NAC','NON_AC') THEN 'NAC'
+                     WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) = 'AC' THEN 'AC'
+                   END
+                 WHERE a.booking_id = $1 AND a.allotment_status = 'ALLOTTED'
+                   AND (${scopePredicate})
+                 GROUP BY b.expected_check_out_date`,
+                [input.bookingId, scopeId],
+            );
+            for (const row of delayedResult.rows) {
+                delayedCheckoutCharges += calculateDelayedCheckoutFine(
+                    row.expected_checkout_at, row.checkout_at, Number(row.hourly_rate),
+                ).amount;
+            }
+        }
+    }
+    const totalPaid = Number(paidResult.rows[0].total_paid);
+    const settlementPaid = Number(paidResult.rows[0].settlement_paid);
+    let originalAmount = Number(pricingResult.rows[0].total_amount);
+    let originalPaid = Math.max(0, roundCheckoutMoney(totalPaid - settlementPaid));
+    if (input.allotmentId) {
+        const snapshotResult = await client.query(
+            `SELECT stay_amount FROM booking_room_charge_snapshots
+             WHERE booking_id = $1 AND bed_id = (
+               SELECT bed_id FROM allotments WHERE id = $2
+             )`,
+            [input.bookingId, input.allotmentId],
+        );
+        if (snapshotResult.rowCount) {
+            const snapshotTotalResult = await client.query(
+                `SELECT COALESCE(SUM(stay_amount),0) AS snapshot_total
+                 FROM booking_room_charge_snapshots WHERE booking_id = $1`,
+                [input.bookingId],
+            );
+            const selectedAmount = Number(snapshotResult.rows[0].stay_amount);
+            const snapshotTotal = Number(snapshotTotalResult.rows[0].snapshot_total);
+            originalAmount = snapshotTotal > 0
+                ? roundCheckoutMoney(originalAmount * selectedAmount / snapshotTotal)
+                : selectedAmount;
+            originalPaid = roundCheckoutMoney(originalPaid * selectedAmount / snapshotTotal);
+        }
+    }
+    return calculateCheckoutSettlement(
+        originalAmount,
+        originalPaid,
+        settlementPaid,
+        delayedCheckoutCharges,
+        pricingResult.rows[0].is_credit_memo === true,
+    );
+}
 
 router.get(
     "/pending-bills",
@@ -149,6 +255,11 @@ router.get(
                     ) AS applicant_has_document,
                     bp.guest_type,
                     bp.total_amount AS booking_total,
+                    EXISTS (
+                        SELECT 1 FROM credit_memo_settlements credit_memo
+                        WHERE credit_memo.booking_id = b.id
+                          AND credit_memo.original_amount = bp.total_amount
+                    ) AS is_credit_memo,
                     payments.amount_paid,
                     payments.payment_method,
                     payments.transaction_number,
@@ -345,6 +456,282 @@ router.get(
 );
 
 router.post(
+    "/settlement/quote",
+    async (req: Request, res: Response): Promise<void> => {
+        const {
+            booking_id, room_id, allotment_id, checkout_type,
+            additional_person_count = 0, other_relation_count = 0,
+        } = req.body;
+        if (!booking_id || Boolean(room_id) === Boolean(allotment_id) ||
+            !["SCHEDULED", "PRE_CHECKOUT", "DELAYED_CHECKOUT"].includes(checkout_type)) {
+            res.status(400).json({ message: "A valid booking scope and checkout type are required." });
+            return;
+        }
+        if (!Number.isSafeInteger(additional_person_count) || additional_person_count < 0 ||
+            !Number.isSafeInteger(other_relation_count) || other_relation_count < 0 ||
+            other_relation_count > additional_person_count) {
+            res.status(400).json({ message: "Additional-person counts must be valid." });
+            return;
+        }
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            await client.query("SELECT id FROM bookings WHERE id = $1 FOR UPDATE", [booking_id]);
+            const paymentStatus = await getSuccessfulPaymentStatus(client);
+            const bookingResult = await client.query(
+                `SELECT bp.total_amount, COALESCE(bp.guest_type, 'ESM') AS guest_type,
+                        EXISTS (
+                            SELECT 1 FROM credit_memo_settlements memo
+                            WHERE memo.booking_id = bp.booking_id
+                              AND memo.original_amount = bp.total_amount
+                        ) AS is_credit_memo
+                 FROM booking_pricing bp WHERE bp.booking_id = $1`,
+                [booking_id],
+            );
+            if (bookingResult.rowCount === 0) {
+                await client.query("ROLLBACK");
+                res.status(409).json({ message: "The booking has no confirmed pricing snapshot." });
+                return;
+            }
+            const totalPaidResult = await client.query(
+                `SELECT COALESCE(SUM(amount), 0) AS total_paid
+                 FROM payments WHERE booking_id = $1 AND UPPER(payment_status) = $2`,
+                [booking_id, paymentStatus],
+            );
+            const settlementPaidResult = await client.query(
+                `SELECT COALESCE(SUM(amount), 0) AS settlement_paid
+                 FROM payments
+                 WHERE booking_id = $1
+                   AND UPPER(payment_status) = $2
+                   AND remarks LIKE 'CHECKOUT_SETTLEMENT:%'`,
+                [booking_id, paymentStatus],
+            );
+            const scopePredicate = room_id
+                ? "a.room_id = $2 AND a.bed_id IS NULL"
+                : "a.id = $2";
+            const scopeId = room_id ?? allotment_id;
+            const scopeResult = await client.query(
+                `SELECT COUNT(*)::INTEGER AS scope_count
+                 FROM allotments a
+                 LEFT JOIN check_outs co ON co.allotment_id = a.id
+                 WHERE a.booking_id = $1 AND a.allotment_status = 'ALLOTTED'
+                   AND co.id IS NULL AND (${scopePredicate})`,
+                [booking_id, scopeId],
+            );
+            if (Number(scopeResult.rows[0]?.scope_count ?? 0) === 0) {
+                await client.query("ROLLBACK");
+                res.status(404).json({ message: "No active checked-in unit was found for this checkout." });
+                return;
+            }
+            const remainingResult = await client.query(
+                `SELECT COUNT(*)::INTEGER AS remaining_count
+                 FROM allotments a
+                 LEFT JOIN check_outs co ON co.allotment_id = a.id
+                 WHERE a.booking_id = $1 AND a.allotment_status = 'ALLOTTED'
+                   AND co.id IS NULL
+                   AND NOT (${scopePredicate})`,
+                [booking_id, scopeId],
+            );
+            const isFinalScope = Number(remainingResult.rows[0]?.remaining_count ?? 0) === 0;
+            let delayedCheckoutCharges = 0;
+            if (isFinalScope && checkout_type === "DELAYED_CHECKOUT") {
+                const delayedResult = await client.query(
+                    `SELECT MAX(delayed_rate.hourly_rate) AS hourly_rate,
+                            (b.expected_check_out_date + TIME '${BOOKING_CHECK_OUT_TIME}')
+                              AT TIME ZONE '${BOOKING_TIME_ZONE}' AS expected_checkout_at,
+                            CURRENT_TIMESTAMP AS checkout_at
+                     FROM allotments a
+                     INNER JOIN bookings b ON b.id = a.booking_id
+                     INNER JOIN rooms r ON r.id = a.room_id
+                     INNER JOIN room_categories rc ON rc.id = r.category_id
+                     LEFT JOIN delayed_checkout_rate_cards delayed_rate
+                       ON delayed_rate.rate_category = CASE
+                         WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_'))
+                                IN ('DM', 'DORMITORY', 'HALL')
+                           OR UPPER(rc.category_name) LIKE '%DORMITORY%' THEN 'DM_BED'
+                         WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) LIKE '%VIP%' THEN 'VIP'
+                         WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) IN ('NAC','NON_AC') THEN 'NAC'
+                         WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) = 'AC' THEN 'AC'
+                       END
+                     WHERE a.booking_id = $1 AND a.allotment_status = 'ALLOTTED'
+                       AND (${scopePredicate})
+                     GROUP BY b.expected_check_out_date`,
+                    [booking_id, scopeId],
+                );
+                for (const row of delayedResult.rows) {
+                    const fine = calculateDelayedCheckoutFine(
+                        row.expected_checkout_at, row.checkout_at, Number(row.hourly_rate),
+                    );
+                    delayedCheckoutCharges += fine.amount;
+                }
+            }
+            const originalAmount = Number(bookingResult.rows[0].total_amount);
+            const totalPaid = Number(totalPaidResult.rows[0].total_paid);
+            const settlementPaid = Number(settlementPaidResult.rows[0].settlement_paid);
+            const originalPaid = Math.max(0, roundCheckoutMoney(totalPaid - settlementPaid));
+            const quote = calculateCheckoutSettlement(
+                originalAmount,
+                originalPaid,
+                settlementPaid,
+                isFinalScope ? delayedCheckoutCharges : 0,
+                bookingResult.rows[0].is_credit_memo === true,
+            );
+            await client.query("COMMIT");
+            res.json({ quote });
+        } catch (error) {
+            await client.query("ROLLBACK");
+            console.error("Checkout settlement quote failed:", error);
+            res.status(500).json({ message: error instanceof Error ? error.message : "Unable to calculate checkout charges." });
+        } finally {
+            client.release();
+        }
+    },
+);
+
+router.post(
+    "/settlement/payment",
+    async (req: Request, res: Response): Promise<void> => {
+        const {
+            booking_id, room_id, allotment_id, checkout_type,
+            additional_person_count = 0, other_relation_count = 0,
+            amount, payment_method, transaction_number, cheque_date,
+        } = req.body;
+        const received_by = req.authUser?.id;
+        const idempotencyKey = req.get("Idempotency-Key");
+        if (!booking_id || !received_by || !idempotencyKey ||
+            !/^[0-9a-f]{8}-[0-9a-f-]{27,36}$/i.test(idempotencyKey) ||
+            !["CASH", "ONLINE", "UPI", "CHEQUE"].includes(payment_method)) {
+            res.status(400).json({ message: "Payment details and an idempotency key are required." });
+            return;
+        }
+        if (payment_method !== "CASH" && !String(transaction_number || "").trim()) {
+            res.status(400).json({ message: "Transaction/reference number is required." });
+            return;
+        }
+        if (payment_method === "CHEQUE" && !/^\d{4}-\d{2}-\d{2}$/.test(cheque_date || "")) {
+            res.status(400).json({ message: "A valid cheque date is required." });
+            return;
+        }
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [idempotencyKey]);
+            await client.query("SELECT id FROM bookings WHERE id = $1 FOR UPDATE", [booking_id]);
+            const replay = await client.query(
+                `SELECT sp.payment_id, sp.amount
+                 FROM checkout_settlement_payments sp
+                 WHERE sp.idempotency_key = $1`,
+                [idempotencyKey],
+            );
+            if (replay.rowCount && replay.rows[0]) {
+                await client.query("COMMIT");
+                res.json({ success: true, replayed: true, payment_id: replay.rows[0].payment_id, amount: replay.rows[0].amount });
+                return;
+            }
+            const status = await getSuccessfulPaymentStatus(client);
+            const pricingResult = await client.query(
+                `SELECT bp.total_amount, COALESCE(bp.guest_type, 'ESM') AS guest_type,
+                        EXISTS (
+                            SELECT 1 FROM credit_memo_settlements memo
+                            WHERE memo.booking_id = bp.booking_id
+                              AND memo.original_amount = bp.total_amount
+                        ) AS is_credit_memo
+                 FROM booking_pricing bp WHERE bp.booking_id = $1`,
+                [booking_id],
+            );
+            if (pricingResult.rowCount === 0) {
+                await client.query("ROLLBACK");
+                res.status(409).json({ success: false, message: "The booking has no confirmed pricing snapshot." });
+                return;
+            }
+            const paidResult = await client.query(
+                `SELECT
+                   COALESCE(SUM(amount) FILTER (WHERE UPPER(payment_status) = $2), 0) AS total_paid,
+                   COALESCE(SUM(amount) FILTER (WHERE UPPER(payment_status) = $2 AND remarks LIKE 'CHECKOUT_SETTLEMENT:%'), 0) AS settlement_paid
+                 FROM payments WHERE booking_id = $1`,
+                [booking_id, status],
+            );
+            const scopePredicate = room_id
+                ? "a.room_id = $2 AND a.bed_id IS NULL"
+                : "a.id = $2";
+            const scopeId = room_id ?? allotment_id;
+            const remainingResult = await client.query(
+                `SELECT COUNT(*)::INTEGER AS remaining_count
+                 FROM allotments a
+                 LEFT JOIN check_outs co ON co.allotment_id = a.id
+                 WHERE a.booking_id = $1 AND a.allotment_status = 'ALLOTTED'
+                   AND co.id IS NULL AND NOT (${scopePredicate})`,
+                [booking_id, scopeId],
+            );
+            const isFinalScope = Number(remainingResult.rows[0]?.remaining_count ?? 0) === 0;
+            const totalPaid = Number(paidResult.rows[0].total_paid);
+            const settlementPaid = Number(paidResult.rows[0].settlement_paid);
+            const originalPaid = Math.max(0, roundCheckoutMoney(totalPaid - settlementPaid));
+            const quote = await getCheckoutSettlementDue(client, {
+                bookingId: booking_id,
+                isFinalScope,
+                checkoutType: checkout_type,
+                roomId: room_id,
+                allotmentId: allotment_id,
+                additionalPersonCount: 0,
+                otherRelationCount: 0,
+            }) ?? calculateCheckoutSettlement(
+                Number(pricingResult.rows[0].total_amount),
+                originalPaid,
+                settlementPaid,
+                0,
+                pricingResult.rows[0].is_credit_memo === true,
+            );
+            const roundedAmount = roundCheckoutMoney(Number(amount));
+            if (!Number.isFinite(roundedAmount) || roundedAmount <= 0 ||
+                Math.abs(roundedAmount - quote.amount_due) > 0.01) {
+                await client.query("ROLLBACK");
+                res.status(409).json({ message: "The outstanding amount changed. Recalculate charges before payment." });
+                return;
+            }
+            const paymentResult = await client.query(
+                `INSERT INTO payments (
+                    booking_id, amount, payment_method, transaction_number,
+                    payment_date, cheque_date, payment_status, remarks, received_by
+                 ) VALUES ($1,$2,$3,$4,CURRENT_DATE,$5,$6,$7,$8)
+                 RETURNING id, amount`,
+                [
+                    booking_id, roundedAmount, payment_method,
+                    payment_method === "CASH" ? null : String(transaction_number).trim(),
+                    payment_method === "CHEQUE" ? cheque_date : null,
+                    status,
+                    `CHECKOUT_SETTLEMENT:${booking_id}:${room_id ?? allotment_id}`,
+                    received_by,
+                ],
+            );
+            await client.query(
+                `INSERT INTO checkout_settlement_payments (
+                    idempotency_key, booking_id, scope_type, scope_id, payment_id, amount,
+                    room_id, bed_id, charge_type
+                 ) VALUES (
+                    $1,$2,$3,$4,$5,$6,
+                    CASE WHEN $3 = 'ROOM' THEN $4 ELSE (SELECT room_id FROM allotments WHERE id = $4) END,
+                    CASE WHEN $3 = 'ALLOTMENT' THEN (SELECT bed_id FROM allotments WHERE id = $4) ELSE NULL END,
+                    'LATE_CHECKOUT'
+                 )`,
+                [
+                    idempotencyKey, booking_id, room_id ? "ROOM" : "ALLOTMENT",
+                    room_id ?? allotment_id, paymentResult.rows[0].id, roundedAmount,
+                ],
+            );
+            await client.query("COMMIT");
+            res.status(201).json({ success: true, replayed: false, payment_id: paymentResult.rows[0].id, amount: roundedAmount });
+        } catch (error) {
+            await client.query("ROLLBACK");
+            console.error("Checkout settlement payment failed:", error);
+            res.status(500).json({ success: false, message: error instanceof Error ? error.message : "Payment collection failed." });
+        } finally {
+            client.release();
+        }
+    },
+);
+
+router.post(
     "/room",
     async (req: Request, res: Response): Promise<void> => {
         const {
@@ -353,6 +740,8 @@ router.post(
             checkout_type,
             skip_refund,
             remarks,
+            additional_person_count = 0,
+            other_relation_count = 0,
         } = req.body;
         const checked_out_by = req.authUser?.id;
 
@@ -581,6 +970,24 @@ router.post(
                 }
             }
 
+            const settlement = await getCheckoutSettlementDue(client, {
+                bookingId: booking_id,
+                isFinalScope: isFinalBookingCheckout,
+                checkoutType: checkout_type,
+                roomId: room_id,
+                additionalPersonCount: Number(additional_person_count || 0),
+                otherRelationCount: Number(other_relation_count || 0),
+            });
+            if (settlement && settlement.amount_due > 0) {
+                await client.query("ROLLBACK");
+                res.status(409).json({
+                    message: "Collect the outstanding checkout balance before completing checkout.",
+                    requires_settlement_payment: true,
+                    amount_due: settlement.amount_due,
+                });
+                return;
+            }
+
             const userResult = await client.query(
                 "SELECT id FROM users WHERE id = $1 AND is_active = TRUE",
                 [checked_out_by]
@@ -750,6 +1157,8 @@ router.post(
             checkout_type,
             skip_refund,
             remarks,
+            additional_person_count = 0,
+            other_relation_count = 0,
         } = req.body;
         const checked_out_by = req.authUser?.id;
 
@@ -1086,6 +1495,24 @@ router.post(
 
                     return;
                 }
+            }
+
+            const settlement = await getCheckoutSettlementDue(client, {
+                bookingId: booking_id,
+                isFinalScope: isFinalBookingCheckout,
+                checkoutType: checkout_type,
+                allotmentId: allotment_id,
+                additionalPersonCount: Number(additional_person_count || 0),
+                otherRelationCount: Number(other_relation_count || 0),
+            });
+            if (settlement && settlement.amount_due > 0) {
+                await client.query("ROLLBACK");
+                res.status(409).json({
+                    message: "Collect the outstanding checkout balance before completing checkout.",
+                    requires_settlement_payment: true,
+                    amount_due: settlement.amount_due,
+                });
+                return;
             }
 
             /*

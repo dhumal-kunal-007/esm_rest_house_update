@@ -59,6 +59,26 @@ const getBillPaymentSummary = async (
         ),
         0
       ) AS total_paid,
+      COALESCE(
+        SUM(amount) FILTER (
+          WHERE UPPER(payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
+            AND NOT EXISTS (
+              SELECT 1 FROM checkout_settlement_payments csp
+              WHERE csp.payment_id = payments.id
+            )
+        ),
+        0
+      ) AS original_paid,
+      COALESCE(
+        SUM(amount) FILTER (
+          WHERE UPPER(payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
+            AND EXISTS (
+              SELECT 1 FROM checkout_settlement_payments csp
+              WHERE csp.payment_id = payments.id
+            )
+        ),
+        0
+      ) AS additional_paid,
       STRING_AGG(
         DISTINCT payment_method,
         ', '
@@ -73,6 +93,8 @@ const getBillPaymentSummary = async (
   );
 
   const totalPaid = Number(result.rows[0].total_paid) || 0;
+  const originalPaid = Number(result.rows[0].original_paid) || 0;
+  const additionalPaid = Number(result.rows[0].additional_paid) || 0;
   const paymentStatus =
     billAmount > 0 && totalPaid + 0.01 >= billAmount
       ? "PAID"
@@ -84,6 +106,8 @@ const getBillPaymentSummary = async (
     payment_status: paymentStatus,
     payment_method: result.rows[0].payment_methods ?? null,
     amount_paid: totalPaid,
+    original_amount_paid: originalPaid,
+    additional_amount_paid: additionalPaid,
   };
 };
 

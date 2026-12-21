@@ -128,7 +128,7 @@ function RecentBookings({
       ) : (
         <section className="recent-bookings-grid">
           {bookings.map((booking) => (
-            <article className="recent-booking-card" key={booking.id}>
+            <article className={`recent-booking-card${booking.booking_status === "CANCELLED" ? " cancelled" : ""}`} key={booking.id}>
               <div className="recent-booking-heading">
                 <div>
                   <span>{booking.booking_type} Booking</span>
@@ -168,7 +168,7 @@ function RecentBookings({
                 <button
                   type="button"
                   className="primary-action"
-                  disabled={!booking.resume_step}
+                  disabled={booking.booking_status === "CANCELLED" || !booking.resume_step}
                   title={
                     booking.resume_step
                       ? undefined
@@ -191,7 +191,10 @@ function RecentBookings({
                   Cancel
                 </button>
               </div>
-              {!booking.resume_step && (
+              {booking.booking_status === "CANCELLED" && (
+                <p className="recent-booking-note">Booking Cancelled.</p>
+              )}
+              {booking.booking_status !== "CANCELLED" && !booking.resume_step && (
                 <p className="recent-booking-note">
                   {booking.requires_authority_approval && booking.approval_status === "PENDING"
                     ? "Waiting for authority approval. Refresh this list after approval."

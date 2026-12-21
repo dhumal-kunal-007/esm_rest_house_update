@@ -49,7 +49,8 @@ export interface InvoiceData {
     | "CASH"
     | "ONLINE"
     | "UPI"
-    | "CHEQUE";
+    | "CHEQUE"
+    | "CREDIT_MEMO";
 
   transactionNumber: string;
 
@@ -88,7 +89,8 @@ interface InvoiceProps {
     | "CASH"
     | "ONLINE"
     | "UPI"
-    | "CHEQUE";
+    | "CHEQUE"
+    | "CREDIT_MEMO";
 
   transactionNumber?: string;
 
@@ -750,6 +752,8 @@ function Invoice({
       : paymentMethod ===
         "UPI"
       ? "UPI"
+      : paymentMethod === "CREDIT_MEMO"
+      ? tr("Credit Memo", "क्रेडिट मेमो")
       : tr(
           "Cheque",
           "धनादेश"

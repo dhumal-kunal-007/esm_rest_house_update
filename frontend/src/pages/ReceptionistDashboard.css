@@ -76,6 +76,8 @@
     gap: 6px;
   }
   .receptionist-room-checkout-layout .receptionist-check-in-details { gap: 6px 12px; margin-top: 6px; }
+  .receptionist-room-checkout-layout .checkout-settlement-step { gap: 5px; }
+  .receptionist-room-checkout-layout .checkout-settlement-summary { gap: 3px 10px; padding: 5px; }
 }
 
 .receptionist-static-dashboard.receptionist-applicant-screen {
@@ -667,7 +669,8 @@
     }
     .receptionist-occupant-table:has(.receptionist-remove-guest) { --dm-remove-width: 24px; }
     .receptionist-occupant-row :is(input, select) { height: min(3.2vh, 30px); font-size: var(--dm-text); }
-    .receptionist-occupant-document button { height: clamp(20px, 2.8vh, 26px); min-width: 26px; letter-spacing: normal; }
+    .receptionist-occupant-document button { height: clamp(20px, 2.8vh, 26px); min-width: 26px; letter-spacing: normal; flex-shrink: 0; }
+    .receptionist-occupant-document .booking-scan-button { min-width: 38px; }
     .receptionist-occupant-document .receptionist-document-icon { width: 27px; }
 
     > .receptionist-payment-panel {
@@ -1099,7 +1102,7 @@
     align-content: stretch;
   }
   .receptionist-static-dashboard.receptionist-applicant-screen.receptionist-dm-booking .receptionist-occupant-row.has-bed {
-    grid-template-columns: 42px 44px 61px minmax(64px, 0.85fr) minmax(75px, 1.2fr) 42px minmax(58px, .7fr) minmax(75px, 1fr) minmax(75px, 1fr) 78px minmax(84px, 1fr);
+    grid-template-columns: 42px 44px 61px minmax(64px, 0.85fr) minmax(75px, 1.2fr) 42px minmax(58px, .7fr) minmax(75px, 1fr) minmax(75px, 1fr) minmax(100px, max-content) max-content;
     gap: 4px;
     padding: 1px;
     min-width: 0;
@@ -1154,6 +1157,60 @@
 .receptionist-datetime-time select[aria-invalid="true"] { border-color: #c62828; }
 .receptionist-datetime-apply { height: 34px; border: 0; border-radius: 5px; background: #355d3b; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
 .receptionist-datetime-apply:disabled { opacity: .5; cursor: not-allowed; }
+
+.receptionist-room-checkout-range {
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(8px, 1vw, 14px);
+}
+.receptionist-room-checkout-range > div {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 56px;
+  padding: 9px 12px;
+}
+.receptionist-room-checkout-range strong {
+  font-size: clamp(12px, 1vw, 15px);
+}
+
+.receptionist-static-dashboard.receptionist-room-checkout-dashboard {
+  --receptionist-controls-height: 200px;
+}
+.receptionist-room-checkout-controls {
+  height: 84px;
+  flex: 0 0 84px;
+}
+.receptionist-room-checkout-controls .receptionist-room-card-grid {
+  height: 100%;
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  grid-template-rows: none;
+  grid-auto-rows: 36px;
+  gap: 5px;
+  align-content: start;
+  overflow-y: auto;
+}
+.receptionist-room-checkout-controls .receptionist-room-card {
+  padding: 4px 6px;
+  font-size: 13px;
+}
+.receptionist-room-checkout-controls .receptionist-room-card.checkout-overdue .receptionist-room-card-number {
+  font-size: 11px;
+}
+.receptionist-room-checkout-controls .receptionist-room-card-overdue-label {
+  font-size: 9px;
+}
+.receptionist-room-checkout-controls .receptionist-room-state {
+  height: 100%;
+  min-height: 84px;
+  padding: 9px 12px;
+}
+.receptionist-room-checkout-controls .receptionist-room-state span {
+  font-size: 12px;
+}
+.receptionist-room-checkout-controls .receptionist-room-state strong {
+  font-size: 15px;
+}
 
 @media screen {
   .receptionist-static-dashboard.receptionist-applicant-screen.receptionist-dm-booking {

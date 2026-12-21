@@ -41,6 +41,81 @@ const isUuid = (value: string): boolean =>
 const isRefundManager = (req: Request): boolean =>
   ["ADMIN", "RECEPTIONIST"].includes(String(req.authUser?.role ?? "").toUpperCase());
 
+router.get("/log", async (req: Request, res: Response) => {
+  if (!isRefundManager(req)) {
+    return res.status(403).json({ success: false, message: "Refund access is not allowed." });
+  }
+  try {
+    const result = await pool.query(
+      `
+      SELECT
+        refund.id,
+        booking.booking_reference,
+        COALESCE(NULLIF(member.full_name, ''), cancellation.booking_person_name, '') AS booking_person_name,
+        CASE WHEN cancellation.id IS NOT NULL THEN 'CANCELLATION' ELSE 'REFUND' END AS entry_type,
+        COALESCE(accommodation.accommodation_type,
+          CASE WHEN cancellation.room_details ILIKE '%DM%' OR cancellation.room_details ILIKE '%bed%'
+            THEN 'DM' ELSE 'ROOM' END) AS accommodation_type,
+        COALESCE(accommodation.accommodation_details, cancellation.room_details, 'Not recorded') AS accommodation_details,
+        COALESCE(accommodation.guest_names, '') AS guest_names,
+        refund.original_amount,
+        refund.deduction_amount,
+        refund.refund_amount,
+        COALESCE(cancellation.cancellation_reason, refund.refund_reason) AS refund_reason,
+        CASE
+          WHEN cancellation.id IS NULL THEN refund.refund_status
+          WHEN UPPER(refund.refund_status) = 'PROCESSED' THEN 'PROCESSED'
+          WHEN UPPER(refund.refund_status) = 'CANCELLED' THEN 'FAILED'
+          ELSE cancellation.refund_status
+        END AS refund_status,
+        COALESCE(refund.processed_at, cancellation.cancelled_at) AS entry_date,
+        memo.memo_number
+      FROM refunds refund
+      INNER JOIN bookings booking ON booking.id = refund.booking_id
+      LEFT JOIN booking_service_members member ON member.booking_id = booking.id
+      LEFT JOIN booking_cancellations cancellation ON cancellation.refund_id = refund.id
+      LEFT JOIN LATERAL (
+        SELECT
+          CASE WHEN COUNT(*) = 0 THEN NULL
+            WHEN BOOL_OR(
+              allocation.bed_id IS NOT NULL OR UPPER(COALESCE(category.category_name, '')) IN ('DM', 'DORMITORY', 'HALL')
+            ) THEN 'DM' ELSE 'ROOM' END AS accommodation_type,
+          STRING_AGG(DISTINCT CASE
+            WHEN allocation.bed_id IS NOT NULL OR UPPER(COALESCE(category.category_name, '')) IN ('DM', 'DORMITORY', 'HALL')
+              THEN CONCAT('DM ', room.room_number, CASE WHEN bed.bed_number IS NULL THEN '' ELSE CONCAT(' · Bed ', bed.bed_number) END)
+            ELSE CONCAT('Room ', room.room_number)
+          END, ', ') AS accommodation_details,
+          STRING_AGG(DISTINCT guest.guest_name, ', ') AS guest_names
+        FROM allotments allocation
+        INNER JOIN rooms room ON room.id = allocation.room_id
+        LEFT JOIN room_categories category ON category.id = room.category_id
+        LEFT JOIN beds bed ON bed.id = allocation.bed_id
+        LEFT JOIN guests guest ON guest.id = allocation.guest_id
+        WHERE allocation.booking_id = booking.id
+      ) accommodation ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT memo_number
+        FROM refund_memos
+        WHERE refund_id = refund.id
+        ORDER BY created_at DESC
+        LIMIT 1
+      ) memo ON TRUE
+      WHERE (
+        (UPPER(refund.refund_status) = 'PROCESSED'
+          AND refund.processed_at IS NOT NULL
+          AND memo.memo_number IS NOT NULL)
+        OR (cancellation.id IS NOT NULL AND cancellation.refund_amount > 0)
+      )
+      ORDER BY COALESCE(refund.processed_at, cancellation.cancelled_at) DESC, refund.id
+      `,
+    );
+    return res.json({ success: true, refunds: result.rows });
+  } catch (error) {
+    console.error("Get processed refund log error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load processed refund log." });
+  }
+});
+
 const parseRefundPayload = (value: unknown): Record<string, unknown> | null => {
   if (typeof value !== "string") return null;
   try {
@@ -292,7 +367,9 @@ router.post("/pre-checkout", parsePreCheckoutUpload, async (req: Request, res: R
       ],
     );
     const refund = refundResult.rows[0];
-    const memoNumber = createPreCheckoutMemoNumber(bookingId, refund.id, new Date());
+    const memoNumber = isFinalBookingReference(booking.booking_reference)
+      ? `RM_${booking.booking_reference}`
+      : createPreCheckoutMemoNumber(bookingId, refund.id, new Date());
     const memoResult = await client.query(
       `
       INSERT INTO refund_memos (refund_id, memo_number, memo_date, amount, generated_by, remarks)
@@ -986,7 +1063,7 @@ router.post(
       }
       const reference = booking.rows[0]?.booking_reference;
       const usesBookingReference = isFinalBookingReference(reference);
-      const memo_number = usesBookingReference ? reference : requestedMemoNumber;
+      const memo_number = usesBookingReference ? `RM_${reference}` : requestedMemoNumber;
 
       const refundResult =
         await client.query(

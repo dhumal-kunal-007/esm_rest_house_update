@@ -109,9 +109,16 @@ export const getBookingAuditSnapshot = async (
 ): Promise<BookingAuditSnapshot | null> => {
   if (!isAuditUuid(bookingId)) return null;
   const result = await db.query<BookingAuditSnapshot>(
-    `SELECT booking_reference, booking_person_name, check_in_date::text,
-            expected_check_out_date::text, booking_status, approval_status
-       FROM public.bookings WHERE id = $1`,
+    `SELECT booking.booking_reference,
+            member.full_name AS booking_person_name,
+            booking.check_in_date::text,
+            booking.expected_check_out_date::text,
+            booking.booking_status,
+            booking.approval_status
+       FROM public.bookings booking
+       LEFT JOIN public.booking_service_members member
+         ON member.booking_id = booking.id
+       WHERE booking.id = $1`,
     [bookingId],
   );
   return result.rows[0] ?? null;

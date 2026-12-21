@@ -2122,6 +2122,69 @@
   color: #59675a;
 }
 
+.checkout-settlement-step,
+.receptionist-checkout-extra-charges {
+  display: grid;
+  gap: 8px;
+  flex: 1 1 100%;
+}
+
+.receptionist-checkout-extra-charges {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.receptionist-checkout-extra-charges label,
+.checkout-settlement-fields label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.receptionist-checkout-extra-charges input,
+.checkout-settlement-fields input,
+.checkout-settlement-fields select {
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: white;
+}
+
+.checkout-settlement-step h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.checkout-settlement-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  padding: 8px;
+  border: 1px solid #dbe3ec;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 12px;
+}
+
+.checkout-settlement-summary span {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.checkout-settlement-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.checkout-settlement-step > p {
+  margin: 0;
+}
+
 .receptionist-checkout-bill-recovery {
   position: fixed;
   right: 20px;
@@ -2502,6 +2565,16 @@
   border: 1px solid #d5ddd2;
   border-radius: 10px;
   background: #ffffff;
+}
+
+.recent-booking-card.cancelled {
+  border-color: #e7aaa5;
+  background: #fff9f8;
+  opacity: 0.78;
+}
+
+.recent-booking-card.cancelled .recent-booking-heading strong {
+  color: #a3312c;
 }
 
 .recent-booking-heading {
@@ -21937,6 +22010,11 @@ input[type="datetime-local"] {
 
 .daily-report-grand-total span {
   font-weight: 800;
+}
+
+.daily-report-grand-total.collection-breakdown .collection-breakdown-separator {
+  display: inline-block;
+  margin: 0 0.65em;
 }
 
 .daily-report-signoff {

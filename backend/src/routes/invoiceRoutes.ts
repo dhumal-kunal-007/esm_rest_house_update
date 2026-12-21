@@ -367,7 +367,7 @@ router.post(
         !Number.isFinite(
           paymentAmount
         ) ||
-        paymentAmount <= 0
+        (payment.payment_method !== "CREDIT_MEMO" && paymentAmount <= 0)
       ) {
         throw new Error(
           "Recorded payment amount is invalid."
@@ -375,8 +375,8 @@ router.post(
       }
 
       if (
-        invoiceAmount >
-        paymentAmount
+        payment.payment_method !== "CREDIT_MEMO" &&
+        invoiceAmount > paymentAmount
       ) {
         throw new Error(
           "Invoice amount cannot be greater than the recorded payment amount."

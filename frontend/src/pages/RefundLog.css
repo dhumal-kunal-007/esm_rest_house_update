@@ -1,0 +1,17 @@
+.refund-log-screen { display: flex; flex-direction: column; gap: 12px; }
+.refund-log-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.refund-log-filters button {
+  padding: 8px 16px;
+  border: 1px solid #355d3b;
+  border-radius: 6px;
+  background: white;
+  color: #355d3b;
+  font-weight: 700;
+  cursor: pointer;
+}
+.refund-log-filters button[aria-pressed="true"] { background: #355d3b; color: white; }
+.refund-log-table-wrap { overflow: auto; border: 1px solid #d5dfd1; border-radius: 8px; background: white; }
+.refund-log-table { width: 100%; border-collapse: collapse; min-width: 1050px; }
+.refund-log-table th, .refund-log-table td { padding: 9px 10px; border-bottom: 1px solid #e1e8de; text-align: left; vertical-align: top; }
+.refund-log-table th { position: sticky; top: 0; background: #eff5ed; color: #355d3b; white-space: nowrap; }
+.refund-log-table td:nth-child(6), .refund-log-table td:nth-child(7), .refund-log-table td:nth-child(8) { white-space: nowrap; }

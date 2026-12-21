@@ -11,6 +11,7 @@ type AllotmentFixture = {
   booking_reference: string;
   check_in_date: string;
   expected_check_out_date: string;
+  has_active_check_in?: boolean;
 };
 
 function createClient(
@@ -44,10 +45,12 @@ function createClient(
               booking_reference,
               check_in_date,
               expected_check_out_date,
+              has_active_check_in,
             }) => ({
               booking_reference,
               check_in_date,
               expected_check_out_date,
+              has_active_check_in: has_active_check_in ?? false,
             })
           ),
       };
@@ -150,4 +153,73 @@ test("a same-day allotment blocks another same-day reservation", async () => {
 
   assert.equal(conflict.conflict, true);
   assert.equal(conflict.bookingReference, "ESM-2026-00005");
+});
+
+test("another bed's overlapping allotment does not block the selected bed", async () => {
+  const conflict = await checkBedDateConflict(
+    createClient("dm-room", [
+      {
+        room_id: "dm-room",
+        bed_id: "another-bed",
+        booking_id: "existing-booking",
+        allotment_status: "ALLOTTED",
+        booking_status: "CONFIRMED",
+        booking_reference: "ESM-2026-00004",
+        ...stay,
+      },
+    ]),
+    "dm-bed",
+    "new-booking",
+    "2026-10-15",
+    "2026-10-16"
+  );
+
+  assert.deepEqual(conflict, { conflict: false });
+});
+
+test("a released bed allotment no longer blocks a future booking", async () => {
+  const conflict = await checkBedDateConflict(
+    createClient("dm-room", [
+      {
+        room_id: "dm-room",
+        bed_id: "dm-bed",
+        booking_id: "existing-booking",
+        allotment_status: "RELEASED",
+        booking_status: "CHECKED_OUT",
+        booking_reference: "ESM-2026-00004",
+        ...stay,
+      },
+    ]),
+    "dm-bed",
+    "new-booking",
+    "2026-10-15",
+    "2026-10-16"
+  );
+
+  assert.deepEqual(conflict, { conflict: false });
+});
+
+test("a checked-in bed remains occupied after its expected checkout until actually checked out", async () => {
+  const conflict = await checkBedDateConflict(
+    createClient("dm-room", [
+      {
+        room_id: "dm-room",
+        bed_id: "dm-bed",
+        booking_id: "existing-booking",
+        allotment_status: "ALLOTTED",
+        booking_status: "CHECKED_IN",
+        booking_reference: "ESM-2026-00006",
+        check_in_date: "2026-12-15",
+        expected_check_out_date: "2026-12-16",
+        has_active_check_in: true,
+      },
+    ]),
+    "dm-bed",
+    "new-booking",
+    "2026-12-19",
+    "2026-12-20"
+  );
+
+  assert.equal(conflict.conflict, true);
+  assert.equal(conflict.bookingReference, "ESM-2026-00006");
 });

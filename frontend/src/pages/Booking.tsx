@@ -8,6 +8,7 @@ import { apiFetch } from "../api";
 import BookingDocumentScan from "../components/BookingDocumentScan";
 import CheckIn from "./CheckIn";
 import CheckOut from "./CheckOut";
+import { calculateAccommodationDays } from "../stayTimes";
 
 import type {
   AccommodationCategory,
@@ -108,7 +109,7 @@ export interface DirectBookingDetails {
   guestTypesByIndex?: Array<DirectBookingDetails["guestType"]>;
   roomIdsByIndex?: string[];
   permissionTakenFrom?: string;
-  paymentMethod: "CASH" | "UPI" | "CHEQUE";
+  paymentMethod: "CASH" | "UPI" | "CHEQUE" | "CREDIT_MEMO";
   cashAmountReceived?: number;
   chequeDate?: string;
   invoiceType?: "CASH_MEMO" | "CREDIT_MEMO";
@@ -950,15 +951,7 @@ function Booking({
   const selectedDirectRoom = directRooms.find(
     (room) => room.id === directRoomId
   ) ?? null;
-  const directStayDays = Math.max(
-    1,
-    Math.ceil(
-      (
-        new Date(`${getDatePart(checkOut)}T12:00:00`).getTime() -
-        new Date(`${getDatePart(checkIn)}T12:00:00`).getTime()
-      ) / 86_400_000
-    )
-  );
+  const directStayDays = calculateAccommodationDays(checkIn, checkOut);
   const directRate = selectedDirectRoom
     ? Number(
         directGuestType === "ESM"
@@ -1306,6 +1299,21 @@ function Booking({
     );
   };
 
+  const handleCheckInTimeChange = (value: string) => {
+    const checkoutFollowsCheckIn = checkOutTime === checkInTime;
+    setCheckInTime(value);
+    if (value && checkIn) {
+      setCheckIn(createDateTime(getDatePart(checkIn), value));
+    }
+    if (checkoutFollowsCheckIn) {
+      setCheckOutTime(value);
+      if (value && checkOut) {
+        setCheckOut(createDateTime(getDatePart(checkOut), value));
+        setCheckOutError("");
+      }
+    }
+  };
+
   /* =================================
      CHECK-IN DATE CHANGE
   ================================== */
@@ -1396,6 +1404,17 @@ function Booking({
         tr(
           "Check-out date cannot be before check-in date.",
           "चेक-आउटची तारीख चेक-इनच्या तारखेच्या आधीची असू शकत नाही."
+        )
+      );
+      return;
+    }
+
+    if (selectedValue && checkIn && calculateAccommodationDays(checkIn, selectedValue) === 0) {
+      setCheckOut(selectedValue);
+      setCheckOutError(
+        tr(
+          "Check-out time must be after check-in time.",
+          "चेक-आउटची वेळ चेक-इनच्या वेळेनंतर असली पाहिजे."
         )
       );
       return;
@@ -1552,6 +1571,16 @@ function Booking({
       return false;
     }
 
+    if (calculateAccommodationDays(checkIn, checkOut) === 0) {
+      showValidationMessage(
+        tr(
+          "Check-out time must be after check-in time.",
+          "चेक-आउटची वेळ चेक-इनच्या वेळेनंतर असली पाहिजे."
+        )
+      );
+      return false;
+    }
+
     if (receptionistDirect) {
       if (!serviceman.applicantType) {
         showValidationMessage(
@@ -1610,6 +1639,7 @@ function Booking({
         return false;
       }
       if (
+        directPaymentMethod !== "CREDIT_MEMO" &&
         !directPaymentReceived
       ) {
         showValidationMessage(
@@ -1618,6 +1648,7 @@ function Booking({
         return false;
       }
       if (
+        directPaymentMethod !== "CREDIT_MEMO" &&
         directPaymentMethod !== "CASH" &&
         !directTransactionNumber.trim()
       ) {
@@ -2421,12 +2452,7 @@ function Booking({
               <input
                 type="time"
                 value={checkInTime}
-                onChange={(event) => {
-                  setCheckInTime(event.target.value);
-                  if (event.target.value && checkIn) {
-                    setCheckIn(createDateTime(getDatePart(checkIn), event.target.value));
-                  }
-                }}
+                onChange={(event) => handleCheckInTimeChange(event.target.value)}
               />
             </label>
             <label className="form-field">
@@ -2578,19 +2604,27 @@ function Booking({
                 <option value="CASH">{tr("Cash", "रोख")}</option>
                 <option value="UPI">UPI</option>
                 <option value="CHEQUE">{tr("Cheque", "धनादेश")}</option>
+                <option value="CREDIT_MEMO">{tr("Credit Memo", "क्रेडिट मेमो")}</option>
               </select>
             </label>
-            <label className="form-field">
-              {tr("Payment Received", "पेमेंट प्राप्त")}
-              <select
-                value={directPaymentReceived ? "YES" : "NO"}
-                onChange={(event) => setDirectPaymentReceived(event.target.value === "YES")}
-              >
-                <option value="YES">{tr("Yes", "होय")}</option>
-                <option value="NO">{tr("No", "नाही")}</option>
-              </select>
-            </label>
-            {directPaymentMethod !== "CASH" && (
+            {directPaymentMethod === "CREDIT_MEMO" ? (
+              <div className="receptionist-summary-tile">
+                <span>{tr("Amount Paid", "भरलेली रक्कम")}</span>
+                <strong>₹0.00 · {tr("Outstanding Credit Memo", "क्रेडिट मेमो बाकी")}</strong>
+              </div>
+            ) : (
+              <label className="form-field">
+                {tr("Payment Received", "पेमेंट प्राप्त")}
+                <select
+                  value={directPaymentReceived ? "YES" : "NO"}
+                  onChange={(event) => setDirectPaymentReceived(event.target.value === "YES")}
+                >
+                  <option value="YES">{tr("Yes", "होय")}</option>
+                  <option value="NO">{tr("No", "नाही")}</option>
+                </select>
+              </label>
+            )}
+            {directPaymentMethod !== "CASH" && directPaymentMethod !== "CREDIT_MEMO" && (
               <label className="form-field">
                 {tr("Transaction / Cheque No. *", "व्यवहार / धनादेश क्रमांक *")}
                 <input
@@ -3801,13 +3835,7 @@ function Booking({
             <input
               type="time"
               value={checkInTime}
-              onChange={(event) => {
-                const value = event.target.value;
-                setCheckInTime(value);
-                if (value && checkIn) {
-                  setCheckIn(createDateTime(getDatePart(checkIn), value));
-                }
-              }}
+              onChange={(event) => handleCheckInTimeChange(event.target.value)}
               required
             />
             {checkInError && (

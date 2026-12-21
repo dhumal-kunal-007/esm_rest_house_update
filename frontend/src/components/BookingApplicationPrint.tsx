@@ -32,7 +32,7 @@ interface ApplicationProps {
 }
 
 const categories = { ESM: "Ex-Serviceman", SERVING: "Serving", CIVILIAN: "Civilian" };
-const paymentMethods = { CASH: "Cash", UPI: "UPI", CHEQUE: "Cheque" };
+const paymentMethods = { CASH: "Cash", UPI: "UPI", CHEQUE: "Cheque", CREDIT_MEMO: "Credit Memo" };
 const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
 const money = (value: number) => Number.isFinite(value) && value > 0 ? currency.format(value) : "—";
 const readable = (value: string) => value ? value[0] + value.slice(1).toLowerCase() : "—";

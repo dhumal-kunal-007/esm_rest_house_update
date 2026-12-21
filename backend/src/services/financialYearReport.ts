@@ -26,6 +26,15 @@ export interface FinancialYearMonth {
   cash: string;
   online: string;
   cheque: string;
+  regularCash: string;
+  regularOnline: string;
+  regularCheque: string;
+  regularTotalAmount: string;
+  creditMemoSettlementCash: string;
+  creditMemoSettlementOnline: string;
+  creditMemoSettlementCheque: string;
+  creditMemoSettlementTotal: string;
+  additionalAmount: string;
   totalAmount: string;
   refundAmount: string;
   actualAmount: string;
@@ -44,6 +53,13 @@ interface FinancialYearMovementRow extends QueryResultRow {
   cash: string;
   online: string;
   cheque: string;
+  regular_cash?: string;
+  regular_online?: string;
+  regular_cheque?: string;
+  credit_memo_settlement_cash?: string;
+  credit_memo_settlement_online?: string;
+  credit_memo_settlement_cheque?: string;
+  additional_amount?: string;
   refunds: string;
   unsupported_method_count: number | string;
   unsupported_methods: string[] | null;
@@ -63,6 +79,7 @@ const financialYearMovementsQuery = `
       SUM(p.amount) FILTER (WHERE UPPER(p.payment_method) = 'CASH') AS cash,
       SUM(p.amount) FILTER (WHERE UPPER(p.payment_method) IN ('ONLINE', 'UPI')) AS online,
       SUM(p.amount) FILTER (WHERE UPPER(p.payment_method) = 'CHEQUE') AS cheque,
+      SUM(p.amount) FILTER (WHERE csp.payment_id IS NOT NULL) AS additional_amount,
       COUNT(*) FILTER (
         WHERE COALESCE(UPPER(p.payment_method), '') NOT IN ('CASH', 'ONLINE', 'UPI', 'CHEQUE')
       ) AS unsupported_method_count,
@@ -70,10 +87,21 @@ const financialYearMovementsQuery = `
         WHERE COALESCE(UPPER(p.payment_method), '') NOT IN ('CASH', 'ONLINE', 'UPI', 'CHEQUE')
       ) AS unsupported_methods
     FROM payments p
+    LEFT JOIN checkout_settlement_payments csp ON csp.payment_id = p.id
     WHERE p.payment_date >= $1::DATE
       AND p.payment_date < $2::DATE
       AND UPPER(p.payment_status) = ANY($3::TEXT[])
     GROUP BY DATE_TRUNC('month', p.payment_date)::DATE
+  ),
+  credit_memo_receipts AS (
+    SELECT
+      DATE_TRUNC('month', payment_date)::DATE AS month_start,
+      SUM(amount) FILTER (WHERE UPPER(payment_mode) = 'CASH') AS cash,
+      SUM(amount) FILTER (WHERE UPPER(payment_mode) = 'UPI') AS online,
+      SUM(amount) FILTER (WHERE UPPER(payment_mode) = 'CHEQUE') AS cheque
+    FROM credit_memo_settlement_transactions
+    WHERE payment_date >= $1::DATE AND payment_date < $2::DATE
+    GROUP BY DATE_TRUNC('month', payment_date)::DATE
   ),
   refund_totals AS (
     SELECT
@@ -99,14 +127,22 @@ const financialYearMovementsQuery = `
   )
   SELECT
     months.month_start::TEXT AS month_start,
-    COALESCE(receipts.cash, 0)::TEXT AS cash,
-    COALESCE(receipts.online, 0)::TEXT AS online,
-    COALESCE(receipts.cheque, 0)::TEXT AS cheque,
+    (COALESCE(receipts.cash, 0) + COALESCE(credit_memo_receipts.cash, 0))::TEXT AS cash,
+    (COALESCE(receipts.online, 0) + COALESCE(credit_memo_receipts.online, 0))::TEXT AS online,
+    (COALESCE(receipts.cheque, 0) + COALESCE(credit_memo_receipts.cheque, 0))::TEXT AS cheque,
+    COALESCE(receipts.cash, 0)::TEXT AS regular_cash,
+    COALESCE(receipts.online, 0)::TEXT AS regular_online,
+    COALESCE(receipts.cheque, 0)::TEXT AS regular_cheque,
+    COALESCE(credit_memo_receipts.cash, 0)::TEXT AS credit_memo_settlement_cash,
+    COALESCE(credit_memo_receipts.online, 0)::TEXT AS credit_memo_settlement_online,
+    COALESCE(credit_memo_receipts.cheque, 0)::TEXT AS credit_memo_settlement_cheque,
+    COALESCE(receipts.additional_amount, 0)::TEXT AS additional_amount,
     COALESCE(refund_totals.refunds, 0)::TEXT AS refunds,
     COALESCE(receipts.unsupported_method_count, 0)::INTEGER AS unsupported_method_count,
     COALESCE(receipts.unsupported_methods, ARRAY[]::TEXT[]) AS unsupported_methods
   FROM months
   LEFT JOIN receipts ON receipts.month_start = months.month_start
+  LEFT JOIN credit_memo_receipts ON credit_memo_receipts.month_start = months.month_start
   LEFT JOIN refund_totals ON refund_totals.month_start = months.month_start
   ORDER BY months.month_start
 `;
@@ -188,25 +224,56 @@ export const buildFinancialYearReport = (
     const cash = toMinorUnits(row.cash);
     const online = toMinorUnits(row.online);
     const cheque = toMinorUnits(row.cheque);
+    const regularCash = toMinorUnits(row.regular_cash ?? row.cash);
+    const regularOnline = toMinorUnits(row.regular_online ?? row.online);
+    const regularCheque = toMinorUnits(row.regular_cheque ?? row.cheque);
+    const creditMemoSettlementCash = toMinorUnits(row.credit_memo_settlement_cash ?? "0");
+    const creditMemoSettlementOnline = toMinorUnits(row.credit_memo_settlement_online ?? "0");
+    const creditMemoSettlementCheque = toMinorUnits(row.credit_memo_settlement_cheque ?? "0");
+    const additionalAmount = toMinorUnits(row.additional_amount ?? "0");
     const refundAmount = toMinorUnits(row.refunds);
     const totalAmount = cash + online + cheque;
+    const regularTotalAmount = regularCash + regularOnline + regularCheque;
+    const creditMemoSettlementTotal = creditMemoSettlementCash +
+      creditMemoSettlementOnline + creditMemoSettlementCheque;
     return {
       ...month,
       cash: fromMinorUnits(cash),
       online: fromMinorUnits(online),
       cheque: fromMinorUnits(cheque),
+      regularCash: fromMinorUnits(regularCash),
+      regularOnline: fromMinorUnits(regularOnline),
+      regularCheque: fromMinorUnits(regularCheque),
+      regularTotalAmount: fromMinorUnits(regularTotalAmount),
+      creditMemoSettlementCash: fromMinorUnits(creditMemoSettlementCash),
+      creditMemoSettlementOnline: fromMinorUnits(creditMemoSettlementOnline),
+      creditMemoSettlementCheque: fromMinorUnits(creditMemoSettlementCheque),
+      creditMemoSettlementTotal: fromMinorUnits(creditMemoSettlementTotal),
+      additionalAmount: fromMinorUnits(additionalAmount),
       totalAmount: fromMinorUnits(totalAmount),
       refundAmount: fromMinorUnits(refundAmount),
       actualAmount: fromMinorUnits(totalAmount - refundAmount),
     };
   });
 
-  const sum = (field: "cash" | "online" | "cheque" | "totalAmount" | "refundAmount" | "actualAmount") =>
+  const sum = (field: "cash" | "online" | "cheque" | "regularCash" | "regularOnline" | "regularCheque" |
+    "regularTotalAmount" | "creditMemoSettlementCash" | "creditMemoSettlementOnline" |
+    "creditMemoSettlementCheque" | "creditMemoSettlementTotal" | "additionalAmount" | "totalAmount" |
+    "refundAmount" | "actualAmount") =>
     months.reduce((total, month) => total + toMinorUnits(month[field]), 0n);
   const totals = {
     cash: fromMinorUnits(sum("cash")),
     online: fromMinorUnits(sum("online")),
     cheque: fromMinorUnits(sum("cheque")),
+    regularCash: fromMinorUnits(sum("regularCash")),
+    regularOnline: fromMinorUnits(sum("regularOnline")),
+    regularCheque: fromMinorUnits(sum("regularCheque")),
+    regularTotalAmount: fromMinorUnits(sum("regularTotalAmount")),
+    creditMemoSettlementCash: fromMinorUnits(sum("creditMemoSettlementCash")),
+    creditMemoSettlementOnline: fromMinorUnits(sum("creditMemoSettlementOnline")),
+    creditMemoSettlementCheque: fromMinorUnits(sum("creditMemoSettlementCheque")),
+    creditMemoSettlementTotal: fromMinorUnits(sum("creditMemoSettlementTotal")),
+    additionalAmount: fromMinorUnits(sum("additionalAmount")),
     totalAmount: fromMinorUnits(sum("totalAmount")),
     refundAmount: fromMinorUnits(sum("refundAmount")),
     actualAmount: fromMinorUnits(sum("actualAmount")),

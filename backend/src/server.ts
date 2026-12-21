@@ -30,6 +30,7 @@ import { markInterruptedReceptionistSessions } from "./services/receptionistAudi
 import { startDailyReportScheduler } from "./services/dailyReport.js";
 import addressRoutes from "./routes/addressRoutes.js";
 import receptionistAuditRoutes from "./routes/receptionistAuditRoutes.js";
+import creditMemoSettlementRoutes from "./routes/creditMemoSettlementRoutes.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -88,6 +89,7 @@ app.use("/api/bills", billRoutes);
 app.use("/api/approvals", approvalRoutes);
 app.use("/api/invoices", invoiceRoutes);
 app.use("/api/payments", paymentRoutes);
+app.use("/api/credit-memo-settlements", creditMemoSettlementRoutes);
 app.use("/api/refunds", refundRoutes);
 app.use("/api/users", userRoutes);
 app.use(

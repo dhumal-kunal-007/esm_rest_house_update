@@ -35,6 +35,17 @@ const arrivalTime = (value: unknown) => isBookingTime(value) ? value : BOOKING_C
 const arrivalMessage = (preCheckIn: boolean, time: string) => preCheckIn
   ? `Pre Check-in is available before ${time} IST on the scheduled arrival date.`
   : `Check-in is available from ${time} IST on the scheduled arrival date.`;
+const validCreditMemoBookingSql = (bookingId: "b.id" | "$1") => `
+  EXISTS (
+    SELECT 1
+    FROM credit_memo_settlements memo
+    INNER JOIN booking_pricing pricing ON pricing.booking_id = memo.booking_id
+    WHERE memo.booking_id = ${bookingId}
+      AND memo.original_amount = pricing.total_amount
+      AND NOT EXISTS (SELECT 1 FROM payments WHERE booking_id = memo.booking_id)
+      AND NOT EXISTS (SELECT 1 FROM booking_invoices WHERE booking_id = memo.booking_id)
+  )
+`;
 
 /* =========================================
    GET ELIGIBLE GUESTS FOR CHECK-IN
@@ -234,14 +245,17 @@ router.get(
           AND ci.id IS NULL
           AND b.approval_status = 'APPROVED'
           AND b.acceptance_status = 'ACCEPTED'
-          AND EXISTS (
-            SELECT 1
-            FROM payments p
-            INNER JOIN booking_invoices bi
-              ON bi.payment_id = p.id
-             AND bi.booking_id = p.booking_id
-            WHERE p.booking_id = b.id
-              AND p.payment_status = $1
+          AND (
+            EXISTS (
+              SELECT 1
+              FROM payments p
+              INNER JOIN booking_invoices bi
+                ON bi.payment_id = p.id
+               AND bi.booking_id = p.booking_id
+              WHERE p.booking_id = b.id
+                AND p.payment_status = $1
+            )
+            OR ${validCreditMemoBookingSql("b.id")}
           )
 
         ORDER BY
@@ -477,18 +491,19 @@ router.post(
       const paymentStatus = await getSuccessfulPaymentStatus(client);
       const paymentResult = await client.query(
         `
-        SELECT 1
-        FROM payments p
-        INNER JOIN booking_invoices bi
-          ON bi.payment_id = p.id AND bi.booking_id = p.booking_id
-        WHERE p.booking_id = $1 AND p.payment_status = $2
-        LIMIT 1
+        SELECT EXISTS (
+          SELECT 1
+          FROM payments p
+          INNER JOIN booking_invoices bi
+            ON bi.payment_id = p.id AND bi.booking_id = p.booking_id
+          WHERE p.booking_id = $1 AND p.payment_status = $2
+        ) OR ${validCreditMemoBookingSql("$1")} AS eligible
         `,
         [booking_id, paymentStatus]
       );
-      if (paymentResult.rowCount === 0) {
+      if (!paymentResult.rows[0].eligible) {
         await client.query("ROLLBACK");
-        res.status(403).json({ message: "Check-in requires a successful payment and its invoice." });
+        res.status(403).json({ message: "Check-in requires a successful payment with its invoice or a valid Credit Memo booking." });
         return;
       }
 
@@ -1395,23 +1410,24 @@ router.post(
       const paymentAndInvoiceResult =
         await client.query(
           `
-          SELECT 1
-          FROM payments p
-          INNER JOIN booking_invoices bi
-            ON bi.payment_id = p.id
-           AND bi.booking_id = p.booking_id
-          WHERE p.booking_id = $1
-            AND p.payment_status = $2
-          LIMIT 1
+          SELECT EXISTS (
+            SELECT 1
+            FROM payments p
+            INNER JOIN booking_invoices bi
+              ON bi.payment_id = p.id
+             AND bi.booking_id = p.booking_id
+            WHERE p.booking_id = $1
+              AND p.payment_status = $2
+          ) OR ${validCreditMemoBookingSql("$1")} AS eligible
           `,
           [booking_id, successfulPaymentStatus]
         );
 
-      if (paymentAndInvoiceResult.rowCount === 0) {
+      if (!paymentAndInvoiceResult.rows[0].eligible) {
         await client.query("ROLLBACK");
         res.status(403).json({
           message:
-            "Check-in requires a successful payment and its invoice.",
+            "Check-in requires a successful payment with its invoice or a valid Credit Memo booking.",
           booking_reference: booking.booking_reference,
         });
         return;

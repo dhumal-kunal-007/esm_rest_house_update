@@ -381,10 +381,11 @@ async function createPdfFromHtml(outputPath, html, description) {
       sandbox: true,
     },
   });
+  const htmlPath = path.join(os.tmpdir(), `esm-${createHash("sha256").update(html).digest("hex").slice(0, 16)}-${process.pid}.html`);
   try {
-    await reportWindow.loadURL(
-      `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
-    );
+    await fs.writeFile(htmlPath, html, "utf8");
+    await reportWindow.loadURL(pathToFileURL(htmlPath).href);
+    await new Promise((resolve) => setTimeout(resolve, 250));
     const pdf = await reportWindow.webContents.printToPDF({
       printBackground: true,
       preferCSSPageSize: true,
@@ -392,10 +393,14 @@ async function createPdfFromHtml(outputPath, html, description) {
     if (pdf.length < 1024 || pdf.subarray(0, 5).toString() !== "%PDF-") {
       throw new Error(`The ${description} PDF could not be generated.`);
     }
+    if (description === "invoice" && pdf.length < 20_000) {
+      throw new Error(`The invoice PDF appears blank or incomplete (${pdf.length} bytes).`);
+    }
     await fs.mkdir(path.dirname(outputPath), { recursive: true });
     await fs.writeFile(outputPath, pdf);
     return { filePath: outputPath };
   } finally {
+    await fs.rm(htmlPath, { force: true }).catch(() => {});
     reportWindow.destroy();
   }
 }
@@ -424,26 +429,48 @@ async function createPdf(
 }
 
 async function createInvoicePdf(event, outputPath) {
-  const hasInvoiceTarget = await event.sender.executeJavaScript(`(() => {
-    if (!document.querySelector(".invoice-printable")) return false;
-    document.documentElement.classList.add("invoice-document-printing");
-    document.body.classList.add("invoice-document-printing");
-    return true;
-  })()`);
-  if (!hasInvoiceTarget) {
-    throw new Error("The invoice template is not available in the active window.");
-  }
-
-  try {
-    return await createPdf(event, outputPath, "invoice");
-  } finally {
-    if (!event.sender.isDestroyed()) {
-      await event.sender.executeJavaScript(`(() => {
-        document.documentElement.classList.remove("invoice-document-printing");
-        document.body.classList.remove("invoice-document-printing");
-      })()`);
+  const captured = await event.sender.executeJavaScript(`(async () => {
+    const invoice = document.querySelector(".invoice-printable");
+    if (!invoice) return null;
+    if (!invoice.textContent?.trim()) return { empty: true };
+    const clone = invoice.cloneNode(true);
+    const sourceElements = [invoice, ...Array.from(invoice.querySelectorAll("*"))];
+    const cloneElements = [clone, ...Array.from(clone.querySelectorAll("*"))];
+    const styleProperties = [
+      "display","position","width","height","min-height","max-width","margin","padding",
+      "border","border-top","border-bottom","border-left","border-right","border-radius",
+      "background","background-color","color","font","font-family","font-size","font-weight",
+      "line-height","text-align","letter-spacing","visibility","opacity","grid-template-columns",
+      "flex","flex-direction","justify-content","align-items","gap","object-fit","box-sizing",
+      "break-inside","page-break-inside"
+    ];
+    sourceElements.forEach((element, index) => {
+      const target = cloneElements[index];
+      if (!target) return;
+      const computed = getComputedStyle(element);
+      const inline = styleProperties.map((property) => {
+        const value = computed.getPropertyValue(property);
+        return value ? property + ":" + value : "";
+      }).filter(Boolean).join(";");
+      const display = computed.display === "none" ? (target.tagName === "DIV" ? "block" : "table-cell") : computed.display;
+      target.setAttribute("style", (target.getAttribute("style") || "") + ";" + inline + ";visibility:visible!important;display:" + display + "!important");
+    });
+    clone.querySelectorAll("[src]").forEach((element) => {
+      const source = element.getAttribute("src");
+      if (source) element.setAttribute("src", new URL(source, location.href).href);
+    });
+    const rules = [];
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        rules.push(Array.from(sheet.cssRules).map((rule) => rule.cssText).join("\\n"));
+      } catch {}
     }
-  }
+    return { html: clone.outerHTML, styles: rules.join("\\n"), textLength: invoice.textContent.trim().length };
+  })()`);
+  if (captured?.empty) throw new Error("The invoice template has no printable content.");
+  if (!captured?.html) throw new Error("The invoice template is not available in the active window.");
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>${captured.styles}</style><style>@page{size:A4 portrait;margin:10mm}html,body{margin:0!important;padding:0!important;background:#fff!important}body *{visibility:hidden!important}.invoice-printable{display:block!important;visibility:visible!important;width:100%!important;margin:0!important;padding:0!important;border:0!important;box-shadow:none!important}.invoice-printable *{visibility:visible!important}</style></head><body>${captured.html}</body></html>`;
+  return createPdfFromHtml(outputPath, html, "invoice");
 }
 
 function invoiceManifestPath(invoiceNumber, bookingReference, copyId) {
@@ -475,7 +502,7 @@ async function hasCurrentInvoicePdf(
     throw error;
   }
   return details.isFile() &&
-    manifest.version === 1 &&
+    manifest.version === 7 &&
     manifest.invoiceNumber === invoiceNumber &&
     manifest.bookingReference === (bookingReference ?? "") &&
     manifest.copyId === (copyId ?? null) &&
@@ -493,7 +520,7 @@ async function recordCurrentInvoicePdf(
   const manifestPath = invoiceManifestPath(invoiceNumber, bookingReference, copyId);
   await fs.mkdir(path.dirname(manifestPath), { recursive: true });
   await fs.writeFile(manifestPath, JSON.stringify({
-    version: 1,
+    version: 7,
     invoiceNumber,
     bookingReference: bookingReference ?? "",
     copyId: copyId ?? null,

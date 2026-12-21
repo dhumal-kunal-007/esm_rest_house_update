@@ -8,6 +8,7 @@ import {
   countGuestRelationships,
   countOccupiedRoomDays,
   getReceiptMethodBucket,
+  getRoomFinancialReport,
   getRoomFinancialPeriodRange,
   isReportableRefund,
   isSuccessfulPaymentStatus,
@@ -183,6 +184,37 @@ test("room totals reconcile receipts, cancellation refunds, and unallocated amou
     totalReceipts: 22.3,
     cancellationRefunds: 4.3,
     netReceipts: 18,
+  });
+
+  test("weekly, monthly and annual collections include separate Credit Memo receipts exactly once", async () => {
+    const queries: string[] = [];
+    const db = {
+      query: async (sql: string) => {
+        queries.push(sql);
+        if (sql.includes("GROUP BY UPPER(payment_mode)")) {
+          return { rows: [{ payment_mode: "CASH", total: "25.00" }] };
+        }
+        if (sql.includes("FROM payments p")) {
+          return { rows: [
+            { movement_id: "payment-1", room_id: null, movement_type: "RECEIPT", payment_method: "CASH", amount: "100.00", charge_weight: null },
+            { movement_id: "CM-settlement-1", room_id: null, movement_type: "RECEIPT", payment_method: "CASH", amount: "25.00", charge_weight: null },
+          ] };
+        }
+        return { rows: [] };
+      },
+    };
+    for (const period of [
+      { type: "WEEKLY" as const, year: undefined },
+      { type: "MONTHLY" as const, year: undefined },
+      { type: "ANNUAL" as const, year: 2026 },
+    ]) {
+      const report = await getRoomFinancialReport(period.type, "2026-12-20", period.year, db);
+      assert.equal(report.totals.totalReceipts, 125);
+      assert.equal(report.collectionBreakdown.regularBooking.totalReceipts, 100);
+      assert.equal(report.collectionBreakdown.creditMemoSettlement.cash, 25);
+      assert.equal(report.collectionBreakdown.creditMemoSettlement.totalReceipts, 25);
+    }
+    assert.ok(queries.some((sql) => sql.includes("UNION ALL") && sql.includes("credit_memo_settlement_transactions")));
   });
   assert.equal(result.unallocated.cash, 7);
   assert.equal(result.unallocated.cancellationRefunds, 1);

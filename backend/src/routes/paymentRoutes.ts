@@ -156,7 +156,8 @@ router.post(
             !Number.isFinite(
                 paymentAmount
             ) ||
-            paymentAmount <= 0
+            (payment_method !== "CREDIT_MEMO" && paymentAmount <= 0) ||
+            (payment_method === "CREDIT_MEMO" && paymentAmount !== 0)
         ) {
             return res.status(400).json({
                 success: false,
@@ -170,6 +171,7 @@ router.post(
             "ONLINE",
             "UPI",
             "CHEQUE",
+            "CREDIT_MEMO",
         ];
 
         if (
@@ -180,12 +182,13 @@ router.post(
             return res.status(400).json({
                 success: false,
                 message:
-                    "Payment method must be CASH, ONLINE, UPI or CHEQUE.",
+                    "Payment method must be CASH, ONLINE, UPI, CHEQUE or CREDIT_MEMO.",
             });
         }
 
         if (
             payment_method !== "CASH" &&
+            payment_method !== "CREDIT_MEMO" &&
             (
                 !transaction_number ||
                 String(
@@ -494,7 +497,8 @@ router.post(
             ========================================= */
 
             if (
-                payment_method !== "CASH"
+                payment_method !== "CASH" &&
+                payment_method !== "CREDIT_MEMO"
             ) {
                 const duplicateResult =
                     await client.query(
@@ -583,8 +587,7 @@ router.post(
                         booking_id,
                         roundedPayment,
                         payment_method,
-                        payment_method ===
-                        "CASH"
+                        ["CASH", "CREDIT_MEMO"].includes(payment_method)
                             ? null
                             : String(
                                 transaction_number

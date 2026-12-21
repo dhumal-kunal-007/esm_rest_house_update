@@ -16,7 +16,7 @@ export function parseReceptionistBookingIntent(value: unknown, guestCount: numbe
   const date = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
   if (typeof guestType !== "string" || !guestTypes.includes(guestType) ||
       typeof category !== "string" || !roomCategories.includes(category) ||
-      typeof paymentMethod !== "string" || !["CASH", "UPI", "CHEQUE", "ONLINE"].includes(paymentMethod) ||
+      typeof paymentMethod !== "string" || !["CASH", "UPI", "CHEQUE", "ONLINE", "CREDIT_MEMO"].includes(paymentMethod) ||
       typeof transactionNumber !== "string" || transactionNumber.length > 200 ||
       (requiresAuthorityApproval !== undefined && requiresAuthorityApproval !== false) ||
       (permissionTakenFrom !== undefined && typeof permissionTakenFrom !== "string") ||
