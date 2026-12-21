@@ -22858,6 +22858,19 @@ input[type="datetime-local"] {
   transition: background-color 180ms ease, color 180ms ease;
 }
 
+.customize-accordion-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.customize-accordion-summary {
+  flex: 0 0 auto;
+  color: #718176;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
 .customize-accordion-trigger:hover,
 .customize-accordion-trigger:focus-visible {
   background: #f5faf6;
@@ -22918,20 +22931,43 @@ input[type="datetime-local"] {
   transform: translateY(0);
 }
 
-.customize-accordion-panel .customize-rate-category-heading > div {
+.customize-accordion-panel .customize-rate-category[class*="category-"] .customize-rate-category-heading {
   display: none;
 }
 
-.customize-accordion-panel .customize-rate-category-heading {
-  align-items: center;
-  min-height: 24px;
-  margin-top: 0;
+.customize-room-section-label,
+.customize-rate-settings-heading,
+.customize-rate-availability-heading {
+  display: block;
+  color: #718176;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
+.customize-room-identity .customize-room-section-label,
+.customize-rate-settings-heading {
+  grid-column: 1 / -1;
+}
+
+.customize-rate-availability {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #edf1ee;
+}
+
+.customize-rate-availability .customize-rate-card-footer {
+  border-top: 0;
 }
 
 @media (max-width: 650px) {
   .customize-accordion-trigger {
     min-height: 58px;
     padding: 14px 15px;
+  }
+
+  .customize-accordion-summary {
+    font-size: 10px;
   }
 
   .customize-accordion-panel-inner {

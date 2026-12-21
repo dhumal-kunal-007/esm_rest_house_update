@@ -183,6 +183,16 @@ interface DirectBedOption {
   bed_status: string;
 }
 
+const configuredDirectRoomCapacity = (
+  room: Pick<DirectRoomOption, "total_beds" | "room_capacity" | "bed_capacity">
+) => {
+  const capacities = [room.total_beds, room.room_capacity, room.bed_capacity]
+    .filter((value): value is number =>
+      value !== null && value !== undefined && Number.isFinite(value) && value >= 0
+    );
+  return capacities.length > 0 ? Math.floor(Math.min(...capacities)) : 0;
+};
+
 /* =================================
    BOOKING DRAFT
 ================================== */
@@ -1609,11 +1619,7 @@ function Booking({
         );
         return false;
       }
-      const roomCapacity = Number(
-        selectedDirectRoom.room_capacity ??
-          selectedDirectRoom.bed_capacity ??
-          selectedDirectRoom.total_beds
-      );
+      const roomCapacity = configuredDirectRoomCapacity(selectedDirectRoom);
       if (Number.isFinite(roomCapacity) && guests.length > roomCapacity) {
         showValidationMessage(
           tr(
@@ -2533,7 +2539,7 @@ function Booking({
               <span>{tr("Room Capacity", "खोलीची क्षमता")}</span>
               <strong>
                 {selectedDirectRoom
-                  ? `${selectedDirectRoom.room_capacity ?? selectedDirectRoom.bed_capacity ?? selectedDirectRoom.total_beds} ${tr("Guests", "अतिथी")}`
+                  ? `${configuredDirectRoomCapacity(selectedDirectRoom)} ${tr("Guests", "अतिथी")}`
                   : "—"}
               </strong>
             </div>

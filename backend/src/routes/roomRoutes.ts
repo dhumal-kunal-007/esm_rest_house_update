@@ -695,7 +695,7 @@ router.put("/:roomId/identity", async (req, res) => {
     typeof req.body?.category === "string"
       ? req.body.category.trim().toUpperCase()
       : "";
-  const allowedCategories = ["AC", "NON_AC", "DORMITORY"];
+  const allowedCategories = ["AC", "NON_AC", "DORMITORY", "HALL", "VIP", "OTHER"];
   if (
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
       roomId
@@ -707,7 +707,7 @@ router.put("/:roomId/identity", async (req, res) => {
     return res.status(400).json({
       success: false,
       message:
-        "A valid room ID, room number (1–50 characters), and category (AC, NON_AC or DORMITORY) are required.",
+        "A valid room ID, room number (1–50 characters), and supported room category are required.",
     });
   }
 
@@ -716,8 +716,15 @@ router.put("/:roomId/identity", async (req, res) => {
     await client.query("BEGIN");
     const roomResult = await client.query(
       `
-      SELECT r.id, r.room_number, r.category_id, r.is_under_maintenance
+      SELECT
+        r.id,
+        r.room_number,
+        r.category_id,
+        r.is_under_maintenance,
+        r.is_bookable,
+        rc.category_name
       FROM rooms r
+      INNER JOIN room_categories rc ON rc.id = r.category_id
       WHERE r.id = $1 AND r.is_active = TRUE
       FOR UPDATE OF r
       `,
@@ -732,13 +739,18 @@ router.put("/:roomId/identity", async (req, res) => {
     }
 
     const room = roomResult.rows[0];
+    await client.query(
+      "SELECT id FROM beds WHERE room_id = $1 ORDER BY id FOR UPDATE",
+      [roomId]
+    );
     const conflictingUse = await client.query(
       `
       SELECT 1
       FROM booking_acceptances ba
       INNER JOIN bookings b ON b.id = ba.booking_id
       WHERE ba.room_id = $1
-        AND ba.acceptance_status = 'ACCEPTED'
+        AND ba.acceptance_status IN ('PENDING', 'ACCEPTED')
+        AND b.booking_status NOT IN ('CANCELLED', 'REJECTED')
         AND b.expected_check_out_date >= CURRENT_DATE
 
       UNION ALL
@@ -773,6 +785,14 @@ router.put("/:roomId/identity", async (req, res) => {
       WHERE cycle.room_id = $1
         AND cycle.state IN ('PENDING_ASSIGNMENT', 'CLEANING')
         AND (cycle.state = 'PENDING_ASSIGNMENT' OR cycle.auto_available_at > CURRENT_TIMESTAMP)
+
+      UNION ALL
+
+      SELECT 1
+      FROM receptionist_bed_holds hold
+      INNER JOIN beds bed ON bed.id = hold.bed_id
+      WHERE bed.room_id = $1
+        AND hold.expires_at > CURRENT_TIMESTAMP
       LIMIT 1
       `,
       [roomId]
@@ -804,37 +824,62 @@ router.put("/:roomId/identity", async (req, res) => {
       });
     }
 
+    if (
+      requestedCategory === "OTHER" &&
+      room.is_bookable &&
+      room.category_name.trim().toUpperCase() !== "OTHER"
+    ) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        success: false,
+        message: "OTHER rooms cannot be bookable because booking does not support that category.",
+      });
+    }
+
+    const categoryNames: Record<string, string[]> = {
+      AC: ["AC"],
+      NON_AC: ["NON_AC", "NAC"],
+      DORMITORY: ["DORMITORY", "DM"],
+      HALL: ["HALL"],
+      VIP: ["VIP"],
+      OTHER: ["OTHER"],
+    };
     const categoryResult = await client.query(
       `
       SELECT id, category_name
       FROM room_categories
-      WHERE CASE $1::TEXT
-        WHEN 'AC' THEN UPPER(TRIM(category_name)) = 'AC'
-        WHEN 'NON_AC' THEN
-          UPPER(REPLACE(REPLACE(TRIM(category_name), '-', '_'), ' ', '_'))
-            IN ('NON_AC', 'NAC')
-        WHEN 'DORMITORY' THEN
-          UPPER(REPLACE(REPLACE(TRIM(category_name), '-', '_'), ' ', '_'))
-            IN ('DORMITORY', 'DM')
-      END
+      WHERE UPPER(TRIM(category_name)) = ANY($1::TEXT[])
       ORDER BY
-        CASE
-          WHEN UPPER(TRIM(category_name)) = $1 THEN 0
-          ELSE 1
-        END
+        CASE WHEN UPPER(TRIM(category_name)) = $2 THEN 0 ELSE 1 END
       LIMIT 1
       `,
-      [requestedCategory]
+      [categoryNames[requestedCategory], requestedCategory]
     );
-    if (categoryResult.rowCount === 0) {
-      await client.query("ROLLBACK");
-      return res.status(404).json({
-        success: false,
-        message: "The selected room category is not configured.",
-      });
+    let category = categoryResult.rows[0] as
+      | { id: number; category_name: string }
+      | undefined;
+    if (!category) {
+      const insertCategory = await client.query(
+        `
+        INSERT INTO room_categories (category_name, created_at)
+        VALUES ($1, CURRENT_TIMESTAMP)
+        ON CONFLICT (category_name) DO NOTHING
+        RETURNING id, category_name
+        `,
+        [requestedCategory]
+      );
+      category = insertCategory.rows[0] ?? (
+        await client.query(
+          "SELECT id, category_name FROM room_categories WHERE category_name = $1",
+          [requestedCategory]
+        )
+      ).rows[0];
+    }
+    if (!category) {
+      throw new Error("Selected room category could not be loaded.");
     }
 
-    if (requestedCategory === "DORMITORY") {
+    if (requestedCategory === "DORMITORY" || requestedCategory === "HALL") {
       const bedsResult = await client.query(
         "SELECT COUNT(*)::INTEGER AS bed_count FROM beds WHERE room_id = $1 AND is_active = TRUE",
         [roomId]
@@ -843,12 +888,10 @@ router.put("/:roomId/identity", async (req, res) => {
         await client.query("ROLLBACK");
         return res.status(409).json({
           success: false,
-          message:
-            "This room cannot be changed to DM/Dormitory because it has no active beds configured.",
+          message: `This room cannot be changed to ${requestedCategory === "HALL" ? "HALL" : "DM/Dormitory"} because it has no active beds configured.`,
         });
       }
     }
-
     const updatedRoom = await client.query(
       `
       UPDATE rooms
@@ -857,16 +900,23 @@ router.put("/:roomId/identity", async (req, res) => {
         category_id = $3,
         gender_restriction = CASE
           WHEN $4 = 'DORMITORY' THEN gender_restriction
+          WHEN $4 = 'HALL' THEN 'MALE'
           ELSE 'ANY'
+        END,
+        allowed_gender = CASE
+          WHEN $4 = 'HALL' THEN 'MALE'
+          WHEN $5 = 'HALL' THEN 'ANY'
+          ELSE allowed_gender
         END
       WHERE id = $1
-      RETURNING id, room_number
+      RETURNING id, room_number, gender_restriction
       `,
       [
         roomId,
         roomNumber,
-        categoryResult.rows[0].id,
+        category.id,
         requestedCategory,
+        room.category_name.trim().toUpperCase(),
       ]
     );
     await client.query("COMMIT");
@@ -874,7 +924,7 @@ router.put("/:roomId/identity", async (req, res) => {
       success: true,
       room: {
         ...updatedRoom.rows[0],
-        category_name: categoryResult.rows[0].category_name,
+        category_name: category.category_name,
       },
     });
   } catch (error) {
@@ -1323,19 +1373,138 @@ router.put("/:roomId/rate-card", async (req, res) => {
     values.push(numberValue);
   }
 
+  const client = await pool.connect();
   try {
-    const roomResult = await pool.query(
-      "SELECT 1 FROM rooms WHERE id = $1 AND is_active = TRUE",
+    await client.query("BEGIN");
+    const roomResult = await client.query(
+      `
+      SELECT
+        r.id,
+        r.total_beds,
+        card.room_capacity,
+        card.bed_capacity
+      FROM rooms r
+      LEFT JOIN room_rate_cards card ON card.room_id = r.id
+      WHERE r.id = $1 AND r.is_active = TRUE
+      FOR UPDATE OF r
+      `,
       [roomId]
     );
     if (roomResult.rowCount === 0) {
+      await client.query("ROLLBACK");
       return res.status(404).json({
         success: false,
         message: "Active room was not found.",
       });
     }
 
-    const result = await pool.query(
+    const room = roomResult.rows[0];
+    await client.query(
+      "SELECT id FROM beds WHERE room_id = $1 ORDER BY id FOR UPDATE",
+      [roomId]
+    );
+    const totalBeds = Number(room.total_beds);
+    const previousRoomCapacity =
+      room.room_capacity == null ? totalBeds : Number(room.room_capacity);
+    const previousBedCapacity =
+      room.bed_capacity == null ? totalBeds : Number(room.bed_capacity);
+    const nextRoomCapacity = values[0] ?? totalBeds;
+    const nextBedCapacity = values[1] ?? totalBeds;
+    const previousLimit = Math.min(
+      totalBeds,
+      previousRoomCapacity,
+      previousBedCapacity
+    );
+    const nextLimit = Math.min(totalBeds, nextRoomCapacity, nextBedCapacity);
+
+    if (nextLimit < previousLimit) {
+      const capacityUse = await client.query(
+        `
+        WITH protected_guests AS (
+          SELECT ba.guest_id, ba.bed_id
+          FROM booking_acceptances ba
+          INNER JOIN bookings b ON b.id = ba.booking_id
+          WHERE ba.room_id = $1
+            AND ba.acceptance_status IN ('PENDING', 'ACCEPTED')
+            AND b.booking_status NOT IN ('CANCELLED', 'REJECTED')
+            AND b.expected_check_out_date >= CURRENT_DATE
+
+          UNION
+
+          SELECT a.guest_id, a.bed_id
+          FROM allotments a
+          WHERE a.room_id = $1
+            AND a.allotment_status = 'ALLOTTED'
+            AND NOT EXISTS (
+              SELECT 1 FROM check_outs co WHERE co.allotment_id = a.id
+            )
+        ),
+        active_holds AS (
+          SELECT hold.bed_id
+          FROM receptionist_bed_holds hold
+          INNER JOIN beds bed ON bed.id = hold.bed_id
+          WHERE bed.room_id = $1
+            AND hold.expires_at > CURRENT_TIMESTAMP
+        ),
+        unassigned_occupied_beds AS (
+          SELECT bed.id, bed.bed_number
+          FROM beds bed
+          WHERE bed.room_id = $1
+            AND bed.is_active = TRUE
+            AND UPPER(bed.bed_status) IN ('BOOKED', 'RESERVED', 'OCCUPIED')
+            AND NOT EXISTS (
+              SELECT 1 FROM protected_guests guest WHERE guest.bed_id = bed.id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM active_holds hold WHERE hold.bed_id = bed.id
+            )
+        )
+        SELECT
+          (SELECT COUNT(DISTINCT guest_id)::INTEGER FROM protected_guests)
+          + (SELECT COUNT(*)::INTEGER FROM unassigned_occupied_beds)
+            AS assigned_guest_count,
+          (
+            SELECT COUNT(DISTINCT hold.bed_id)::INTEGER
+            FROM active_holds hold
+            WHERE NOT EXISTS (
+              SELECT 1 FROM protected_guests guest
+              WHERE guest.bed_id = hold.bed_id
+            )
+          ) AS unassigned_hold_count,
+          EXISTS (
+            SELECT 1
+            FROM (
+              SELECT bed_id FROM protected_guests WHERE bed_id IS NOT NULL
+              UNION
+              SELECT bed_id FROM active_holds
+              UNION
+              SELECT id AS bed_id FROM unassigned_occupied_beds
+            ) protected_beds
+            INNER JOIN beds bed ON bed.id = protected_beds.bed_id
+            WHERE bed.room_id = $1 AND bed.bed_number > $2
+          ) AS has_occupied_bed_above_capacity
+        `,
+        [roomId, nextBedCapacity]
+      );
+      const usage = capacityUse.rows[0];
+      const protectedOccupants =
+        Number(usage.assigned_guest_count) +
+        Number(usage.unassigned_hold_count);
+      if (
+        protectedOccupants > nextLimit ||
+        (nextBedCapacity < previousBedCapacity &&
+          usage.has_occupied_bed_above_capacity)
+      ) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          success: false,
+          message:
+            "Capacity cannot be reduced below current or future guest assignments, active bed holds, or occupied bed numbers.",
+        });
+      }
+    }
+
+    const result = await client.query(
       `
       INSERT INTO room_rate_cards (
         room_id,
@@ -1362,13 +1531,18 @@ router.put("/:roomId/rate-card", async (req, res) => {
       [roomId, ...values, req.authUser!.id]
     );
 
+    await client.query("COMMIT");
     return res.json({ success: true, rateCard: result.rows[0] });
   } catch (error) {
+    await client.query("ROLLBACK");
     console.error("Room rate-card update error:", error);
     return res.status(500).json({
       success: false,
       message: "Unable to update the room rate card.",
     });
+  }
+  finally {
+    client.release();
   }
 });
 

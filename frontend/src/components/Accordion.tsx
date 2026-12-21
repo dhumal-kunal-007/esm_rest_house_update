@@ -3,12 +3,13 @@ import type { ReactNode } from "react";
 interface AccordionProps {
   id: string;
   title: string;
+  summary?: ReactNode;
   expanded: boolean;
   onToggle: () => void;
   children: ReactNode;
 }
 
-function Accordion({ id, title, expanded, onToggle, children }: AccordionProps) {
+function Accordion({ id, title, summary, expanded, onToggle, children }: AccordionProps) {
   const triggerId = `${id}-trigger`;
   const panelId = `${id}-panel`;
 
@@ -23,7 +24,10 @@ function Accordion({ id, title, expanded, onToggle, children }: AccordionProps) 
           aria-controls={panelId}
           onClick={onToggle}
         >
-          <span>{title}</span>
+          <span className="customize-accordion-title">{title}</span>
+          {summary && (
+            <span className="customize-accordion-summary">{summary}</span>
+          )}
           <svg
             className="customize-accordion-chevron"
             viewBox="0 0 20 20"

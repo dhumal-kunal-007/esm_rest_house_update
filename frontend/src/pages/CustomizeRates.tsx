@@ -72,14 +72,28 @@ type GenderRestriction = "ANY" | "MALE" | "FEMALE";
 
 type RoomGroup = "AC" | "NAC" | "DM" | "HALL" | "VIP" | "OTHER";
 
-const roomCategoryOptions = [
-  "AC",
-  "NAC",
-  "DM",
-  "HALL",
-  "VIP",
-  "OTHER",
-] as const;
+type RoomIdentityCategory = "AC" | "NAC" | "DM" | "HALL" | "VIP" | "OTHER";
+
+const roomIdentityCategoryOptions: Array<{
+  value: RoomIdentityCategory;
+  label: string;
+}> = [
+  { value: "AC", label: "AC" },
+  { value: "NAC", label: "NAC" },
+  { value: "DM", label: "DM / Dormitory" },
+  { value: "HALL", label: "HALL" },
+  { value: "VIP", label: "VIP" },
+  { value: "OTHER", label: "OTHER" },
+];
+
+const roomIdentityApiCategory: Record<RoomIdentityCategory, string> = {
+  AC: "AC",
+  NAC: "NON_AC",
+  DM: "DORMITORY",
+  HALL: "HALL",
+  VIP: "VIP",
+  OTHER: "OTHER",
+};
 
 interface CustomizeRatesProps {
   onBack: () => void;
@@ -150,6 +164,7 @@ const getRoomGroup = (room: RoomRateCard): RoomGroup => {
   if (category === "AC" || category.startsWith("AC_")) {
     return "AC";
   }
+  if (category === "OTHER") return "OTHER";
   if (number.startsWith("VIP")) return "VIP";
   if (number.startsWith("DM")) return "DM";
   if (number.startsWith("HALL")) return "HALL";
@@ -182,7 +197,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
       VIP: "0",
     });
   const [identityDrafts, setIdentityDrafts] = useState<
-    Record<string, { room_number: string; category: "AC" | "NAC" | "DM" }>
+    Record<string, { room_number: string; category: RoomIdentityCategory }>
   >({});
   const [dmRates, setDmRates] = useState({
     esm_room_rate: "",
@@ -312,21 +327,6 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
     setMessage("");
   };
 
-  const updateRoomField = (
-    roomId: string,
-    field: "room_number" | "category_name",
-    value: string
-  ) => {
-    setRooms((current) =>
-      current.map((room) =>
-        room.id === roomId
-          ? { ...room, [field]: value }
-          : room
-      )
-    );
-    setMessage("");
-  };
-
   const saveRoom = async (room: RoomRateCard) => {
     const key = `room:${room.id}`;
     setSavingKey(key);
@@ -334,13 +334,11 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
     setError("");
     try {
       const response = await apiFetch(
-        `http://localhost:5000/api/rooms/${room.id}`,
+        `http://localhost:5000/api/rooms/${room.id}/rate-card`,
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            room_number: room.room_number,
-            category_name: room.category_name,
             room_capacity: room.room_capacity,
             bed_capacity: room.bed_capacity,
             esm_room_rate: room.esm_room_rate,
@@ -358,13 +356,11 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
           currentRoom.id === room.id
             ? {
                 ...currentRoom,
-                room_number: room.room_number,
-                category_name: room.category_name,
-                room_capacity: room.room_capacity,
-                bed_capacity: room.bed_capacity,
-                esm_room_rate: room.esm_room_rate,
-                serving_room_rate: room.serving_room_rate,
-                civilian_room_rate: room.civilian_room_rate,
+                room_capacity: data.rateCard.room_capacity,
+                bed_capacity: data.rateCard.bed_capacity,
+                esm_room_rate: data.rateCard.esm_room_rate,
+                serving_room_rate: data.rateCard.serving_room_rate,
+                civilian_room_rate: data.rateCard.civilian_room_rate,
               }
             : currentRoom
         )
@@ -447,16 +443,29 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
     }
   };
 
-  const getIdentityDraft = (room: RoomRateCard) =>
-    identityDrafts[room.id] ?? {
-      room_number: room.room_number,
-      category:
-        getRoomGroup(room) === "NAC"
+  const getIdentityDraft = (room: RoomRateCard) => {
+    const normalizedCategory = room.category_name
+      .trim()
+      .toUpperCase()
+      .replace(/[\s-]+/g, "_");
+    const category: RoomIdentityCategory =
+      normalizedCategory === "AC"
+        ? "AC"
+        : normalizedCategory === "NAC" || normalizedCategory === "NON_AC"
           ? "NAC"
-          : getRoomGroup(room) === "DM"
+          : normalizedCategory === "DM" || normalizedCategory.includes("DORMITORY")
             ? "DM"
-            : "AC",
+            : normalizedCategory === "HALL"
+              ? "HALL"
+              : normalizedCategory.includes("VIP")
+                ? "VIP"
+                : "OTHER";
+
+    return identityDrafts[room.id] ?? {
+      room_number: room.room_number,
+      category,
     };
+  };
 
   const updateRoomIdentity = (
     room: RoomRateCard,
@@ -488,12 +497,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             room_number: identity.room_number,
-            category:
-              identity.category === "AC"
-                ? "AC"
-                : identity.category === "NAC"
-                  ? "NON_AC"
-                  : "DORMITORY",
+            category: roomIdentityApiCategory[identity.category],
           }),
         }
       );
@@ -501,20 +505,25 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
       if (!response.ok || !data.success) {
         throw new Error(data.message || "Unable to update this room.");
       }
+      const savedRoom = {
+        ...room,
+        room_number: data.room.room_number,
+        category_name: data.room.category_name,
+        gender_restriction:
+          data.room.gender_restriction ?? room.gender_restriction,
+      };
       setRooms((current) =>
         current.map((currentRoom) =>
           currentRoom.id === room.id
-            ? {
-                ...currentRoom,
-                room_number: data.room.room_number,
-                category_name: data.room.category_name,
-                gender_restriction:
-                  identity.category === "DM"
-                    ? currentRoom.gender_restriction
-                    : "ANY",
-              }
+            ? savedRoom
             : currentRoom
         )
+      );
+      const savedGroup = getRoomGroup(savedRoom);
+      setOpenAccordion(
+        savedGroup === "DM"
+          ? "dm-room-identities"
+          : `category-${savedGroup.toLowerCase()}`
       );
       setIdentityDrafts((current) => {
         const next = { ...current };
@@ -542,6 +551,9 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
     const draft = getIdentityDraft(room);
     return (
       <div className="customize-room-identity">
+        <strong className="customize-room-section-label">
+          {tr("ROOM IDENTIFICATION", "खोलीची माहिती")}
+        </strong>
         <label>
           <span>{tr("Room number", "खोली क्रमांक")}</span>
           <input
@@ -563,13 +575,23 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
               updateRoomIdentity(
                 room,
                 "category",
-                event.target.value as "AC" | "NAC" | "DM"
+                event.target.value as RoomIdentityCategory
               )
             }
           >
-            <option value="AC">AC</option>
-            <option value="NAC">NAC</option>
-            <option value="DM">DM / Dormitory</option>
+            {roomIdentityCategoryOptions.map((option) => (
+              <option
+                key={option.value}
+                value={option.value}
+                disabled={
+                  option.value === "OTHER" &&
+                  room.is_bookable &&
+                  draft.category !== "OTHER"
+                }
+              >
+                {option.label}
+              </option>
+            ))}
           </select>
         </label>
         <button
@@ -580,7 +602,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
         >
           {savingKey === `identity:${room.id}`
             ? tr("Saving…", "जतन होत आहे...")
-            : tr("Save room type / number", "प्रकार / क्रमांक जतन करा")}
+            : tr("Save room identification", "प्रकार / क्रमांक जतन करा")}
         </button>
         {getRoomGroup(room) === "DM" && (
           <div className="customize-room-gender-restriction">
@@ -723,27 +745,33 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
   };
 
   const renderMaintenanceControl = (room: RoomRateCard) => (
-    <div className="customize-rate-card-footer">
-      <span>
-        {room.is_under_maintenance
-          ? tr("Under maintenance", "देखभाल सुरू")
-          : tr("Available for booking", "बुकिंगसाठी उपलब्ध")}
-      </span>
-      <button
-        type="button"
-        className={room.is_under_maintenance ? "secondary-action" : undefined}
-        onClick={() => void toggleMaintenance(room)}
-        disabled={savingKey !== null}
-      >
-        {savingKey === `maintenance:${room.id}`
-          ? tr("Saving…", "जतन होत आहे...")
-          : room.is_under_maintenance
-            ? tr("End maintenance", "देखभाल पूर्ण")
-            : tr("Mark maintenance", "देखभाल सुरू करा")}
-      </button>
+    <div className="customize-rate-availability">
+      <strong className="customize-rate-availability-heading">
+        {tr("ROOM AVAILABILITY", "खोलीची उपलब्धता")}
+      </strong>
+      <div className="customize-rate-card-footer">
+        <span>
+          {room.is_under_maintenance
+            ? tr("Under maintenance", "देखभाल सुरू")
+            : room.is_bookable
+              ? tr("Available for booking", "बुकिंगसाठी उपलब्ध")
+              : tr("Not bookable", "बुकिंगसाठी नाही")}
+        </span>
+        <button
+          type="button"
+          className={room.is_under_maintenance ? "secondary-action" : undefined}
+          onClick={() => void toggleMaintenance(room)}
+          disabled={savingKey !== null}
+        >
+          {savingKey === `maintenance:${room.id}`
+            ? tr("Saving…", "जतन होत आहे...")
+            : room.is_under_maintenance
+              ? tr("End maintenance", "देखभाल पूर्ण")
+              : tr("Mark maintenance", "देखभाल सुरू करा")}
+        </button>
+      </div>
     </div>
   );
-
   const renderRoomInventoryBadges = (room: RoomRateCard) => (
     <div className="customize-room-inventory-badges">
       {room.room_note && <span>{room.room_note}</span>}
@@ -810,38 +838,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
 
   const renderRoomFields = (room: RoomRateCard) => (
     <div className="customize-rate-fields">
-      <label className="customize-rate-field">
-        <span>{tr("Room number", "खोली क्रमांक")}</span>
-        <span className="customize-rate-input-wrap">
-          <input
-            aria-label={`${room.room_number} room number`}
-            type="text"
-            value={room.room_number}
-            onChange={(event) =>
-              updateRoomField(room.id, "room_number", event.target.value)
-            }
-          />
-        </span>
-      </label>
-
-      <label className="customize-rate-field">
-        <span>{tr("Room type", "खोलीचा प्रकार")}</span>
-        <span className="customize-rate-input-wrap">
-          <select
-            aria-label={`${room.room_number} room type`}
-            value={room.category_name || "AC"}
-            onChange={(event) =>
-              updateRoomField(room.id, "category_name", event.target.value)
-            }
-          >
-            {roomCategoryOptions.map((option) => (
-              <option key={option} value={option}>
-                {option}
-              </option>
-            ))}
-          </select>
-        </span>
-      </label>
+      <strong className="customize-rate-settings-heading">{tr("ROOM SETTINGS", "खोलीची सेटिंग")}</strong>
 
       {fields.map((field) => (
         <label className="customize-rate-field" key={field.key}>
@@ -1002,6 +999,11 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
                 key={`category:${group}`}
                 id={`category-${group.toLowerCase()}`}
                 title={`${tr("ROOM CATEGORY", "खोलीचा प्रकार")} – ${group}`}
+                summary={
+                  group === "DM"
+                    ? tr(`${groupRooms.length} rooms · shared rates`, `${groupRooms.length} खोल्या · समान दर`)
+                    : tr(`${groupRooms.length} rooms`, `${groupRooms.length} खोल्या`)
+                }
                 expanded={openAccordion === `category-${group.toLowerCase()}`}
                 onToggle={() => toggleAccordion(`category-${group.toLowerCase()}`)}
               >
@@ -1075,66 +1077,6 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
                         </div>
                       </article>
                     </div>
-
-
-
-                    <details className="customize-dm-capacities">
-                      <summary>
-                        {tr("Manage capacity for each DM room", "प्रत्येक DM खोलीची क्षमता व्यवस्थापित करा")}
-                      </summary>
-                      <div className="customize-rate-grid">
-                        {groupRooms.map((room) => (
-                          <article className="customize-rate-card customize-dm-capacity-card" key={room.id}>
-                            <div className="customize-rate-card-heading">
-                              <div className="customize-rate-room-mark" aria-hidden="true">DM</div>
-                              <div>
-                                <span>{room.category_name}</span>
-                                <h3>{room.room_number}</h3>
-                                {renderRoomInventoryBadges(room)}
-                              </div>
-                              <div className="customize-rate-bed-summary">
-                                <strong>{room.total_beds}</strong>
-                                <span>{tr("physical beds", "उपलब्ध बेड")}</span>
-                              </div>
-                            </div>
-                            {renderMaintenanceControl(room)}
-                            <div className="customize-rate-fields">
-                              {fields
-                                .filter((field) => field.key.endsWith("_capacity"))
-                                .map((field) => (
-                                  <label className="customize-rate-field" key={field.key}>
-                                    <span>{tr(field.label, field.label)}</span>
-                                    <span className="customize-rate-input-wrap">
-                                      <input
-                                        aria-label={`${room.room_number} ${field.label}`}
-                                        type="number"
-                                        min={field.min}
-                                        step={field.step}
-                                        value={room[field.key] ?? ""}
-                                        onChange={(event) =>
-                                          updateRoom(room.id, field.key, event.target.value)
-                                        }
-                                      />
-                                    </span>
-                                  </label>
-                                ))}
-                            </div>
-                            <div className="customize-rate-card-footer">
-                              <span>{tr("Capacity only", "फक्त क्षमता")}</span>
-                              <button
-                                type="button"
-                                onClick={() => void saveRoom(room)}
-                                disabled={savingKey !== null}
-                              >
-                                {savingKey === `room:${room.id}`
-                                  ? tr("Saving…", "जतन होत आहे...")
-                                  : tr("Save capacity", "क्षमता जतन करा")}
-                              </button>
-                            </div>
-                          </article>
-                        ))}
-                      </div>
-                    </details>
                   </>
                 ) : (
                   <div className="customize-rate-grid">
@@ -1154,9 +1096,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
                             <span>{tr("physical beds", "उपलब्ध बेड")}</span>
                           </div>
                         </div>
-                        {room.is_bookable &&
-                          ["AC", "NAC", "DM"].includes(group) &&
-                          renderRoomIdentityEditor(room)}
+                        {renderRoomIdentityEditor(room)}
                         {renderMaintenanceControl(room)}
                         {renderRoomFields(room)}
                         <div className="customize-rate-card-footer">
@@ -1187,20 +1127,22 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
                 key="dm-room-identities"
                 id="dm-room-identities"
                 title={tr("DM Room Names and Categories", "DM खोलीचे नाव आणि प्रकार")}
+                summary={tr(
+                  `${groupRooms.length} rooms`,
+                  `${groupRooms.length} खोल्या`
+                )}
                 expanded={openAccordion === "dm-room-identities"}
                 onToggle={() => toggleAccordion("dm-room-identities")}
               >
                 <section className="customize-room-identity-list">
                   <p>
                     {tr(
-                      "Change the room number or switch this vacant room to AC or NAC.",
-                      "रिकाम्या खोलीचा क्रमांक बदला किंवा प्रकार AC / NAC करा."
+                      "Change the room number and category when the room has no active or future usage.",
+                      "सक्रिय किंवा भविष्यातील वापर नसताना खोलीचा क्रमांक आणि प्रकार बदला."
                     )}
                   </p>
                   <div className="customize-rate-grid">
-                    {groupRooms
-                      .filter((room) => room.is_bookable)
-                      .map((room) => (
+                    {groupRooms.map((room) => (
                         <article className="customize-rate-card" key={`identity:${room.id}`}>
                           <div className="customize-rate-card-heading">
                             <div className="customize-rate-room-mark" aria-hidden="true">DM</div>
@@ -1211,6 +1153,43 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
                             </div>
                           </div>
                           {renderRoomIdentityEditor(room)}
+                          {renderMaintenanceControl(room)}
+                          <div className="customize-rate-fields">
+                            <strong className="customize-rate-settings-heading">
+                              {tr("ROOM SETTINGS", "खोलीची सेटिंग")}
+                            </strong>
+                            {fields
+                              .filter((field) => field.key.endsWith("_capacity"))
+                              .map((field) => (
+                                <label className="customize-rate-field" key={field.key}>
+                                  <span>{tr(field.label, field.label)}</span>
+                                  <span className="customize-rate-input-wrap">
+                                    <input
+                                      aria-label={`${room.room_number} ${field.label}`}
+                                      type="number"
+                                      min={field.min}
+                                      step={field.step}
+                                      value={room[field.key] ?? ""}
+                                      onChange={(event) =>
+                                        updateRoom(room.id, field.key, event.target.value)
+                                      }
+                                    />
+                                  </span>
+                                </label>
+                              ))}
+                          </div>
+                          <div className="customize-rate-card-footer">
+                            <span>{tr("Capacity only", "फक्त क्षमता")}</span>
+                            <button
+                              type="button"
+                              onClick={() => void saveRoom(room)}
+                              disabled={savingKey !== null}
+                            >
+                              {savingKey === `room:${room.id}`
+                                ? tr("Saving…", "जतन होत आहे...")
+                                : tr("Save capacity", "क्षमता जतन करा")}
+                            </button>
+                          </div>
                         </article>
                       ))}
                   </div>
