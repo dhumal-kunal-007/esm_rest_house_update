@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import "../App.css";
 import "./ReceptionistDashboard.css";
@@ -96,6 +96,7 @@ interface RoomAssignment {
   acceptance_status?: string;
   booking_status?: string;
   allotment_status?: string;
+  guest_id?: string;
   has_successful_payment_invoice?: boolean;
 }
 
@@ -798,6 +799,8 @@ function ReceptionistDashboard({
   const [dormitoryAction, setDormitoryAction] = useState<"CHECK_IN" | "CHECK_OUT" | null>(null);
   const [bulkCheckInBeds, setBulkCheckInBeds] = useState<string[]>([]);
   const [bulkCheckOutBeds, setBulkCheckOutBeds] = useState<string[]>([]);
+  const [roomStayGuestSelection, setRoomStayGuestSelection] = useState<{ signature: string; ids: string[] } | null>(null);
+  const [roomBookingGuestSelection, setRoomBookingGuestSelection] = useState<{ signature: string; keys: string[] } | null>(null);
   const bulkCheckoutKeys = useRef(new Map<string, string>());
   const [cancellableBedBooking, setCancellableBedBooking] = useState("");
   const [cancellationOverlay, setCancellationOverlay] = useState("");
@@ -819,15 +822,13 @@ function ReceptionistDashboard({
   const [busy, setBusy] = useState(false);
   const [checkoutSettlementReady, setCheckoutSettlementReady] = useState(false);
   const [bedSettlementReady, setBedSettlementReady] = useState<Record<string, boolean>>({});
-  const bedSettlementCallbacks = useRef(new Map<string, (ready: boolean) => void>());
-  const bedSettlementCallback = (id: string) => {
-    let callback = bedSettlementCallbacks.current.get(id);
-    if (!callback) {
-      callback = ready => setBedSettlementReady(current => current[id] === ready ? current : { ...current, [id]: ready });
-      bedSettlementCallbacks.current.set(id, callback);
+  const bedSettlementCallbacks = useMemo(() => {
+    const callbacks = new Map<string, (ready: boolean) => void>();
+    for (const id of bulkCheckOutBeds) {
+      callbacks.set(id, ready => setBedSettlementReady(current => current[id] === ready ? current : { ...current, [id]: ready }));
     }
-    return callback;
-  };
+    return callbacks;
+  }, [bulkCheckOutBeds]);
   const [checkoutFollowup, setCheckoutFollowup] = useState<CheckoutFollowup | null>(null);
   const [checkoutBill, setCheckoutBill] = useState<CheckoutBillPreviewData | null>(null);
   const [checkoutBillRecovery, setCheckoutBillRecovery] = useState<CheckoutFollowup | null>(null);
@@ -866,6 +867,7 @@ function ReceptionistDashboard({
   const pendingHousekeepingCycleRef = useRef<RoomHousekeepingCycle | null>(null);
   const [housekeepingBusy, setHousekeepingBusy] = useState(false);
   const [housekeepingError, setHousekeepingError] = useState("");
+  const [dismissedHousekeepingCycleId, setDismissedHousekeepingCycleId] = useState<string | null>(null);
   const [cleaningClockNow, setCleaningClockNow] = useState(0);
   const [bedHousekeepingAssignment, setBedHousekeepingAssignment] = useState("");
   const housekeepingDialog = useRef<HTMLDialogElement>(null);
@@ -1201,12 +1203,14 @@ function ReceptionistDashboard({
       if (dialog.open) dialog.close();
       return;
     }
-    if (!housekeepingReady || pendingHousekeepingCycle) {
+    if (!housekeepingReady || !pendingHousekeepingCycle) {
+      if (dialog.open) dialog.close();
+    } else if (pendingHousekeepingCycle.id === dismissedHousekeepingCycleId) {
+      if (dialog.open) dialog.close();
+    } else {
       if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
     }
-  }, [checkoutFollowup, checkoutBill, housekeepingReady, pendingHousekeepingCycle]);
+  }, [checkoutFollowup, checkoutBill, housekeepingReady, pendingHousekeepingCycle, dismissedHousekeepingCycleId]);
 
   useEffect(() => {
     const dialog = bookingTurnoverDialog.current;
@@ -1218,16 +1222,12 @@ function ReceptionistDashboard({
     }
   }, [bookingTurnoverNotice]);
 
-  useEffect(() => {
-    if (
-      acceptedRoomTimeConflict &&
-      (acceptedRoomTimeConflict.room.id !== selectedRoomId ||
-        acceptedRoomTimeConflict.requestedCheckInDate !== selectedDate ||
-        acceptedRoomTimeConflict.requestedCheckInTime !== expectedCheckInTime)
-    ) {
-      setAcceptedRoomTimeConflict(null);
-    }
-  }, [acceptedRoomTimeConflict, selectedRoomId, selectedDate, expectedCheckInTime]);
+  const currentAcceptedRoomTimeConflict = acceptedRoomTimeConflict &&
+    acceptedRoomTimeConflict.room.id === selectedRoomId &&
+    acceptedRoomTimeConflict.requestedCheckInDate === selectedDate &&
+    acceptedRoomTimeConflict.requestedCheckInTime === expectedCheckInTime
+    ? acceptedRoomTimeConflict
+    : null;
 
   useEffect(() => {
     if (!rooms.some((room) => room.housekeeping_cycle?.state === "CLEANING")) return;
@@ -1326,6 +1326,7 @@ function ReceptionistDashboard({
     ...guest, name: applicantName, aadhaar, mobile, address: applicantAddress, email,
     document: applicantDocument, hasSavedDocument: Boolean(applicantDocument),
   }) : guestRows;
+  const roomBookingGuestSignature = [showStayDetails, bookingView, operation, occupants.length].join("::");
   const handleHoldConflict = useCallback((ids: string[], reason: string) => {
     if (bookingSubmitting.current) return;
     setOccupants(rows => rows.map(row => row.bedId && ids.includes(row.bedId) ? { ...row, bedId: undefined } : row));
@@ -1376,6 +1377,9 @@ function ReceptionistDashboard({
   const selectableRooms =
     showStayDetails && bookingView === "ROOMS" ? [...stayRooms.values()] : rooms;
   const selectedRoom = selectableRooms.find((room) => room.id === selectedRoomId) ?? null;
+  const selectedRoomHasStay = Boolean(
+    selectedRoom && hasReservationStatus(selectedRoom.room_status.toUpperCase())
+  );
   const requiredSavedGuestGender = isDormitoryBooking && selectedRoom
     ? roomGroupKey(selectedRoom) === "FEMALE_DM" ? "FEMALE" : "MALE"
     : null;
@@ -1407,6 +1411,11 @@ function ReceptionistDashboard({
         (item.bed_id ?? null) === (selectedReservation.bed_id ?? null)
       )
     : [];
+  const roomStayGuestSignature = [showStayDetails, bookingView, selectedReservation?.allotment_id ?? "", stayOccupants.map(item => item.guest_id).filter(Boolean).join("|")].join("::");
+  const defaultAllRoomStayGuests = showStayDetails && bookingView === "ROOMS" && Boolean(selectedReservation);
+  const roomSelectedGuestIds = roomStayGuestSelection?.signature === roomStayGuestSignature
+    ? roomStayGuestSelection.ids
+    : defaultAllRoomStayGuests ? stayOccupants.map(item => item.guest_id).filter(Boolean) : [];
   const selectedBookingAllocations = selectedReservation
     ? stayReservations.filter((item) => item.booking_id === selectedReservation.booking_id)
     : [];
@@ -1451,10 +1460,7 @@ function ReceptionistDashboard({
     ? [...new Set([selectedRoomId, ...occupantRooms.flatMap((room) => room ? [room.id] : [])])].sort().join(",")
     : "";
   const hasAcceptedRoomTimeConflict = Boolean(
-    acceptedRoomTimeConflict &&
-    acceptedRoomTimeConflict.room.id === selectedRoomId &&
-    acceptedRoomTimeConflict.requestedCheckInDate === selectedDate &&
-    acceptedRoomTimeConflict.requestedCheckInTime === expectedCheckInTime &&
+    currentAcceptedRoomTimeConflict &&
     ["AVAILABLE", "OCCUPIED", "RESERVED", "BOOKED", "PENDING_APPROVAL"].includes(
       selectedRoom?.room_status.toUpperCase() ?? ""
     )
@@ -1887,7 +1893,7 @@ function ReceptionistDashboard({
     invoicePath: string,
     applicationPath: string,
   ) => {
-    const turnoverNotice = bookingTurnoverNotice ?? acceptedRoomTimeConflict;
+    const turnoverNotice = bookingTurnoverNotice ?? currentAcceptedRoomTimeConflict;
     setInvoicePrintError("");
     setApplicationSaveError("");
     setSavedBookingApplication(applicationPath);
@@ -2471,6 +2477,59 @@ function ReceptionistDashboard({
         item.room_id === room.id &&
         (bedId ? item.bed_id === bedId : item.bed_id == null)
       );
+
+      const checkInResponse = await apiFetch(
+        "http://localhost:5000/api/check-ins/eligible",
+        { cache: "no-store" }
+      );
+      const checkInData = await checkInResponse.json();
+      if (!checkInResponse.ok) throw new Error(checkInData.message || "Unable to load existing check-in booking.");
+      const checkInList = Array.isArray(checkInData)
+        ? checkInData as Reservation[]
+        : Array.isArray(checkInData.guests) ? checkInData.guests as Reservation[] : [];
+      const checkInMatches = checkInList.filter((item) =>
+        item.room_id === room.id &&
+        (bedId ? item.bed_id === bedId : item.bed_id == null)
+      );
+      const checkInCandidates = checkoutMatches.length > 0
+        ? checkInMatches.filter((pendingGuest) =>
+            checkoutMatches.some((checkedInGuest) =>
+              checkedInGuest.booking_id === pendingGuest.booking_id &&
+              (bedId ? checkedInGuest.bed_id === pendingGuest.bed_id : checkedInGuest.bed_id == null)
+            )
+          )
+        : checkInMatches;
+      if (checkInCandidates.length > 0) {
+        resetBookingFields();
+        resetDependentState();
+        setOperation("CHECK_IN");
+        setReservations(checkInList);
+        setSelectedRoomId(room.id);
+        setSelectedDetailsBedId(bedId ?? "");
+        const selected = checkInCandidates[0];
+        selectStayReservation(selected);
+        setOccupants(checkInCandidates.filter((item) =>
+          item.booking_id === selected.booking_id &&
+          (item.bed_id ?? null) === (selected.bed_id ?? null)
+        ).map((item) => ({
+          ...emptyGuest(),
+          rowKey: ++nextOccupantKey,
+          relationship: normalizeRelationship(item.relationship ?? ""),
+          name: item.guest_name?.trim() ?? "",
+          mobile: item.mobile_number?.trim() ?? "",
+          aadhaar: item.guest_aadhaar_last4 ?? "",
+          age: item.age == null ? "" : String(item.age),
+          gender: item.gender?.trim().toUpperCase() === "FEMALE" ? "FEMALE"
+            : item.gender?.trim().toUpperCase() === "MALE" ? "MALE"
+            : "",
+          roomId: item.room_id,
+          bedId: item.bed_id ?? undefined,
+        })));
+        setMessage("Remaining guests loaded. Select the guests who are arriving for check-in.");
+        setInventoryRevision((revision) => revision + 1);
+        return;
+      }
+
       if (checkoutMatches.length > 0) {
         resetBookingFields();
         resetDependentState();
@@ -2503,49 +2562,6 @@ function ReceptionistDashboard({
         return;
       }
 
-      const checkInResponse = await apiFetch(
-        "http://localhost:5000/api/check-ins/eligible",
-        { cache: "no-store" }
-      );
-      const checkInData = await checkInResponse.json();
-      if (!checkInResponse.ok) throw new Error(checkInData.message || "Unable to load existing check-in booking.");
-      const checkInList = Array.isArray(checkInData)
-        ? checkInData as Reservation[]
-        : Array.isArray(checkInData.guests) ? checkInData.guests as Reservation[] : [];
-      const checkInMatches = checkInList.filter((item) =>
-        item.room_id === room.id &&
-        (bedId ? item.bed_id === bedId : item.bed_id == null)
-      );
-      if (checkInMatches.length > 0) {
-        resetBookingFields();
-        resetDependentState();
-        setOperation("CHECK_IN");
-        setReservations(checkInList);
-        setSelectedRoomId(room.id);
-        setSelectedDetailsBedId(bedId ?? "");
-        const selected = checkInMatches[0];
-        selectStayReservation(selected);
-        setOccupants(checkInMatches.filter((item) =>
-          item.booking_id === selected.booking_id &&
-          (item.bed_id ?? null) === (selected.bed_id ?? null)
-        ).map((item) => ({
-          ...emptyGuest(),
-          rowKey: ++nextOccupantKey,
-          relationship: normalizeRelationship(item.relationship ?? ""),
-          name: item.guest_name?.trim() ?? "",
-          mobile: item.mobile_number?.trim() ?? "",
-          aadhaar: item.guest_aadhaar_last4 ?? "",
-          age: item.age == null ? "" : String(item.age),
-          gender: item.gender?.trim().toUpperCase() === "FEMALE" ? "FEMALE"
-            : item.gender?.trim().toUpperCase() === "MALE" ? "MALE"
-            : "",
-          roomId: item.room_id,
-          bedId: item.bed_id ?? undefined,
-        })));
-        setMessage("Existing confirmed booking loaded. Review details before check-in.");
-        setInventoryRevision((revision) => revision + 1);
-        return;
-      }
       resetBookingFields();
       resetDependentState();
       setSelectedRoomId(room.id);
@@ -3235,11 +3251,9 @@ function ReceptionistDashboard({
       transactionNumber,
       roomCategory: occupantRooms[0]?.category_name ?? selectedRoom!.category_name,
     };
-    const acceptedConflictForBooking = acceptedRoomTimeConflict &&
-      acceptedRoomTimeConflict.room.id === selectedRoom?.id &&
-      acceptedRoomTimeConflict.requestedCheckInDate === selectedDate &&
-      acceptedRoomTimeConflict.requestedCheckInTime === expectedCheckInTime
-      ? acceptedRoomTimeConflict
+    const acceptedConflictForBooking = currentAcceptedRoomTimeConflict &&
+      currentAcceptedRoomTimeConflict.room.id === selectedRoom?.id
+      ? currentAcceptedRoomTimeConflict
       : null;
     bookingSubmitting.current = true;
     setBusy(true);
@@ -3289,6 +3303,7 @@ function ReceptionistDashboard({
                   room_id: reservation.room_id,
                   checked_in_by: user.id,
                   pre_check_in: preCheckIn,
+                  guest_ids: roomSelectedGuestIds,
                 }
               : {
                   allotment_id: reservation.allotment_id,
@@ -3595,6 +3610,7 @@ function ReceptionistDashboard({
                   room_id: selectedReservation.room_id,
                   checked_out_by: user.id,
                   checkout_type: checkoutType,
+                  guest_ids: roomSelectedGuestIds,
                   additional_person_count: 0,
                   other_relation_count: 0,
                   skip_refund: skipRefund,
@@ -4095,7 +4111,7 @@ function ReceptionistDashboard({
             const item = reservations.find(reservation => reservation.allotment_id === id);
             return item ? <details key={id}>
               <summary>Bed {item.bed_number} · {item.booking_reference} · {bedSettlementReady[id] ? "settled" : "calculate charges"}</summary>
-              <CheckoutSettlementStep request={{ booking_id: item.booking_id, allotment_id: item.allotment_id, checkout_type: checkoutTypeFor(item), additional_person_count: 0, other_relation_count: 0 }} receivedBy={user.id} onReadinessChange={bedSettlementCallback(id)} />
+              <CheckoutSettlementStep request={{ booking_id: item.booking_id, allotment_id: item.allotment_id, checkout_type: checkoutTypeFor(item), additional_person_count: 0, other_relation_count: 0 }} receivedBy={user.id} onReadinessChange={bedSettlementCallbacks.get(id)!} />
             </details> : null;
           })}
         </div>}
@@ -4280,7 +4296,7 @@ function ReceptionistDashboard({
   );
 
   return (
-    <main className={`receptionist-static-dashboard${resumeBookingId && !resumeBookingActionsOnly ? " receptionist-dashboard-resuming" : ""}${(isBookingOperation || dormitoryAction) && (!resumeBookingId || resumeBookingActionsOnly) ? " receptionist-applicant-screen" : ""}${isDormitoryBooking ? " receptionist-dm-booking" : ""}${isCheckOut && bookingView === "ROOMS" ? " receptionist-room-checkout-dashboard" : ""}`}>
+    <main className={`receptionist-static-dashboard${resumeBookingId && !resumeBookingActionsOnly ? " receptionist-dashboard-resuming" : ""}${(isBookingOperation || dormitoryAction || isRoomStayFlow) && (!resumeBookingId || resumeBookingActionsOnly) ? " receptionist-applicant-screen" : ""}${isRoomStayFlow ? " receptionist-room-stay-dashboard" : ""}${isDormitoryBooking ? " receptionist-dm-booking" : ""}`}>
       <header className="receptionist-static-header">
         <div>
           <span className="receptionist-static-eyebrow">Sainik Rest House</span>
@@ -4661,9 +4677,9 @@ function ReceptionistDashboard({
 
       {showStayDetails || showDmRefundWorkspace ? (
         bookingView === "DORMITORY" ? dormitoryStayWorkspace : (
-        <section className={`receptionist-static-workspace receptionist-check-in${isCheckOut ? " receptionist-room-checkout-layout" : ""}`}>
+        <section className={`receptionist-static-workspace receptionist-check-in receptionist-room-stay-workspace${isCheckOut ? " receptionist-room-checkout-layout" : ""}`}>
           <div className="receptionist-applicant-panel">
-            <h2>Booking Details</h2>
+            <h2>Applicant Details</h2>
             {selectedRoom && stayChoices.length > 0 &&
               (stayChoices.length > 1 || !selectedReservation) && (
                 <label>
@@ -4750,10 +4766,21 @@ function ReceptionistDashboard({
             <h2>Guest / Occupant Details</h2>
             {selectedReservation && (
               <table className="receptionist-check-in-guests">
-                <thead><tr><th scope="col">Name</th><th scope="col">Relationship</th><th scope="col">Mobile</th><th scope="col">Room / Bed</th>{isCheckOut && <th scope="col">Actual Check-in</th>}</tr></thead>
+                <thead><tr>{bookingView === "ROOMS" && <th scope="col">Select</th>}<th scope="col">Name</th><th scope="col">Relationship</th><th scope="col">Mobile</th><th scope="col">Room / Bed</th>{isCheckOut && <th scope="col">Actual Check-in</th>}</tr></thead>
                 <tbody>
                   {stayOccupants.map((item) => (
                     <tr key={item.allotment_id}>
+                      {bookingView === "ROOMS" && <td><input type="checkbox" aria-label={`Select ${item.guest_name}`} checked={roomSelectedGuestIds.includes(item.guest_id)} onChange={(event) => setRoomStayGuestSelection(current => {
+                        const selected = current?.signature === roomStayGuestSignature
+                          ? current.ids
+                          : defaultAllRoomStayGuests ? stayOccupants.map(row => row.guest_id).filter(Boolean) : [];
+                        return {
+                          signature: roomStayGuestSignature,
+                          ids: event.target.checked
+                            ? [...selected, item.guest_id]
+                            : selected.filter(id => id !== item.guest_id),
+                        };
+                      })} /></td>}
                       <td>{item.guest_name}</td>
                       <td>{item.relationship || "—"}</td>
                       <td>{item.mobile_number || "—"}</td>
@@ -4766,10 +4793,26 @@ function ReceptionistDashboard({
             )}
             {!selectedReservation && roomAssignmentsForDetails.length > 0 && (
               <table className="receptionist-check-in-guests">
-                <thead><tr><th scope="col">Name</th><th scope="col">Relationship</th><th scope="col">Mobile</th><th scope="col">Room</th>{roomAssignmentsForDetails.some((item) => item.actual_check_in_at) && <th scope="col">Actual Check-in</th>}</tr></thead>
+                <thead><tr>{bookingView === "ROOMS" && <th scope="col">Select</th>}<th scope="col">Name</th><th scope="col">Relationship</th><th scope="col">Mobile</th><th scope="col">Room</th>{roomAssignmentsForDetails.some((item) => item.actual_check_in_at) && <th scope="col">Actual Check-in</th>}</tr></thead>
                 <tbody>
                   {roomAssignmentsForDetails.map((item, index) => (
                     <tr key={item.allotment_id ?? `${item.booking_reference ?? "booking"}-${index}`}>
+                      {bookingView === "ROOMS" && <td><input type="checkbox" aria-label={`Select ${item.guest_name || "guest"}`} checked={Boolean(item.guest_id && roomSelectedGuestIds.includes(item.guest_id))} onChange={(event) => {
+                        const guestId = item.guest_id;
+                        if (!guestId) return;
+                        const checked = event.target.checked;
+                        setRoomStayGuestSelection(current => {
+                          const selected = current?.signature === roomStayGuestSignature
+                            ? current.ids
+                            : defaultAllRoomStayGuests ? stayOccupants.map(row => row.guest_id).filter(Boolean) : [];
+                          return {
+                            signature: roomStayGuestSignature,
+                            ids: checked
+                              ? [...selected, guestId]
+                              : selected.filter(id => id !== guestId),
+                          };
+                        });
+                      }} /></td>}
                       <td>{item.guest_name || "—"}</td>
                       <td>{item.relationship || "—"}</td>
                       <td>{item.mobile_number || "—"}</td>
@@ -5192,7 +5235,7 @@ function ReceptionistDashboard({
           {savedGuestProfiles.length > 0 && (
             <div className="receptionist-saved-guests">
               <span>Saved occupants</span>
-              {savedGuestProfiles.map((profile) => {
+              {savedGuestProfiles.slice(0, 7).map((profile) => {
                 const relationship = normalizeRelationship(profile.relationship);
                 const selected = occupants.some(
                   (guest) => guest.familyProfileId === profile.id
@@ -5214,15 +5257,37 @@ function ReceptionistDashboard({
                         void toggleSavedGuest(profile, event.target.checked)
                       }
                     />
-                    {profile.guest_name} · {relationshipOptions.find((option) => option.value === relationship)?.label ?? relationship}
+                    {profile.guest_name}
                   </label>
                 );
               })}
+              {savedGuestProfiles.length > 7 && (
+                <select
+                  aria-label="More saved occupants"
+                  className="receptionist-saved-guests-more"
+                  value=""
+                  onChange={(event) => {
+                    const profile = savedGuestProfiles
+                      .slice(7)
+                      .find((item) => item.id === event.target.value);
+                    if (profile) void toggleSavedGuest(profile, true);
+                  }}
+                >
+                  <option value="">More occupants</option>
+                  {savedGuestProfiles.slice(7).filter((profile) =>
+                    !occupants.some((guest) => guest.familyProfileId === profile.id)
+                  ).map((profile) => (
+                    <option key={profile.id} value={profile.id}>{profile.guest_name}</option>
+                  ))}
+                </select>
+              )}
             </div>
           )}
           <div className={`receptionist-occupant-table${savedGuestProfiles.length > 0 ? " has-saved-guests" : ""}`}>
             <div className={`receptionist-occupant-row header${isBedBooking ? " has-bed" : ""}`}>
-              {isDormitoryBooking && <><span>Select</span><span>Bed</span><span>Status</span></>}<span>Relationship</span><span>Name</span><span>Age</span><span>Gender</span><span>Aadhaar</span><span>Mobile</span><span>Document</span>
+              {isDormitoryBooking && <><span>Select</span><span>Bed</span><span>Status</span></>}
+              {!isDormitoryBooking && <span>Select</span>}
+              <span>Relationship</span><span>Name</span><span>Age</span><span>Gender</span><span>Aadhaar</span><span>Mobile</span><span>Document</span>
               {isBedBooking && <><span>Occupancy Category</span>{!isDormitoryBooking && <><span>Room</span><span>Bed</span></>}</>}
               <span aria-hidden="true" />
             </div>
@@ -5240,11 +5305,40 @@ function ReceptionistDashboard({
                 key={bed?.id ?? guest.rowKey}
                 data-active={isBedBooking && guest.rowKey === activeGuestKey}
                 onClick={(event) => {
+                  if (!(event.target as HTMLElement).closest("input,select,button") && guest.familyProfileId) {
+                    const profile = savedGuestProfiles.find((item) => item.id === guest.familyProfileId);
+                    if (profile) {
+                      const relationship = normalizeRelationship(profile.relationship);
+                      setOccupants((current) => current.map((row) =>
+                        row.rowKey === guest.rowKey ? { ...row, relationship } : row
+                      ));
+                    }
+                  }
                   if (bed && selectedRoom && ["OCCUPIED", "RESERVED", "BOOKED"].includes(bed.bed_status.toUpperCase()) &&
                       !(event.target as HTMLElement).closest("button, input, select")) void loadExistingDormitoryStayForBed(selectedRoom, bed);
                 }}
                 onFocusCapture={() => { if (isBedBooking) setActiveGuestKey(guest.rowKey); }}
               >
+                {!isDormitoryBooking && (
+                  <input
+                    type="checkbox"
+                    aria-label={`Select occupant ${index + 1}`}
+                    checked={roomBookingGuestSelection?.signature !== roomBookingGuestSignature || roomBookingGuestSelection.keys.includes(String(guest.rowKey))}
+                    disabled={guestEditingDisabled || rowDisabled}
+                    onChange={(event) => setRoomBookingGuestSelection(current => {
+                      const selected = current?.signature === roomBookingGuestSignature
+                        ? current.keys
+                        : occupants.map(row => String(row.rowKey));
+                      const guestKey = String(guest.rowKey);
+                      return {
+                        signature: roomBookingGuestSignature,
+                        keys: event.target.checked
+                          ? [...selected, guestKey]
+                          : selected.filter(key => key !== guestKey),
+                      };
+                    })}
+                  />
+                )}
                 {bed && <>
                   <input type="checkbox" checked={bed.bed_status.toUpperCase() === "AVAILABLE" ? !dormitoryAction && index >= 0 : dormitoryAction ? reservations.some(item => item.bed_id === bed.id && (dormitoryAction === "CHECK_IN" ? bulkCheckInBeds : bulkCheckOutBeds).includes(item.allotment_id)) : false} disabled={busy || Boolean(resumeBookingId) || !["AVAILABLE", "OCCUPIED", "RESERVED", "BOOKED"].includes(bed.bed_status.toUpperCase()) || Boolean(dormitoryAction && bed.bed_status.toUpperCase() === "AVAILABLE")} aria-label={"Select bed " + bed.bed_number} onChange={event => {
                     if (bed.bed_status.toUpperCase() !== "AVAILABLE") {
@@ -5391,8 +5485,12 @@ function ReceptionistDashboard({
                     setOccupants((current) => current.map((item) => item.rowKey === guest.rowKey ? { ...item, document: file } : item));
                   }} />
                   </>}
-                  {guest.document && <DocumentIconButton action="view" label={`View occupant ${index + 1} ID document`}
-                    onClick={() => viewDocument(guest.document ?? null)} />}
+                  <DocumentIconButton
+                    action="view"
+                    label={`View occupant ${index + 1} ID document`}
+                    disabled={!guest.document}
+                    onClick={() => viewDocument(guest.document ?? null)}
+                  />
                 </div>
                 {isBedBooking && (
                   <select
@@ -5502,12 +5600,9 @@ function ReceptionistDashboard({
           <button
             type="button"
             className="primary-action"
-            title={savedBookingInvoice ? "Confirm the generated booking" : "Generate an invoice before confirming the booking."}
-            disabled={!savedBookingInvoice || busy}
-            onClick={() => {
-              savedBookingInvoiceDialog.current?.close();
-              setMessage("Booking confirmed.");
-            }}
+            title={invoiceReason || "Confirm booking"}
+            disabled={isRoomLocked || busy || Boolean(applicationReason) || Boolean(invoiceReason) || paymentIssues.size > 0 || !(total > 0)}
+            onClick={() => void submitBookingDetails()}
           >Book</button>
         </>}
         {bookingView === "DORMITORY" && <button type="button" className="secondary-action"
@@ -5518,19 +5613,27 @@ function ReceptionistDashboard({
         {isCheckIn && dormitoryAction === "CHECK_IN" && <button type="button" className="secondary-action"
           disabled={busy || bulkCheckInBeds.length === 0}
           onClick={() => void cancelSelectedBeds()}>Cancel selected bed(s)</button>}
-        {(bookingView !== "ROOMS" || isCheckIn) && <button
+        {(isCheckIn || isCheckOut) && <button
           type="button"
           className="primary-action"
           title={stayReason || (isCheckIn && !selectedReservation ? "Select a reservation to check in." : undefined)}
           disabled={busy || (isDormitoryBooking && !dormitoryAction) || Boolean(stayReason) || (isCheckIn
             ? (!selectedReservation || selectedReservation.check_in_status === "CHECKED_IN" || selectedReservation.check_in_available === false || Boolean(blockingBooking) || selectedReservation.housekeeping_incomplete)
-            : Boolean(dormitoryAction))}
-          onClick={() => isCheckIn ? dormitoryAction === "CHECK_IN" && bulkCheckInBeds.length > 1 ? void performBulkCheckIn(false) : void performCheckIn() : openStayOperation("CHECK_IN")}
+            : bookingView === "ROOMS" ? !isBookingOperation || !selectedRoomHasStay : Boolean(dormitoryAction))}
+          onClick={() => isCheckIn
+            ? dormitoryAction === "CHECK_IN" && bulkCheckInBeds.length > 1 ? void performBulkCheckIn(false) : void performCheckIn()
+            : isBookingOperation && selectedRoom && selectedRoomHasStay
+              ? void loadExistingStayForRoom(selectedRoom)
+              : openStayOperation("CHECK_IN")}
         >
           Check-in
         </button>}
-        {!processingRefund && (bookingView !== "ROOMS" || isCheckOut) && <button type="button" className="primary-action" disabled={busy || (isDormitoryBooking && !dormitoryAction) || (isCheckOut ? (!selectedReservation || selectedReservation.action_ineligible || missingLateRate || !allCheckoutSettlementsReady) : true)}
-          onClick={() => isCheckOut ? dormitoryAction === "CHECK_OUT" && bulkCheckOutBeds.length > 1 ? void performBulkCheckOut() : void performCheckOut() : openStayOperation("CHECK_OUT")}>
+        {!processingRefund && (isCheckIn || isCheckOut) && <button type="button" className="primary-action" disabled={busy || (isDormitoryBooking && !dormitoryAction) || (isCheckOut ? (!selectedReservation || selectedReservation.action_ineligible || missingLateRate || !allCheckoutSettlementsReady) : bookingView === "ROOMS" ? !isBookingOperation || !selectedRoomHasStay : true)}
+          onClick={() => isCheckOut
+            ? dormitoryAction === "CHECK_OUT" && bulkCheckOutBeds.length > 1 ? void performBulkCheckOut() : void performCheckOut()
+            : isBookingOperation && selectedRoom && selectedRoomHasStay
+              ? void loadExistingStayForRoom(selectedRoom)
+              : openStayOperation("CHECK_OUT")}>
           {needsRefundChoice && refundChoice === "YES" ? "Process refund" : "Check-out"}
         </button>}
       </footer>
@@ -5684,7 +5787,7 @@ function ReceptionistDashboard({
               Room {pendingHousekeepingCycle.room_number} · {pendingHousekeepingCycle.category_name}
               {pendingHousekeepingCycle.booking_reference && ` · ${pendingHousekeepingCycle.booking_reference}`}
             </p>
-            <p>Assign cleaning now. The room stays unavailable until marked done or two hours after assignment.</p>
+            <p>You can continue with other bookings. This room stays unavailable until cleaning is assigned and completed.</p>
           </>
         ) : (
           <p>{housekeepingReady ? "No pending cleaning assignments." : "Checking for pending cleaning assignments…"}</p>
@@ -5696,9 +5799,17 @@ function ReceptionistDashboard({
           </button>
         )}
         {pendingHousekeepingCycle && (
-          <button type="button" className="primary-action" disabled={housekeepingBusy} onClick={() => void assignHousekeeping()}>
-            {housekeepingBusy ? "Assigning…" : "Assign cleaning"}
-          </button>
+          <div className="receptionist-housekeeping-actions">
+            <button type="button" className="secondary-action" onClick={() => {
+              setDismissedHousekeepingCycleId(pendingHousekeepingCycle.id);
+              housekeepingDialog.current?.close();
+            }}>
+              Continue to other bookings
+            </button>
+            <button type="button" className="primary-action" disabled={housekeepingBusy} onClick={() => void assignHousekeeping()}>
+              {housekeepingBusy ? "Assigning…" : "Assign cleaning"}
+            </button>
+          </div>
         )}
       </dialog>
       {checkoutFollowup && (
