@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "../api";
+import Accordion from "../components/Accordion";
 import { useLanguage } from "../i18n/LanguageContext";
 import "../App.css";
 
@@ -190,6 +191,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
   });
   const [dmRatesDiffer, setDmRatesDiffer] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [openAccordion, setOpenAccordion] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [message, setMessage] = useState("");
@@ -286,7 +288,14 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
       group,
       rooms: rooms.filter((room) => getRoomGroup(room) === group),
     }))
-    .filter(({ rooms: groupRooms }) => groupRooms.length > 0);
+    .filter(
+      ({ group, rooms: groupRooms }) =>
+        groupRooms.length > 0 || ["AC", "NAC", "DM", "HALL"].includes(group)
+    );
+
+  const toggleAccordion = (sectionId: string) => {
+    setOpenAccordion((current) => (current === sectionId ? null : sectionId));
+  };
 
   const updateRoom = (
     roomId: string,
@@ -905,7 +914,13 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
             <strong>{tr("No active rooms found", "सक्रिय खोल्या सापडल्या नाहीत")}</strong>
           </div>
         ) : (
-          <>
+          <div className="customize-rate-sections">
+          <Accordion
+            id="delayed-checkout"
+            title={tr("Delayed Check-Out Fine Rates", "उशिरा चेक-आउट दंडाचे दर")}
+            expanded={openAccordion === "delayed-checkout"}
+            onToggle={() => toggleAccordion("delayed-checkout")}
+          >
           <section className="customize-rate-category">
             <header className="customize-rate-category-heading">
               <div>
@@ -981,9 +996,16 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
               </button>
             </div>
           </section>
-          <div className="customize-rate-sections">
-            {groupedRooms.map(({ group, rooms: groupRooms }) => (
-              <section className={`customize-rate-category category-${group.toLowerCase()}`} key={group}>
+          </Accordion>
+            {groupedRooms.flatMap(({ group, rooms: groupRooms }) => [
+              <Accordion
+                key={`category:${group}`}
+                id={`category-${group.toLowerCase()}`}
+                title={`${tr("ROOM CATEGORY", "खोलीचा प्रकार")} – ${group}`}
+                expanded={openAccordion === `category-${group.toLowerCase()}`}
+                onToggle={() => toggleAccordion(`category-${group.toLowerCase()}`)}
+              >
+              <section className={`customize-rate-category category-${group.toLowerCase()}`}>
                 <header className="customize-rate-category-heading">
                   <div>
                     <span>{tr("ROOM CATEGORY", "खोलीचा प्रकार")}</span>
@@ -1054,32 +1076,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
                       </article>
                     </div>
 
-                    <section className="customize-room-identity-list">
-                      <h3>{tr("DM room names and categories", "DM खोलीचे नाव आणि प्रकार")}</h3>
-                      <p>
-                        {tr(
-                          "Change the room number or switch this vacant room to AC or NAC.",
-                          "रिकाम्या खोलीचा क्रमांक बदला किंवा प्रकार AC / NAC करा."
-                        )}
-                      </p>
-                      <div className="customize-rate-grid">
-                        {groupRooms
-                          .filter((room) => room.is_bookable)
-                          .map((room) => (
-                          <article className="customize-rate-card" key={`identity:${room.id}`}>
-                            <div className="customize-rate-card-heading">
-                              <div className="customize-rate-room-mark" aria-hidden="true">DM</div>
-                              <div>
-                                <span>{room.category_name}</span>
-                                <h3>{room.room_number}</h3>
-                                {renderRoomInventoryBadges(room)}
-                              </div>
-                            </div>
-                            {renderRoomIdentityEditor(room)}
-                          </article>
-                        ))}
-                      </div>
-                    </section>
+
 
                     <details className="customize-dm-capacities">
                       <summary>
@@ -1185,9 +1182,42 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
                   </div>
                 )}
               </section>
-            ))}
+              </Accordion>,
+              ...(group === "DM" ? [<Accordion
+                key="dm-room-identities"
+                id="dm-room-identities"
+                title={tr("DM Room Names and Categories", "DM खोलीचे नाव आणि प्रकार")}
+                expanded={openAccordion === "dm-room-identities"}
+                onToggle={() => toggleAccordion("dm-room-identities")}
+              >
+                <section className="customize-room-identity-list">
+                  <p>
+                    {tr(
+                      "Change the room number or switch this vacant room to AC or NAC.",
+                      "रिकाम्या खोलीचा क्रमांक बदला किंवा प्रकार AC / NAC करा."
+                    )}
+                  </p>
+                  <div className="customize-rate-grid">
+                    {groupRooms
+                      .filter((room) => room.is_bookable)
+                      .map((room) => (
+                        <article className="customize-rate-card" key={`identity:${room.id}`}>
+                          <div className="customize-rate-card-heading">
+                            <div className="customize-rate-room-mark" aria-hidden="true">DM</div>
+                            <div>
+                              <span>{room.category_name}</span>
+                              <h3>{room.room_number}</h3>
+                              {renderRoomInventoryBadges(room)}
+                            </div>
+                          </div>
+                          {renderRoomIdentityEditor(room)}
+                        </article>
+                      ))}
+                  </div>
+                </section>
+              </Accordion>] : []),
+            ])}
           </div>
-          </>
         )}
       </section>
     </main>
