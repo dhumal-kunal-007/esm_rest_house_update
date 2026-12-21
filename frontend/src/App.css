@@ -1885,12 +1885,12 @@
 }
 
 .receptionist-saved-guests {
-  height: 34px;
+  min-height: 34px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: visible;
   margin-bottom: 5px;
   padding: 3px 5px;
   border: 1px solid #d5ddd2;
@@ -1920,6 +1920,16 @@
 .receptionist-saved-guests input {
   width: 14px;
   height: 14px;
+}
+
+.receptionist-saved-guests-more {
+  min-width: 150px;
+  height: 26px;
+  border: 1px solid #bfcab8;
+  border-radius: 5px;
+  background: #fff;
+  color: #263327;
+  font-size: 12px;
 }
 
 .receptionist-occupant-table {
@@ -1965,6 +1975,59 @@
     24px;
 }
 
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-occupant-table {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-occupant-row:not(.has-bed) {
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  grid-template-columns: 24px 145px 155px 60px 105px 135px 120px 132px 24px;
+  gap: 3px;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking)
+  .receptionist-occupant-row.header {
+  width: fit-content;
+  max-width: 100%;
+  grid-template-columns: 24px 145px 155px 60px 105px 135px 120px 132px 24px;
+  column-gap: 3px;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking)
+  .receptionist-occupant-row.header > span {
+  min-width: 0;
+  white-space: nowrap;
+  text-align: center;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking) .receptionist-occupant-row.has-bed {
+  min-width: 0;
+  grid-template-columns:
+    24px
+    repeat(6, minmax(0, 1fr))
+    110px
+    repeat(3, minmax(0, 1fr))
+    24px;
+  gap: 3px;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking)
+  .receptionist-occupant-document {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 110px;
+}
+
+.receptionist-static-dashboard.receptionist-applicant-screen:not(.receptionist-dm-booking)
+  .receptionist-occupant-document button {
+  flex: 0 0 auto;
+}
+
 .receptionist-occupant-row.header {
   min-height: 22px;
   align-items: center;
@@ -1981,6 +2044,19 @@
   height: min(30px, 100%);
   padding: 1px 3px;
   font-size: 13px;
+}
+
+.receptionist-occupant-table .receptionist-occupant-row input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  justify-self: center;
+  accent-color: #355d3b;
+}
+
+.receptionist-check-in-guests input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: #355d3b;
 }
 
 .receptionist-remove-guest {
@@ -2059,8 +2135,37 @@
 .receptionist-housekeeping-dialog::backdrop { background: rgb(24 38 28 / 65%); }
 .receptionist-housekeeping-dialog h2 { margin: 0 0 12px; font-size: 19px; }
 .receptionist-housekeeping-dialog p { margin: 8px 0 14px; }
-.receptionist-housekeeping-dialog .primary-action,
-.receptionist-housekeeping-dialog .secondary-action { margin-top: 8px; }
+.receptionist-housekeeping-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.receptionist-housekeeping-dialog .primary-action {
+  min-height: 38px;
+  padding: 8px 16px;
+  border: 1px solid #355d3b;
+  border-radius: 6px;
+  background: #355d3b;
+  color: #ffffff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.receptionist-housekeeping-dialog .primary-action:hover:not(:disabled) {
+  background: #294a2f;
+}
+.receptionist-housekeeping-dialog .primary-action:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+.receptionist-housekeeping-dialog .secondary-action {
+  min-height: 38px;
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 13px;
+  letter-spacing: normal;
+}
 .receptionist-housekeeping-error { color: #a12621; font-weight: 700; }
 
 .receptionist-room-time-conflict {

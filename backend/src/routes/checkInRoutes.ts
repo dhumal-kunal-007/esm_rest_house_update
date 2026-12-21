@@ -438,7 +438,14 @@ router.post("/cancel-beds", async (req: Request, res: Response) => {
 router.post(
   "/room",
   async (req: Request, res: Response): Promise<void> => {
-    const { booking_id, room_id, checked_in_by, remarks, pre_check_in } = req.body;
+    const { booking_id, room_id, checked_in_by, remarks, pre_check_in, guest_ids } = req.body;
+    const selectedGuestIds = Array.isArray(guest_ids)
+      ? guest_ids.filter((id: unknown): id is string => typeof id === "string")
+      : null;
+    if (selectedGuestIds !== null && selectedGuestIds.length === 0) {
+      res.status(400).json({ message: "Select at least one guest to check in." });
+      return;
+    }
     if (pre_check_in === true && !["ADMIN", "RECEPTIONIST"].includes(req.authUser?.role ?? "")) {
       res.status(403).json({ message: "Only administrators and receptionists can record Pre Check-in." });
       return;
@@ -465,10 +472,11 @@ router.post(
           AND a.room_id = $2
           AND a.bed_id IS NULL
           AND a.allotment_status = 'ALLOTTED'
+          AND ($3::uuid[] IS NULL OR a.guest_id = ANY($3::uuid[]))
         ORDER BY a.guest_id
         FOR UPDATE
         `,
-        [booking_id, room_id]
+        [booking_id, room_id, selectedGuestIds]
       );
       if (allotmentsResult.rowCount === 0) {
         await client.query("ROLLBACK");

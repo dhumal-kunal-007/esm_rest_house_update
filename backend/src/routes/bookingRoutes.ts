@@ -3856,20 +3856,39 @@ const findApplicantProfile: RequestHandler = async (req, res) => {
         const guestResult = byAadhaar && member.service_number !== null ? { rows: [] } : await pool.query(
             `
             SELECT
-                id,
-                guest_name,
-                gender,
-                guest_category,
-                relationship,
-                mobile_number,
-                address,
-                aadhaar_number,
-                relationship_proof_type,
-                relationship_proof_number,
-                document_content_type IS NOT NULL AS has_document
-            FROM service_member_guest_profiles
-            WHERE service_member_id = $1
-            ORDER BY guest_name, id
+                profile.id,
+                profile.guest_name,
+                profile.gender,
+                profile.guest_category,
+                profile.relationship,
+                profile.mobile_number,
+                profile.address,
+                profile.aadhaar_number,
+                profile.relationship_proof_type,
+                profile.relationship_proof_number,
+                profile.document_content_type IS NOT NULL AS has_document,
+                COALESCE(frequency.visit_count, 0) AS visit_count
+            FROM service_member_guest_profiles profile
+            LEFT JOIN LATERAL (
+                SELECT
+                    COUNT(DISTINCT bg.booking_id)::INTEGER AS visit_count,
+                    MAX(booking.created_at) AS latest_visit
+                FROM booking_guests bg
+                INNER JOIN guests guest ON guest.id = bg.guest_id
+                INNER JOIN bookings booking ON booking.id = bg.booking_id
+                WHERE
+                    (NULLIF(profile.aadhaar_number, '') IS NOT NULL
+                        AND guest.aadhaar_number = profile.aadhaar_number)
+                    OR
+                    (NULLIF(profile.aadhaar_number, '') IS NULL
+                        AND UPPER(BTRIM(guest.guest_name)) = UPPER(BTRIM(profile.guest_name))
+                        AND (NULLIF(profile.mobile_number, '') IS NULL
+                            OR guest.mobile_number = profile.mobile_number))
+            ) frequency ON TRUE
+            WHERE profile.service_member_id = $1
+            ORDER BY COALESCE(frequency.visit_count, 0) DESC,
+                     frequency.latest_visit DESC NULLS LAST,
+                     profile.guest_name, profile.id
             `,
             [member.id]
         );

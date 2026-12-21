@@ -742,7 +742,15 @@ router.post(
             remarks,
             additional_person_count = 0,
             other_relation_count = 0,
+            guest_ids,
         } = req.body;
+        const selectedGuestIds = Array.isArray(guest_ids)
+            ? guest_ids.filter((id: unknown): id is string => typeof id === "string")
+            : null;
+        if (selectedGuestIds !== null && selectedGuestIds.length === 0) {
+            res.status(400).json({ message: "Select at least one guest to check out." });
+            return;
+        }
         const checked_out_by = req.authUser?.id;
 
         if (
@@ -790,10 +798,11 @@ router.post(
                   AND a.bed_id IS NULL
                   AND a.allotment_status = 'ALLOTTED'
                   AND co.id IS NULL
+                  AND ($3::uuid[] IS NULL OR a.guest_id = ANY($3::uuid[]))
                 ORDER BY a.guest_id
                 FOR UPDATE OF a, ci
                 `,
-                [booking_id, room_id]
+                [booking_id, room_id, selectedGuestIds]
             );
             if (allotmentsResult.rowCount === 0) {
                 const replayResult = await client.query(
