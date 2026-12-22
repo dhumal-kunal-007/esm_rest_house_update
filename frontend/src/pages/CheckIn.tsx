@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useState,
 } from "react";
@@ -69,13 +70,13 @@ function CheckIn({
   const isMarathi =
     language === "mr";
 
-  const tr = (
+  const tr = useCallback((
     english: string,
     marathi: string
   ) =>
     isMarathi
       ? marathi
-      : english;
+      : english, [isMarathi]);
 
   const [guests, setGuests] =
     useState<AllottedGuest[]>([]);
@@ -131,7 +132,7 @@ function CheckIn({
      LOAD ELIGIBLE GUESTS
   ========================================= */
 
-  const loadGuests = async () => {
+  const loadGuests = useCallback(async () => {
     setLoading(true);
     setError("");
 
@@ -312,7 +313,7 @@ function CheckIn({
     } finally {
       setLoading(false);
     }
-  };
+  }, [tr]);
 
   /* =========================================
      INITIAL LOAD
@@ -322,7 +323,7 @@ function CheckIn({
     // This effect starts the initial async API load.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     loadGuests();
-  }, []);
+  }, [loadGuests]);
 
   /* =========================================
      OPEN CONFIRMATION

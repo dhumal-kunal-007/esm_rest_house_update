@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useState,
 } from "react";
@@ -255,13 +256,13 @@ function OtherAuthorityRooms({
   const isMarathi =
     language === "mr";
 
-  const tr = (
+  const tr = useCallback((
     english: string,
     marathi: string
   ) =>
     isMarathi
       ? marathi
-      : english;
+      : english, [isMarathi]);
 
   /* =========================================
      ROOMS
@@ -558,7 +559,7 @@ function OtherAuthorityRooms({
     return () => {
       cancelled = true;
     };
-  }, [role]);
+  }, [role, tr]);
 
   /* =========================================
      LOAD BEDS

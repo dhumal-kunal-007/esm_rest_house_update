@@ -477,7 +477,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
   // LOAD ELIGIBLE GUESTS
   // ---------------------------------------------------------
 
-  const loadEligibleGuests = async () => {
+  const loadEligibleGuests = useCallback(async () => {
     try {
       setLoadingGuests(true);
       setError("");
@@ -521,9 +521,9 @@ const CheckOut: React.FC<CheckOutProps> = ({
     } finally {
       setLoadingGuests(false);
     }
-  };
+  }, [setError]);
 
-  const loadPendingBills = async () => {
+  const loadPendingBills = useCallback(async () => {
     if (userRole !== "ADMIN") {
       setPendingBills([]);
       return;
@@ -546,14 +546,14 @@ const CheckOut: React.FC<CheckOutProps> = ({
     } finally {
       setLoadingPendingBills(false);
     }
-  };
+  }, [readJson, setError, userRole]);
 
   useEffect(() => {
     // These effects start the initial async API loads.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadEligibleGuests();
     void loadPendingBills();
-  }, []);
+  }, [loadEligibleGuests, loadPendingBills]);
 
   const checkoutGroups = guests.reduce<EligibleGuest[]>((groups, guest) => {
     if (guest.bed_id) {

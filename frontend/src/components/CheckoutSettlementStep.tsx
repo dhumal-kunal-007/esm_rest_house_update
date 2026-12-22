@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../api";
 
 export interface CheckoutSettlementRequest {
@@ -30,70 +30,126 @@ export default function CheckoutSettlementStep({
   receivedBy: string;
   onReadinessChange: (ready: boolean) => void;
 }) {
-  const [quote, setQuote] = useState<CheckoutSettlementQuote | null>(null);
+  const [quoteState, setQuoteState] = useState<{
+    requestKey: string;
+    quote: CheckoutSettlementQuote;
+  } | null>(null);
   const [method, setMethod] = useState("CASH");
   const [reference, setReference] = useState("");
   const [chequeDate, setChequeDate] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const key = useRef("");
-  useEffect(() => {
-    key.current = "";
-    setQuote(null);
-    setError("");
-    onReadinessChange(false);
-  }, [request.booking_id, request.room_id, request.allotment_id, request.checkout_type,
-      request.additional_person_count, request.other_relation_count, onReadinessChange]);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{
+    requestKey: string;
+    message: string;
+  } | null>(null);
+  const paymentKey = useRef<{ requestKey: string; value: string } | null>(null);
+  const requestKey = JSON.stringify([
+    request.booking_id,
+    request.room_id,
+    request.allotment_id,
+    request.checkout_type,
+    request.additional_person_count,
+    request.other_relation_count,
+  ]);
+  const currentRequestKey = useRef(requestKey);
+  const quote = quoteState?.requestKey === requestKey ? quoteState.quote : null;
+  const error = errorState?.requestKey === requestKey ? errorState.message : "";
+  const busy = busyKey === requestKey;
 
-  const calculate = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const response = await apiFetch("http://localhost:5000/api/check-outs/settlement/quote", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(request),
-      });
-      const data = await response.json();
-      if (!response.ok || !data.quote) throw new Error(data.message || "Unable to calculate checkout charges.");
-      key.current = "";
-      setQuote(data.quote);
-      onReadinessChange(data.quote.amount_due <= 0);
-    } catch (caught) {
-      onReadinessChange(false);
-      setError(caught instanceof Error ? caught.message : "Unable to calculate checkout charges.");
-    } finally {
-      setBusy(false);
-    }
-  };
-  useEffect(() => {
-    void calculate();
-    // The request values are the only inputs for this quote.
-    // eslint-disable-next-next-line react-hooks/exhaustive-deps
+  const fetchQuote = useCallback(async () => {
+    const response = await apiFetch("http://localhost:5000/api/check-outs/settlement/quote", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        booking_id: request.booking_id,
+        room_id: request.room_id,
+        allotment_id: request.allotment_id,
+        checkout_type: request.checkout_type,
+        additional_person_count: request.additional_person_count,
+        other_relation_count: request.other_relation_count,
+      }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.quote) throw new Error(data.message || "Unable to calculate checkout charges.");
+    return data.quote as CheckoutSettlementQuote;
   }, [
     request.booking_id,
     request.room_id,
     request.allotment_id,
     request.checkout_type,
+    request.additional_person_count,
+    request.other_relation_count,
   ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    currentRequestKey.current = requestKey;
+    onReadinessChange(false);
+    void (async () => {
+      try {
+        const nextQuote = await fetchQuote();
+        if (cancelled) return;
+        if (paymentKey.current?.requestKey === requestKey) paymentKey.current = null;
+        setQuoteState({ requestKey, quote: nextQuote });
+        setErrorState(null);
+        onReadinessChange(nextQuote.amount_due <= 0);
+      } catch (caught) {
+        if (cancelled) return;
+        setErrorState({
+          requestKey,
+          message: caught instanceof Error ? caught.message : "Unable to calculate checkout charges.",
+        });
+        onReadinessChange(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchQuote, onReadinessChange, requestKey]);
+
+  const calculate = async () => {
+    setBusyKey(requestKey);
+    setErrorState(null);
+    try {
+      const nextQuote = await fetchQuote();
+      if (currentRequestKey.current !== requestKey) return;
+      if (paymentKey.current?.requestKey === requestKey) paymentKey.current = null;
+      setQuoteState({ requestKey, quote: nextQuote });
+      onReadinessChange(nextQuote.amount_due <= 0);
+    } catch (caught) {
+      if (currentRequestKey.current !== requestKey) return;
+      onReadinessChange(false);
+      setErrorState({
+        requestKey,
+        message: caught instanceof Error ? caught.message : "Unable to calculate checkout charges.",
+      });
+    } finally {
+      setBusyKey((current) => current === requestKey ? null : current);
+    }
+  };
 
   const confirm = async () => {
     if (!quote || quote.amount_due <= 0 || busy) return;
     if (method !== "CASH" && !reference.trim()) {
-      setError(method === "CHEQUE" ? "Cheque number is required." : "Transaction/reference number is required.");
+      setErrorState({
+        requestKey,
+        message: method === "CHEQUE" ? "Cheque number is required." : "Transaction/reference number is required.",
+      });
       return;
     }
     if (method === "CHEQUE" && !chequeDate) {
-      setError("Cheque date is required.");
+      setErrorState({ requestKey, message: "Cheque date is required." });
       return;
     }
-    key.current ||= crypto.randomUUID();
-    setBusy(true);
-    setError("");
+    if (paymentKey.current?.requestKey !== requestKey) {
+      paymentKey.current = { requestKey, value: crypto.randomUUID() };
+    }
+    setBusyKey(requestKey);
+    setErrorState(null);
     try {
       const response = await apiFetch("http://localhost:5000/api/check-outs/settlement/payment", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": key.current },
+        headers: { "Content-Type": "application/json", "Idempotency-Key": paymentKey.current.value },
         body: JSON.stringify({
           ...request,
           amount: quote.amount_due,
@@ -105,13 +161,23 @@ export default function CheckoutSettlementStep({
       });
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.message || "Payment collection failed.");
-      setQuote({ ...quote, settlement_paid: quote.settlement_paid + quote.amount_due, amount_due: 0 });
-      onReadinessChange(true);
+      if (currentRequestKey.current === requestKey) {
+        setQuoteState({
+          requestKey,
+          quote: { ...quote, settlement_paid: quote.settlement_paid + quote.amount_due, amount_due: 0 },
+        });
+        onReadinessChange(true);
+      }
     } catch (caught) {
-      onReadinessChange(false);
-      setError(caught instanceof Error ? caught.message : "Payment collection failed.");
+      if (currentRequestKey.current === requestKey) {
+        onReadinessChange(false);
+        setErrorState({
+          requestKey,
+          message: caught instanceof Error ? caught.message : "Payment collection failed.",
+        });
+      }
     } finally {
-      setBusy(false);
+      setBusyKey((current) => current === requestKey ? null : current);
     }
   };
 

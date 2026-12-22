@@ -97,10 +97,10 @@ function Approval({
 
   const isMarathi = language === "mr";
 
-  const tr = (
+  const tr = useCallback((
     english: string,
     marathi: string
-  ) => (isMarathi ? marathi : english);
+  ) => (isMarathi ? marathi : english), [isMarathi]);
 
   /* =======================================================
      STATE
@@ -222,7 +222,7 @@ function Approval({
         setRefreshing(false);
       }
     },
-    [user.id, isMarathi]
+    [user.id, tr]
   );
 
   /* =======================================================

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import "../App.css";
 import { apiFetch } from "../api";
 import { isBedwiseAccommodationCategory } from "../accommodationType";
@@ -276,8 +276,8 @@ function Availability({
 
   const isMarathi = language === "mr";
 
-  const tr = (english: string, marathi: string) =>
-    isMarathi ? marathi : english;
+  const tr = useCallback((english: string, marathi: string) =>
+    isMarathi ? marathi : english, [isMarathi]);
 
   const [databaseRooms, setDatabaseRooms] = useState<Room[]>([]);
   const [availabilityDate, setAvailabilityDate] = useState(
@@ -459,7 +459,7 @@ function Availability({
           );
         }
 
-        if (!booking && !authoritySelection && availabilityDate) {
+        if (!booking && !isAuthorityBooking && availabilityDate) {
           query.set("check_in_date", availabilityDate);
           query.set("expected_check_out_date", addOneDay(availabilityDate));
         }
@@ -472,7 +472,7 @@ function Availability({
         }
 
         const dateQuery = query.toString();
-        const endpoint = authoritySelection
+        const endpoint = isAuthorityBooking
           ? `http://localhost:5000/api/rooms/authority-rooms?${dateQuery}`
           : `http://localhost:5000/api/rooms?${dateQuery}`;
 
@@ -704,10 +704,9 @@ function Availability({
     availabilityDate,
     booking?.checkIn,
     booking?.checkOut,
-    authoritySelection?.roomId,
-    authoritySelection?.isMatrixRoom,
-    authoritySelection?.bedId,
+    isAuthorityBooking,
     booking,
+    tr,
   ]);
 
   const downloadBookingDocument = async (documentId: string) => {
@@ -816,7 +815,7 @@ function Availability({
    * ==========================================
    */
 
-  const getRoomStatus = (room: Room) => {
+  const getRoomStatus = useCallback((room: Room) => {
     const total =
       room.totalBeds ?? room.beds.length;
     const currentRoomStatus =
@@ -994,7 +993,7 @@ function Availability({
       available,
       total,
     };
-  };
+  }, [tr, booking, authoritySelection]);
 
   /*
    * ==========================================
@@ -1085,7 +1084,7 @@ function Availability({
           );
         }
       ).length,
-    [acRooms, vipRooms, nacRooms]
+    [acRooms, vipRooms, nacRooms, getRoomStatus]
   );
 
   /*
@@ -1502,6 +1501,8 @@ function Availability({
     authoritySelection,
     databaseRooms,
     requiredGuests,
+    getRoomStatus,
+    tr,
   ]);
 
   /*
@@ -2022,6 +2023,7 @@ function Availability({
     authoritySelection,
     allRooms,
     requiredGuests,
+    getRoomStatus,
   ]);
 
   /*

@@ -78,12 +78,36 @@ const isPendingSubmission = (value: unknown): value is PendingSubmission => {
     typeof payload.transaction_reference === "string";
 };
 
+const fetchSettlementRegister = async (preferredId: string) => {
+  const response = await apiFetch("http://localhost:5000/api/credit-memo-settlements", { cache: "no-store" });
+  const data = await response.json();
+  if (!response.ok || !data.success) throw new Error(data.message || "Unable to load Credit Memo settlements.");
+  const rows = data.settlements as SettlementRow[];
+  const selectedId = rows.some((row) => row.id === preferredId)
+    ? preferredId
+    : rows[0]?.id ?? "";
+  return { rows, selectedId };
+};
+
+const fetchSettlementDetails = async (id: string): Promise<SettlementDetails> => {
+  const response = await apiFetch(`http://localhost:5000/api/credit-memo-settlements/${encodeURIComponent(id)}`, { cache: "no-store" });
+  const data = await response.json();
+  if (!response.ok || !data.success) throw new Error(data.message || "Unable to load settlement history.");
+  return data as SettlementDetails;
+};
+
 export default function CreditMemoSettlement({ onBack }: { onBack: () => void }) {
   const { language } = useLanguage();
   const marathi = language === "mr";
   const [rows, setRows] = useState<SettlementRow[]>([]);
   const [selectedId, setSelectedId] = useState("");
-  const [details, setDetails] = useState<SettlementDetails | null>(null);
+  const [detailsState, setDetailsState] = useState<{
+    id: string;
+    details: SettlementDetails;
+  } | null>(null);
+  const details = detailsState?.id === selectedId
+    ? detailsState.details
+    : null;
   const [paymentDate, setPaymentDate] = useState(today);
   const [amount, setAmount] = useState("");
   const [mode, setMode] = useState<"CASH" | "UPI" | "CHEQUE">("CASH");
@@ -95,6 +119,50 @@ export default function CreditMemoSettlement({ onBack }: { onBack: () => void })
   const [notice, setNotice] = useState("");
   const submission = useRef<PendingSubmission | null>(null);
   const submittingLock = useRef(false);
+  const selectedIdRef = useRef("");
+
+  const restorePaymentDraft = useCallback((id: string) => {
+    submission.current = null;
+    setPendingLocked(false);
+    if (!id) {
+      setPaymentDate(today());
+      setAmount("");
+      setMode("CASH");
+      setReference("");
+      return;
+    }
+
+    try {
+      const saved = localStorage.getItem(pendingStorageKey(id));
+      if (!saved) {
+        setPaymentDate(today());
+        setAmount("");
+        setMode("CASH");
+        setReference("");
+        return;
+      }
+      const pending: unknown = JSON.parse(saved);
+      if (!isPendingSubmission(pending) || pending.fingerprint !== paymentFingerprint(pending.payload)) {
+        throw new Error("Saved payment retry data is invalid.");
+      }
+      submission.current = pending;
+      setPaymentDate(pending.payload.payment_date);
+      setAmount(pending.payload.amount);
+      setMode(pending.payload.payment_mode);
+      setReference(pending.payload.transaction_reference);
+      setPendingLocked(true);
+    } catch (storageError) {
+      setPendingLocked(true);
+      setError(storageError instanceof Error ? storageError.message : "Unable to restore the pending payment.");
+    }
+  }, []);
+
+  const selectSettlement = useCallback((id: string) => {
+    if (selectedIdRef.current === id) return;
+    selectedIdRef.current = id;
+    setSelectedId(id);
+    restorePaymentDraft(id);
+  }, [restorePaymentDraft]);
   const printFinalSettlement = () => {
     if (details?.settlement.status !== "SETTLED") return;
     window.print();
@@ -117,31 +185,19 @@ export default function CreditMemoSettlement({ onBack }: { onBack: () => void })
   };
 
   const loadRegister = useCallback(async (preferredId: string) => {
-    const response = await apiFetch("http://localhost:5000/api/credit-memo-settlements", { cache: "no-store" });
-    const data = await response.json();
-    if (!response.ok || !data.success) throw new Error(data.message || "Unable to load Credit Memo settlements.");
-    const nextRows = data.settlements as SettlementRow[];
-    setRows(nextRows);
-    const nextId = nextRows.some((row) => row.id === preferredId)
-      ? preferredId
-      : nextRows[0]?.id ?? "";
-    setSelectedId(nextId);
-    return nextId;
-  }, []);
+    const register = await fetchSettlementRegister(preferredId);
+    setRows(register.rows);
+    selectSettlement(register.selectedId);
+    return register.selectedId;
+  }, [selectSettlement]);
 
   const loadDetails = useCallback(async (id: string) => {
-    if (!id) {
-      setDetails(null);
-      return;
-    }
-    const response = await apiFetch(`http://localhost:5000/api/credit-memo-settlements/${encodeURIComponent(id)}`, { cache: "no-store" });
-    const data = await response.json();
-    if (!response.ok || !data.success) throw new Error(data.message || "Unable to load settlement history.");
-    setDetails(data as SettlementDetails);
+    if (!id) return;
+    const details = await fetchSettlementDetails(id);
+    setDetailsState({ id, details });
   }, []);
 
   const refresh = useCallback(async (preferredId: string) => {
-    setError("");
     try {
       const id = await loadRegister(preferredId);
       return id;
@@ -153,43 +209,44 @@ export default function CreditMemoSettlement({ onBack }: { onBack: () => void })
   }, [loadRegister]);
 
   useEffect(() => {
-    void refresh("");
-  }, [refresh]);
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const register = await fetchSettlementRegister("");
+        if (cancelled) return;
+        setRows(register.rows);
+        selectSettlement(register.selectedId);
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : "Unable to load Credit Memo settlements.");
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectSettlement]);
 
   useEffect(() => {
-    if (selectedId) void loadDetails(selectedId).catch((loadError: unknown) =>
-      setError(loadError instanceof Error ? loadError.message : "Unable to load settlement history.")
-    );
-    else setDetails(null);
-  }, [loadDetails, selectedId]);
-
-  useEffect(() => {
-    submission.current = null;
-    setPendingLocked(false);
     if (!selectedId) return;
-    try {
-      const saved = localStorage.getItem(pendingStorageKey(selectedId));
-      if (!saved) {
-        setPaymentDate(today());
-        setAmount("");
-        setMode("CASH");
-        setReference("");
-        return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const loadedDetails = await fetchSettlementDetails(selectedId);
+        if (!cancelled) setDetailsState({ id: selectedId, details: loadedDetails });
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : "Unable to load settlement history.");
+        }
       }
-      const pending: unknown = JSON.parse(saved);
-      if (!isPendingSubmission(pending) || pending.fingerprint !== paymentFingerprint(pending.payload)) {
-        throw new Error("Saved payment retry data is invalid.");
-      }
-      submission.current = pending;
-      setPaymentDate(pending.payload.payment_date);
-      setAmount(pending.payload.amount);
-      setMode(pending.payload.payment_mode);
-      setReference(pending.payload.transaction_reference);
-      setPendingLocked(true);
-    } catch (storageError) {
-      setPendingLocked(true);
-      setError(storageError instanceof Error ? storageError.message : "Unable to restore the pending payment.");
-    }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
   }, [selectedId]);
 
   const submitPayment = async (event: FormEvent<HTMLFormElement>) => {
@@ -301,7 +358,7 @@ export default function CreditMemoSettlement({ onBack }: { onBack: () => void })
                   </tr></thead>
                   <tbody>{rows.map((row) => (
                     <tr key={row.id} className={selectedId === row.id ? "selected" : ""}>
-                      <td><button className="credit-memo-row-select" disabled={submitting} onClick={() => setSelectedId(row.id)}>{row.booking_reference}</button></td>
+                      <td><button className="credit-memo-row-select" disabled={submitting} onClick={() => selectSettlement(row.id)}>{row.booking_reference}</button></td>
                       <td>{row.applicant_name}</td>
                       <td>{money(row.original_amount)}</td>
                       <td>{money(row.total_settled)}</td>

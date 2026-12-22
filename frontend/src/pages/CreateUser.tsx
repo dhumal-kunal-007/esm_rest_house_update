@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useState,
 } from "react";
@@ -179,13 +180,13 @@ function CreateUser({
      TRANSLATIONS
   ================================== */
 
-  const tr = (
+  const tr = useCallback((
     english: string,
     marathi: string
   ) =>
     language === "mr"
       ? marathi
-      : english;
+      : english, [language]);
 
 
   const getRoleLabel = (
@@ -242,7 +243,7 @@ function CreateUser({
      LOAD USERS
   ================================== */
 
-  const loadUsers = async () => {
+  const loadUsers = useCallback(async () => {
 
     try {
 
@@ -328,7 +329,7 @@ function CreateUser({
 
     }
 
-  };
+  }, [users]);
 
   const openPasswordReset = (user: User) => {
     setResetPassword("");
@@ -405,7 +406,7 @@ function CreateUser({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     loadUsers();
 
-  }, []);
+  }, [loadUsers]);
 
 
   /* =================================

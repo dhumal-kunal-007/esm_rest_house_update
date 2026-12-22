@@ -1,4 +1,5 @@
 import React, {
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -278,14 +279,14 @@ const LostAndFound: React.FC<
      HELPERS
      ======================================================= */
 
-  const tr = (
+  const tr = useCallback((
     english: string,
     marathi: string
   ) => {
     return language === "mr"
       ? marathi
       : english;
-  };
+  }, [language]);
 
 
   const formatDate = (
@@ -320,7 +321,7 @@ const LostAndFound: React.FC<
   };
 
 
-  const showMessage = (
+  const showMessage = useCallback((
     title: string,
     message: string
   ) => {
@@ -328,14 +329,14 @@ const LostAndFound: React.FC<
       title,
       message,
     });
-  };
+  }, []);
 
 
   /* =======================================================
      LOAD LOST & FOUND ITEMS
      ======================================================= */
 
-  const loadItems = async () => {
+  const loadItems = useCallback(async () => {
 
     try {
 
@@ -386,14 +387,14 @@ const LostAndFound: React.FC<
 
       setLoading(false);
     }
-  };
+  }, [showMessage, tr]);
 
 
   /* =======================================================
      LOAD ROOMS
      ======================================================= */
 
-  const loadRooms = async () => {
+  const loadRooms = useCallback(async () => {
 
     try {
 
@@ -509,7 +510,7 @@ const LostAndFound: React.FC<
             )
       );
     }
-  };
+  }, [showMessage, tr, user.role]);
 
 
   /* =======================================================
@@ -523,7 +524,7 @@ const LostAndFound: React.FC<
     loadItems();
     loadRooms();
 
-  }, []);
+  }, [loadItems, loadRooms]);
 
 
   /* =======================================================

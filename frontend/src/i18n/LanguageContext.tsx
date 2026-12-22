@@ -1,6 +1,7 @@
 
 import React, {
   createContext,
+  useCallback,
   useContext,
   useMemo,
   useState,
@@ -32,16 +33,16 @@ export function LanguageProvider({
     return savedLanguage === "mr" ? "mr" : "en";
   });
 
-  const setLanguage = (nextLanguage: Language) => {
+  const setLanguage = useCallback((nextLanguage: Language) => {
     setLanguageState(nextLanguage);
     localStorage.setItem("esm_language", nextLanguage);
-  };
+  }, []);
 
-  const toggleLanguage = () => {
+  const toggleLanguage = useCallback(() => {
     setLanguage(language === "en" ? "mr" : "en");
-  };
+  }, [language, setLanguage]);
 
-  const t = (section: string, key: string): string => {
+  const t = useCallback((section: string, key: string): string => {
     const sectionData = translations[language][
       section as keyof typeof translations[typeof language]
     ];
@@ -57,7 +58,7 @@ export function LanguageProvider({
     }
 
     return key;
-  };
+  }, [language]);
 
   const value = useMemo(
     () => ({
@@ -66,7 +67,7 @@ export function LanguageProvider({
       toggleLanguage,
       t,
     }),
-    [language]
+    [language, setLanguage, t, toggleLanguage]
   );
 
   return (
