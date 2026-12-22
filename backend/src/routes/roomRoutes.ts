@@ -15,6 +15,9 @@ import {
 
 const router = Router();
 
+const isValidRoomNumber = (roomNumber: string): boolean =>
+  /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,19}$/.test(roomNumber);
+
 interface RequestedDateRange {
   checkIn: string | null;
   checkOut: string | null;
@@ -114,6 +117,417 @@ router.get("/rate-card", async (req, res) => {
       success: false,
       message: "Unable to fetch room rates.",
     });
+  }
+});
+
+router.post("/", async (req, res) => {
+  if (req.authUser?.role !== "ADMIN") {
+    return res.status(403).json({
+      success: false,
+      message: "Only an ADMIN can add rooms.",
+    });
+  }
+
+  const roomNumber =
+    typeof req.body?.room_number === "string"
+      ? req.body.room_number.trim()
+      : "";
+  const requestedCategory =
+    typeof req.body?.category === "string"
+      ? req.body.category.trim().toUpperCase()
+      : "";
+  const roomCapacity = Number(req.body?.room_capacity);
+  const bedCapacity = Number(req.body?.bed_capacity);
+  const parseOptionalRate = (value: unknown): number | null | undefined => {
+    if (value === undefined || value === null || value === "") return null;
+    if (typeof value !== "number" && typeof value !== "string") return undefined;
+    const rate = Number(value);
+    return Number.isFinite(rate) && rate > 0 && rate <= 9_999_999_999.99
+      ? rate
+      : undefined;
+  };
+  const rates = [
+    parseOptionalRate(req.body?.esm_room_rate),
+    parseOptionalRate(req.body?.serving_room_rate),
+    parseOptionalRate(req.body?.civilian_room_rate),
+  ];
+  const isBookable = req.body?.is_bookable;
+  const isUnderMaintenance = req.body?.is_under_maintenance;
+
+  if (
+    !isValidRoomNumber(roomNumber) ||
+    !["AC", "NAC"].includes(requestedCategory) ||
+    !Number.isSafeInteger(roomCapacity) ||
+    roomCapacity < 1 ||
+    roomCapacity > 2_147_483_647 ||
+    !Number.isSafeInteger(bedCapacity) ||
+    bedCapacity < 0 ||
+    bedCapacity > 2_147_483_647 ||
+    rates.some((rate) => rate === undefined) ||
+    typeof isBookable !== "boolean" ||
+    typeof isUnderMaintenance !== "boolean" ||
+    (isBookable && bedCapacity < 1)
+  ) {
+    return res.status(400).json({
+      success: false,
+      message:
+        "Provide a room number using 1 to 20 letters, numbers, spaces, periods, hyphens or underscores, AC or NAC category, valid capacities and rates, and a valid availability status.",
+    });
+  }
+
+  const categoryName = requestedCategory === "AC" ? "AC" : "NON_AC";
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext($1))",
+      [`room-number:${roomNumber.toUpperCase()}`]
+    );
+
+    const duplicateRoom = await client.query(
+      `
+      SELECT 1
+      FROM rooms
+      WHERE UPPER(TRIM(room_number)) = UPPER(TRIM($1))
+      LIMIT 1
+      `,
+      [roomNumber]
+    );
+    if (duplicateRoom.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        success: false,
+        message: "That room number is already in use by another room.",
+      });
+    }
+
+    const categoryResult = await client.query(
+      `
+      SELECT id, category_name
+      FROM room_categories
+      WHERE CASE $1::TEXT
+        WHEN 'AC' THEN UPPER(TRIM(category_name)) = 'AC'
+        WHEN 'NON_AC' THEN
+          UPPER(REPLACE(REPLACE(TRIM(category_name), '-', '_'), ' ', '_'))
+            IN ('NON_AC', 'NAC')
+      END
+      ORDER BY CASE WHEN UPPER(TRIM(category_name)) = $1 THEN 0 ELSE 1 END
+      LIMIT 1
+      `,
+      [categoryName]
+    );
+    if (categoryResult.rowCount === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({
+        success: false,
+        message: `The ${requestedCategory} room category is not configured.`,
+      });
+    }
+
+    let permissionTemplate = null;
+    if (isBookable) {
+      permissionTemplate = await client.query(
+        `
+        SELECT DISTINCT ON (permission.role_name)
+          permission.role_name,
+          permission.can_book,
+          permission.can_allot,
+          permission.can_approve,
+          permission.emergency_allot
+        FROM rooms template_room
+        INNER JOIN room_permissions permission
+          ON permission.room_id = template_room.id
+        WHERE template_room.is_active = TRUE
+          AND template_room.is_bookable = TRUE
+          AND template_room.category_id = $1
+          AND (
+            permission.can_book = TRUE
+            OR permission.can_allot = TRUE
+            OR permission.can_approve = TRUE
+            OR permission.emergency_allot = TRUE
+          )
+        ORDER BY
+          permission.role_name,
+          permission.can_book DESC,
+          permission.can_allot DESC,
+          permission.can_approve DESC,
+          permission.emergency_allot DESC,
+          template_room.room_number
+        `,
+        [categoryResult.rows[0].id]
+      );
+      if (
+        permissionTemplate.rowCount === 0 ||
+        !permissionTemplate.rows.some(
+          (permission) => permission.can_book || permission.can_allot
+        )
+      ) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          success: false,
+          message:
+            "No booking permissions are configured for this room category.",
+        });
+      }
+    }
+
+    const roomResult = await client.query(
+      `
+      INSERT INTO rooms (
+        room_number,
+        category_id,
+        total_beds,
+        room_status,
+        is_active,
+        is_under_maintenance,
+        is_bookable,
+        gender_restriction,
+        room_note
+      )
+      VALUES ($1, $2, $3, $4, TRUE, $5, $6, 'ANY', NULL)
+      RETURNING id
+      `,
+      [
+        roomNumber,
+        categoryResult.rows[0].id,
+        bedCapacity,
+        bedCapacity > 0 ? "AVAILABLE" : "STORE",
+        isUnderMaintenance,
+        isBookable,
+      ]
+    );
+    const roomId = roomResult.rows[0].id;
+
+    await client.query(
+      `
+      INSERT INTO beds (room_id, bed_number, bed_status, is_active)
+      SELECT $1, generated.bed_number, 'AVAILABLE', TRUE
+      FROM generate_series(1, $2) AS generated(bed_number)
+      `,
+      [roomId, bedCapacity]
+    );
+    await client.query(
+      `
+      INSERT INTO room_rate_cards (
+        room_id,
+        room_capacity,
+        bed_capacity,
+        esm_room_rate,
+        serving_room_rate,
+        civilian_room_rate,
+        updated_by,
+        updated_at
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+      `,
+      [roomId, roomCapacity, bedCapacity, ...rates, req.authUser.id]
+    );
+
+    if (permissionTemplate) {
+      for (const permission of permissionTemplate.rows) {
+        await client.query(
+          `
+          INSERT INTO room_permissions (
+            room_id, role_name, can_book, can_allot, can_approve, emergency_allot
+          )
+          VALUES ($1, $2, $3, $4, $5, $6)
+          `,
+          [
+            roomId,
+            permission.role_name,
+            permission.can_book,
+            permission.can_allot,
+            permission.can_approve,
+            permission.emergency_allot,
+          ]
+        );
+      }
+    }
+
+    const createdRoom = await client.query(
+      `
+      SELECT
+        r.id,
+        r.room_number,
+        r.total_beds,
+        r.is_bookable,
+        r.gender_restriction,
+        r.room_note,
+        rc.category_name,
+        r.is_under_maintenance,
+        card.room_capacity,
+        card.bed_capacity,
+        card.esm_room_rate,
+        card.serving_room_rate,
+        card.civilian_room_rate
+      FROM rooms r
+      INNER JOIN room_categories rc ON rc.id = r.category_id
+      INNER JOIN room_rate_cards card ON card.room_id = r.id
+      WHERE r.id = $1
+      `,
+      [roomId]
+    );
+
+    await client.query("COMMIT");
+    return res.status(201).json({ success: true, room: createdRoom.rows[0] });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("Room creation error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to add this room.",
+    });
+  } finally {
+    client.release();
+  }
+});
+
+router.delete("/:roomId", async (req, res) => {
+  if (req.authUser?.role !== "ADMIN") {
+    return res.status(403).json({
+      success: false,
+      message: "Only an ADMIN can remove rooms.",
+    });
+  }
+
+  const { roomId } = req.params;
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      roomId
+    )
+  ) {
+    return res.status(400).json({ success: false, message: "A valid room ID is required." });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const roomResult = await client.query(
+      `
+      SELECT r.id, r.room_number, rc.category_name
+      FROM rooms r
+      INNER JOIN room_categories rc ON rc.id = r.category_id
+      WHERE r.id = $1 AND r.is_active = TRUE
+      FOR UPDATE OF r
+      `,
+      [roomId]
+    );
+    if (roomResult.rowCount === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ success: false, message: "Active room was not found." });
+    }
+
+    const normalizedCategory = String(roomResult.rows[0].category_name)
+      .trim()
+      .toUpperCase()
+      .replace(/[\s-]+/g, "_");
+    if (!["AC", "NON_AC", "NAC"].includes(normalizedCategory)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        success: false,
+        message: "Only AC and NAC rooms can be removed from this section.",
+      });
+    }
+
+    const roomUseResult = await client.query(
+      `
+      SELECT EXISTS (
+        SELECT 1
+        FROM booking_acceptances ba
+        INNER JOIN bookings b ON b.id = ba.booking_id
+        WHERE ba.room_id = $1
+          AND ba.acceptance_status IN ('PENDING', 'ACCEPTED')
+          AND b.booking_status NOT IN ('CANCELLED', 'REJECTED', 'CHECKED_OUT')
+          AND b.expected_check_out_date >= CURRENT_DATE
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM allotments a
+        WHERE a.room_id = $1
+          AND a.allotment_status = 'ALLOTTED'
+          AND NOT EXISTS (
+            SELECT 1 FROM check_outs co WHERE co.allotment_id = a.id
+          )
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM receptionist_bed_holds hold
+        INNER JOIN beds bed ON bed.id = hold.bed_id
+        WHERE bed.room_id = $1
+          AND hold.expires_at > CURRENT_TIMESTAMP
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM beds bed
+        WHERE bed.room_id = $1
+          AND bed.is_active = TRUE
+          AND UPPER(bed.bed_status) <> 'AVAILABLE'
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM room_housekeeping_cycles cycle
+        WHERE cycle.room_id = $1
+          AND cycle.state IN ('PENDING_ASSIGNMENT', 'CLEANING')
+          AND (cycle.state = 'PENDING_ASSIGNMENT' OR cycle.auto_available_at > CURRENT_TIMESTAMP)
+      ) AS has_live_use
+      `,
+      [roomId]
+    );
+    if (roomUseResult.rows[0].has_live_use) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        success: false,
+        message: "This room has active or future bookings, bed holds, unavailable beds, or unfinished housekeeping. It cannot be removed yet.",
+      });
+    }
+
+    await client.query(
+      `
+      UPDATE rooms
+      SET is_active = FALSE,
+          is_bookable = FALSE,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1
+      `,
+      [roomId]
+    );
+    await client.query(
+      `
+      UPDATE beds
+      SET is_active = FALSE
+      WHERE room_id = $1
+      `,
+      [roomId]
+    );
+    await client.query(
+      `
+      UPDATE room_permissions
+      SET can_book = FALSE,
+          can_allot = FALSE,
+          can_approve = FALSE,
+          emergency_allot = FALSE
+      WHERE room_id = $1
+      `,
+      [roomId]
+    );
+
+    await client.query("COMMIT");
+    return res.json({
+      success: true,
+      room: {
+        id: roomId,
+        room_number: roomResult.rows[0].room_number,
+      },
+    });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("Room retirement error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to remove this room.",
+    });
+  } finally {
+    client.release();
   }
 });
 
@@ -436,18 +850,19 @@ router.put("/:roomId", async (req, res) => {
     ? req.body.category_name.trim()
     : "";
 
-  if (!rawRoomNumber) {
+  if (!isValidRoomNumber(rawRoomNumber)) {
     return res.status(400).json({
       success: false,
-      message: "Room number is required.",
+      message:
+        "Room number must use 1 to 20 letters, numbers, spaces, periods, hyphens or underscores.",
     });
   }
 
   const roomCategoryMap: Record<string, string> = {
     AC: "AC",
-    NAC: "NAC",
-    NON_AC: "NAC",
-    "NON-AC": "NAC",
+    NAC: "NON_AC",
+    NON_AC: "NON_AC",
+    "NON-AC": "NON_AC",
     DM: "DM",
     DORMITORY: "DM",
     VIP: "VIP",
@@ -502,6 +917,28 @@ router.put("/:roomId", async (req, res) => {
       return res.status(404).json({
         success: false,
         message: "Active room was not found.",
+      });
+    }
+
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext($1))",
+      [`room-number:${rawRoomNumber.toUpperCase()}`]
+    );
+    const duplicateRoom = await client.query(
+      `
+      SELECT 1
+      FROM rooms
+      WHERE UPPER(TRIM(room_number)) = UPPER(TRIM($1))
+        AND id <> $2::UUID
+      LIMIT 1
+      `,
+      [rawRoomNumber, roomId]
+    );
+    if (duplicateRoom.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        success: false,
+        message: "That room number is already in use by another room.",
       });
     }
 
@@ -700,14 +1137,12 @@ router.put("/:roomId/identity", async (req, res) => {
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
       roomId
     ) ||
-    roomNumber.length < 1 ||
-    roomNumber.length > 50 ||
+    !isValidRoomNumber(roomNumber) ||
     !allowedCategories.includes(requestedCategory)
   ) {
     return res.status(400).json({
       success: false,
-      message:
-        "A valid room ID, room number (1–50 characters), and supported room category are required.",
+      message: "A valid room ID, room number, and supported room category are required.",
     });
   }
 
@@ -806,12 +1241,16 @@ router.put("/:roomId/identity", async (req, res) => {
       });
     }
 
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext($1))",
+      [`room-number:${roomNumber.toUpperCase()}`]
+    );
     const duplicateRoom = await client.query(
       `
       SELECT 1
       FROM rooms
       WHERE UPPER(TRIM(room_number)) = UPPER(TRIM($1))
-        AND id <> $2
+        AND id <> $2::UUID
       LIMIT 1
       `,
       [roomNumber, roomId]
@@ -820,7 +1259,7 @@ router.put("/:roomId/identity", async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(409).json({
         success: false,
-        message: "That room number is already in use.",
+        message: "That room number is already in use by another room.",
       });
     }
 
@@ -972,8 +1411,7 @@ router.put("/:roomId/customization", async (req, res) => {
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
       roomId
     ) ||
-    roomNumber.length < 1 ||
-    roomNumber.length > 50 ||
+    !isValidRoomNumber(roomNumber) ||
     !allowedCategories.includes(category) ||
     !Number.isInteger(totalBeds) ||
     totalBeds < 0 ||
@@ -1098,12 +1536,16 @@ router.put("/:roomId/customization", async (req, res) => {
       });
     }
 
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext($1))",
+      [`room-number:${roomNumber.toUpperCase()}`]
+    );
     const duplicateRoom = await client.query(
       `
       SELECT 1
       FROM rooms
       WHERE UPPER(TRIM(room_number)) = UPPER(TRIM($1))
-        AND id <> $2
+        AND id <> $2::UUID
       LIMIT 1
       `,
       [roomNumber, roomId]
@@ -1112,7 +1554,7 @@ router.put("/:roomId/customization", async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(409).json({
         success: false,
-        message: "That room number is already in use.",
+        message: "That room number is already in use by another room.",
       });
     }
 

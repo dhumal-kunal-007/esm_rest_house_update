@@ -71,6 +71,27 @@ type EditableRateField =
 type GenderRestriction = "ANY" | "MALE" | "FEMALE";
 
 type RoomGroup = "AC" | "NAC" | "DM" | "HALL" | "VIP" | "OTHER";
+type ManagedRoomGroup = "AC" | "NAC";
+
+interface NewRoomDraft {
+  room_number: string;
+  room_capacity: string;
+  bed_capacity: string;
+  esm_room_rate: string;
+  serving_room_rate: string;
+  civilian_room_rate: string;
+  availability: "AVAILABLE" | "NOT_BOOKABLE" | "MAINTENANCE";
+}
+
+const emptyNewRoomDraft = (): NewRoomDraft => ({
+  room_number: "",
+  room_capacity: "1",
+  bed_capacity: "1",
+  esm_room_rate: "",
+  serving_room_rate: "",
+  civilian_room_rate: "",
+  availability: "AVAILABLE",
+});
 
 type RoomIdentityCategory = "AC" | "NAC" | "DM" | "HALL" | "VIP" | "OTHER";
 
@@ -182,6 +203,9 @@ const sameOptionalRate = (
   return rooms.every((room) => String(room[field] ?? "") === String(first ?? ""));
 };
 
+const isValidRoomNumber = (roomNumber: string): boolean =>
+  /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,19}$/.test(roomNumber.trim());
+
 function CustomizeRates({ onBack }: CustomizeRatesProps) {
   const { language } = useLanguage();
   const isMarathi = language === "mr";
@@ -189,6 +213,19 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
     isMarathi ? marathi : english;
 
   const [rooms, setRooms] = useState<RoomRateCard[]>([]);
+  const [addingRoom, setAddingRoom] = useState<Record<ManagedRoomGroup, boolean>>({
+    AC: false,
+    NAC: false,
+  });
+  const [newRoomDrafts, setNewRoomDrafts] = useState<
+    Partial<Record<ManagedRoomGroup, NewRoomDraft>>
+  >({});
+  const [removingRoom, setRemovingRoom] = useState<
+    Record<ManagedRoomGroup, boolean>
+  >({ AC: false, NAC: false });
+  const [removeRoomIds, setRemoveRoomIds] = useState<
+    Record<ManagedRoomGroup, string>
+  >({ AC: "", NAC: "" });
   const [delayedCheckoutRates, setDelayedCheckoutRates] =
     useState<DelayedCheckoutRateDraft>({
       AC: "0",
@@ -325,6 +362,149 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
       )
     );
     setMessage("");
+  };
+
+  const openRoomDraft = (group: ManagedRoomGroup) => {
+    setNewRoomDrafts((current) => ({
+      ...current,
+      [group]: current[group] ?? emptyNewRoomDraft(),
+    }));
+    setAddingRoom((current) => ({ ...current, [group]: true }));
+    setMessage("");
+    setError("");
+  };
+
+  const updateNewRoomDraft = (
+    group: ManagedRoomGroup,
+    field: keyof NewRoomDraft,
+    value: string
+  ) => {
+    setNewRoomDrafts((current) => ({
+      ...current,
+      [group]: {
+        ...(current[group] ?? emptyNewRoomDraft()),
+        [field]: value,
+      },
+    }));
+    setMessage("");
+  };
+
+  const saveNewRoom = async (group: ManagedRoomGroup) => {
+    const draft = newRoomDrafts[group];
+    if (!draft) return;
+    const roomCapacity = Number(draft.room_capacity);
+    const bedCapacity = Number(draft.bed_capacity);
+    if (
+      !isValidRoomNumber(draft.room_number) ||
+      !Number.isInteger(roomCapacity) ||
+      roomCapacity < 1 ||
+      !Number.isInteger(bedCapacity) ||
+      bedCapacity < 0 ||
+      (draft.availability !== "NOT_BOOKABLE" && bedCapacity < 1)
+    ) {
+      setError(
+        tr(
+          "Use a valid room number of up to 20 letters, numbers, spaces, periods, hyphens or underscores, and valid capacities. A bookable room needs at least one bed.",
+          "खोली क्रमांक आणि योग्य खोली व बेड क्षमता भरा. बुकिंगसाठी उपलब्ध खोलीत किमान एक बेड हवा."
+        )
+      );
+      return;
+    }
+
+    const key = `create-room:${group}`;
+    setSavingKey(key);
+    setMessage("");
+    setError("");
+    try {
+      const response = await apiFetch("http://localhost:5000/api/rooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          room_number: draft.room_number.trim(),
+          category: group,
+          room_capacity: roomCapacity,
+          bed_capacity: bedCapacity,
+          esm_room_rate: draft.esm_room_rate || null,
+          serving_room_rate: draft.serving_room_rate || null,
+          civilian_room_rate: draft.civilian_room_rate || null,
+          is_bookable: draft.availability !== "NOT_BOOKABLE",
+          is_under_maintenance: draft.availability === "MAINTENANCE",
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success || !data.room) {
+        throw new Error(data.message || "Unable to add this room.");
+      }
+      setRooms((current) =>
+        [...current, data.room as RoomRateCard].sort((a, b) =>
+          a.room_number.localeCompare(b.room_number, undefined, {
+            numeric: true,
+            sensitivity: "base",
+          })
+        )
+      );
+      setAddingRoom((current) => ({ ...current, [group]: false }));
+      setNewRoomDrafts((current) => ({ ...current, [group]: undefined }));
+      setMessage(
+        tr(
+          `Added ${data.room.room_number}. It is now available in room selection.`,
+          `${data.room.room_number} जोडली. ती आता खोली निवडीत उपलब्ध आहे.`
+        )
+      );
+    } catch (saveError) {
+      setError(
+        saveError instanceof Error ? saveError.message : "Unable to add this room."
+      );
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const removeRoom = async (group: ManagedRoomGroup, roomId: string) => {
+    const room = rooms.find((item) => item.id === roomId);
+    if (!room) return;
+    if (
+      !window.confirm(
+        tr(
+          `Remove ${room.room_number} from room selection? Its booking history will be kept.`,
+          `${room.room_number} खोली निवडीतून काढायची? तिचा बुकिंग इतिहास जतन राहील.`
+        )
+      )
+    ) {
+      return;
+    }
+
+    const key = `remove-room:${group}`;
+    setSavingKey(key);
+    setMessage("");
+    setError("");
+    try {
+      const response = await apiFetch(
+        `http://localhost:5000/api/rooms/${roomId}`,
+        { method: "DELETE" }
+      );
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Unable to remove this room.");
+      }
+      setRooms((current) => current.filter((item) => item.id !== roomId));
+      setRemoveRoomIds((current) => ({ ...current, [group]: "" }));
+      setRemovingRoom((current) => ({ ...current, [group]: false }));
+      setMessage(
+        tr(
+          `${room.room_number} was removed from room selection. Its history is preserved.`,
+          `${room.room_number} खोली निवडीतून काढली. तिचा इतिहास जतन केला आहे.`
+        )
+      );
+    } catch (removeError) {
+      setError(
+        removeError instanceof Error
+          ? removeError.message
+          : "Unable to remove this room."
+      );
+    } finally {
+      setSavingKey(null);
+    }
   };
 
   const saveRoom = async (room: RoomRateCard) => {
@@ -484,12 +664,23 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
   };
 
   const saveRoomIdentity = async (room: RoomRateCard) => {
+    const identity = getIdentityDraft(room);
+    if (!isValidRoomNumber(identity.room_number)) {
+      setMessage("");
+      setError(
+        tr(
+          "Use 1 to 20 letters, numbers, spaces, periods, hyphens or underscores for the room number.",
+          "खोली क्रमांकासाठी 1 ते 20 अक्षरे, अंक, रिकामी जागा, डॉट, हायफन किंवा अंडरस्कोर वापरा."
+        )
+      );
+      return;
+    }
+
     const key = `identity:${room.id}`;
     setSavingKey(key);
     setMessage("");
     setError("");
     try {
-      const identity = getIdentityDraft(room);
       const response = await apiFetch(
         `http://localhost:5000/api/rooms/${room.id}/identity`,
         {
@@ -559,7 +750,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
           <input
             aria-label={`${room.room_number} room number`}
             type="text"
-            maxLength={50}
+            maxLength={20}
             value={draft.room_number}
             onChange={(event) =>
               updateRoomIdentity(room, "room_number", event.target.value)
@@ -861,6 +1052,109 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
     </div>
   );
 
+  const renderNewRoomCard = (group: ManagedRoomGroup) => {
+    const draft = newRoomDrafts[group];
+    if (!addingRoom[group] || !draft) return null;
+
+    return (
+      <article className="customize-rate-card" key={`new-room:${group}`}>
+        <div className="customize-rate-card-heading">
+          <div className="customize-rate-room-mark" aria-hidden="true">{group}</div>
+          <div>
+            <span>{tr("NEW ROOM", "NEW ROOM")}</span>
+            <h3>{tr("Room configuration", "Room configuration")}</h3>
+          </div>
+          <div className="customize-rate-bed-summary">
+            <strong>{draft.bed_capacity || "0"}</strong>
+            <span>{tr("physical beds", "physical beds")}</span>
+          </div>
+        </div>
+        <div className="customize-room-identity">
+          <label>
+            <span>{tr("Room number", "Room number")}</span>
+            <input
+              aria-label={`${group} room number`}
+              type="text"
+              maxLength={20}
+              value={draft.room_number}
+              onChange={(event) =>
+                updateNewRoomDraft(group, "room_number", event.target.value)
+              }
+            />
+          </label>
+          <label>
+            <span>{tr("Room category", "Room category")}</span>
+            <select value={group} disabled aria-label={`${group} room category`}>
+              <option value={group}>{group}</option>
+            </select>
+          </label>
+          <label className="customize-new-room-availability">
+            <span>{tr("Room availability / maintenance", "Room availability / maintenance")}</span>
+            <select
+              value={draft.availability}
+              onChange={(event) =>
+                updateNewRoomDraft(
+                  group,
+                  "availability",
+                  event.target.value as NewRoomDraft["availability"]
+                )
+              }
+            >
+              <option value="AVAILABLE">{tr("Available for booking", "Available for booking")}</option>
+              <option value="NOT_BOOKABLE">{tr("Not bookable", "Not bookable")}</option>
+              <option value="MAINTENANCE">{tr("Under maintenance", "Under maintenance")}</option>
+            </select>
+          </label>
+        </div>
+        <div className="customize-rate-fields">
+          <strong className="customize-rate-settings-heading">
+            {tr("ROOM SETTINGS", "ROOM SETTINGS")}
+          </strong>
+          {fields.map((field) => (
+            <label className="customize-rate-field" key={field.key}>
+              <span>{tr(field.label, field.label)}</span>
+              <span className="customize-rate-input-wrap">
+                {field.key.endsWith("_rate") && <span>₹</span>}
+                <input
+                  aria-label={`${group} ${field.label}`}
+                  type="number"
+                  min={field.min}
+                  step={field.step}
+                  value={draft[field.key]}
+                  onChange={(event) =>
+                    updateNewRoomDraft(group, field.key, event.target.value)
+                  }
+                />
+              </span>
+            </label>
+          ))}
+        </div>
+        <div className="customize-rate-card-footer">
+          <button
+            type="button"
+            className="customize-new-room-cancel"
+            onClick={() => {
+              setAddingRoom((current) => ({ ...current, [group]: false }));
+              setNewRoomDrafts((current) => ({ ...current, [group]: undefined }));
+            }}
+            disabled={savingKey !== null}
+          >
+            {tr("Cancel", "Cancel")}
+          </button>
+          <button
+            type="button"
+            onClick={() => void saveNewRoom(group)}
+            disabled={savingKey !== null}
+          >
+            {savingKey === `create-room:${group}`
+              ? tr("Saving…", "Saving…")
+              : tr("Save", "Save")}
+          </button>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <main className="customize-rates-screen">
       <header className="customize-rates-header">
@@ -905,10 +1199,6 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
         {loading ? (
           <div className="customize-rates-empty">
             {tr("Loading room rate cards…", "खोलीचे दर कार्ड लोड होत आहेत...")}
-          </div>
-        ) : rooms.length === 0 ? (
-          <div className="customize-rates-empty">
-            <strong>{tr("No active rooms found", "सक्रिय खोल्या सापडल्या नाहीत")}</strong>
           </div>
         ) : (
           <div className="customize-rate-sections">
@@ -1020,6 +1310,66 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
                   </small>
                 </header>
 
+                {(group === "AC" || group === "NAC") && (
+                  <>
+                    <div className="customize-room-management-actions">
+                      <button
+                        type="button"
+                        onClick={() => openRoomDraft(group)}
+                        disabled={savingKey !== null}
+                      >
+                        + {tr("Add Room", "Add Room")}
+                      </button>
+                      <button
+                        type="button"
+                        className="customize-remove-room-trigger"
+                        onClick={() =>
+                          setRemovingRoom((current) => ({
+                            ...current,
+                            [group]: !current[group],
+                          }))
+                        }
+                        disabled={savingKey !== null || groupRooms.length === 0}
+                      >
+                        − {tr("Remove Room", "Remove Room")}
+                      </button>
+                    </div>
+                    {removingRoom[group] && (
+                      <div className="customize-room-remove-panel">
+                        <label>
+                          <span>{tr("Select a room to remove", "Select a room to remove")}</span>
+                          <select
+                            value={removeRoomIds[group]}
+                            onChange={(event) =>
+                              setRemoveRoomIds((current) => ({
+                                ...current,
+                                [group]: event.target.value,
+                              }))
+                            }
+                          >
+                            <option value="">{tr("Select room", "Select room")}</option>
+                            {groupRooms.map((room) => (
+                              <option key={room.id} value={room.id}>
+                                {room.room_number}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <button
+                          type="button"
+                          className="customize-remove-room-confirm"
+                          onClick={() => void removeRoom(group, removeRoomIds[group])}
+                          disabled={savingKey !== null || !removeRoomIds[group]}
+                        >
+                          {savingKey === `remove-room:${group}`
+                            ? tr("Removing…", "Removing…")
+                            : tr("Remove selected room", "Remove selected room")}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+
                 {group === "DM" ? (
                   <>
                     <div className="customize-rate-grid">
@@ -1080,6 +1430,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
                   </>
                 ) : (
                   <div className="customize-rate-grid">
+                    {(group === "AC" || group === "NAC") && renderNewRoomCard(group)}
                     {groupRooms.map((room) => (
                       <article className="customize-rate-card" key={room.id}>
                         <div className="customize-rate-card-heading">

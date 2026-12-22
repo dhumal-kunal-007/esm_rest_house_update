@@ -6,6 +6,9 @@ import "../App.css";
 type RoomCategory = "AC" | "NON_AC" | "DORMITORY" | "VIP" | "HALL";
 type GenderRestriction = "ANY" | "MALE" | "FEMALE";
 
+const isValidRoomNumber = (roomNumber: string): boolean =>
+  /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,19}$/.test(roomNumber.trim());
+
 interface RoomCustomization {
   id: string;
   room_number: string;
@@ -136,14 +139,14 @@ function RoomCustomizations({ onBack }: RoomCustomizationsProps) {
 
     const capacity = Number(draft.total_beds);
     if (
-      !draft.room_number.trim() ||
+      !isValidRoomNumber(draft.room_number) ||
       !Number.isInteger(capacity) ||
       capacity < 0 ||
       capacity > 500
     ) {
       setError(
         tr(
-          "Enter a room number and a whole bed capacity from 0 to 500.",
+          "Enter a valid room number of up to 20 letters, numbers, spaces, periods, hyphens or underscores, and a whole bed capacity from 0 to 500.",
           "खोली क्रमांक आणि 0 ते 500 मधील पूर्णांक बेड क्षमता भरा."
         )
       );
@@ -304,7 +307,7 @@ function RoomCustomizations({ onBack }: RoomCustomizationsProps) {
                           <label>
                             <span>{tr("Room number", "खोली क्रमांक")}</span>
                             <input
-                              maxLength={50}
+                              maxLength={20}
                               value={draft.room_number}
                               onChange={(event) =>
                                 updateDraft(room.id, { room_number: event.target.value })

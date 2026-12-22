@@ -19525,6 +19525,102 @@ input[type="datetime-local"] {
   cursor: wait;
 }
 
+.customize-room-management-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  padding: 0 0 12px;
+}
+
+.customize-room-management-actions button,
+.customize-room-remove-panel button {
+  min-height: 36px;
+  padding: 0 13px;
+  border: 1px solid #c9d9ce;
+  border-radius: 9px;
+  background: #286746;
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.customize-room-management-actions .customize-remove-room-trigger {
+  border-color: #e4caca;
+  background: #fff;
+  color: #9b4242;
+}
+
+.customize-room-management-actions button:disabled,
+.customize-room-remove-panel button:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.customize-room-remove-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid #e4e9e5;
+  border-radius: 11px;
+  background: #fbfdfb;
+}
+
+.customize-room-remove-panel label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: #52665a;
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.customize-room-remove-panel select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid #dce6df;
+  border-radius: 9px;
+  background: #fff;
+  color: #20392e;
+  font: inherit;
+}
+
+.customize-room-remove-panel .customize-remove-room-confirm {
+  border-color: #9b4242;
+  background: #9b4242;
+}
+
+.customize-room-identity .customize-new-room-availability {
+  grid-column: 1 / -1;
+}
+
+.customize-rate-card-footer .customize-new-room-cancel {
+  margin-right: auto;
+  border: 1px solid #dce6df;
+  background: #fff;
+  color: #52665a;
+}
+
+@media (max-width: 640px) {
+  .customize-room-remove-panel {
+    grid-template-columns: 1fr;
+  }
+
+  .customize-room-management-actions {
+    justify-content: stretch;
+  }
+
+  .customize-room-management-actions button {
+    flex: 1;
+  }
+}
+
 .customize-rates-error,
 .customize-rates-success,
 .customize-rates-empty {

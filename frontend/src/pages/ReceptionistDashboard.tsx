@@ -1530,18 +1530,18 @@ function ReceptionistDashboard({
   const dormitorySummaryRooms = bookingView === "DORMITORY"
     ? selectableRooms.filter((room) => ["FEMALE_DM", "MALE_DM_HALL"].includes(roomGroupKey(room)))
     : [];
+  const summarizeBeds = (beds: BedOption[]) => {
+    const total = beds.length;
+    const available = beds.filter((bed) => bed.bed_status.toUpperCase() === "AVAILABLE").length;
+    const reserved = beds.filter((bed) =>
+      ["BOOKED", "RESERVED", "PENDING_APPROVAL"].includes(bed.bed_status.toUpperCase())
+    ).length;
+    const occupied = beds.filter((bed) => bed.bed_status.toUpperCase() === "OCCUPIED").length;
+    const blocked = Math.max(0, total - available - reserved - occupied);
+    return { total, available, reserved, occupied, blocked };
+  };
   const dormitorySummary = bookingView === "DORMITORY"
     ? (() => {
-        const summarizeBeds = (beds: BedOption[]) => {
-          const total = beds.length;
-          const available = beds.filter((bed) => bed.bed_status.toUpperCase() === "AVAILABLE").length;
-          const reserved = beds.filter((bed) =>
-            ["BOOKED", "RESERVED", "PENDING_APPROVAL"].includes(bed.bed_status.toUpperCase())
-          ).length;
-          const occupied = beds.filter((bed) => bed.bed_status.toUpperCase() === "OCCUPIED").length;
-          const blocked = Math.max(0, total - available - reserved - occupied);
-          return { total, available, reserved, occupied, blocked };
-        };
         if (selectedRoom && bedsByRoom?.[selectedRoom.id]) {
           return summarizeBeds(bedsByRoom[selectedRoom.id]);
         }
@@ -3773,6 +3773,20 @@ function ReceptionistDashboard({
               <div className="receptionist-room-options" role="listbox">
                 {group.rooms.map((room) => {
                   const status = room.room_status.toUpperCase();
+                  const isDmHallRoom =
+                    group.key === "FEMALE_DM" ||
+                    group.key === "MALE_DM_HALL";
+                  const roomBeds = isDmHallRoom ? bedsByRoom?.[room.id] ?? [] : [];
+                  const roomOccupancy = isDmHallRoom ? summarizeBeds(roomBeds) : null;
+                  const totalBedCapacity =
+                    room.room_capacity ??
+                    room.bed_capacity ??
+                    room.total_beds ??
+                    roomOccupancy?.total ??
+                    0;
+                  const roomOccupancyPercent = roomOccupancy && totalBedCapacity > 0
+                    ? Math.min(100, ((roomOccupancy.reserved + roomOccupancy.occupied) / totalBedCapacity) * 100)
+                    : 0;
                   const showRoomDetails = !isBedRoom(room) && (hasReservationStatus(status) ||
                     (status === "AVAILABLE" && Boolean(room.departing_assignments?.length)));
                   const roomDisabled =
@@ -3785,6 +3799,10 @@ function ReceptionistDashboard({
                       role="option"
                       aria-selected={room.id === selectedRoomId}
                       className={statusClass(status)}
+                      style={isDmHallRoom ? {
+                        background: `linear-gradient(to right, #fca5a5 ${roomOccupancyPercent}%, #fff ${roomOccupancyPercent}%)`,
+                        color: "#263327",
+                      } : undefined}
                       key={room.id}
                       aria-disabled={roomDisabled}
                       onMouseEnter={(event) => {
