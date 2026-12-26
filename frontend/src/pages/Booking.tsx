@@ -111,6 +111,9 @@ export interface DirectBookingDetails {
   permissionTakenFrom?: string;
   paymentMethod: "CASH" | "UPI" | "CHEQUE" | "CREDIT_MEMO";
   cashAmountReceived?: number;
+  creditAdvanceMethod?: "CASH" | "UPI" | "CHEQUE";
+  creditAdvanceAmount?: number;
+  creditAdvanceReference?: string;
   chequeDate?: string;
   invoiceType?: "CASH_MEMO" | "CREDIT_MEMO";
   invoiceDate?: string;

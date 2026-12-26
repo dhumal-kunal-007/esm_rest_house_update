@@ -15,6 +15,35 @@ export type AccommodationCategory =
   | "VIP"
   | "HALL";
 
+export const normalizePricingAccommodationCategory = (
+  value: string | null | undefined
+): AccommodationCategory | null => {
+  const normalized = String(value ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
+
+  switch (normalized) {
+    case "AC":
+      return "AC";
+    case "NAC":
+    case "NON_AC":
+    case "NONAC":
+      return "NON_AC";
+    case "DM":
+    case "DORM":
+    case "DORMITORY":
+    case "DORMITORIES":
+      return "DORMITORY";
+    case "VIP":
+      return "VIP";
+    case "HALL":
+      return "HALL";
+    default:
+      return null;
+  }
+};
+
 export type RoomRateColumn =
   | "esm_room_rate"
   | "serving_room_rate"

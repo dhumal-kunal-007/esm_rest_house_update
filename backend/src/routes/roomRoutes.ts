@@ -6,6 +6,7 @@ import { BOOKING_CHECK_IN_TIME, BOOKING_TIME_ZONE } from "../services/bookingSch
 import { BedHoldConflict, syncBedHolds, validBedSelections } from "../services/dormitoryHolds.js";
 import { isRequestId } from "../services/receptionistBookingRequests.js";
 import { AUTHORITY_ROLES } from "../services/vipRoomPermission.js";
+import { CHECKOUT_GRACE_MINUTES } from "../services/delayedCheckoutFine.js";
 import {
   accommodationConflictPredicate,
   isBedwiseAccommodation,
@@ -542,13 +543,13 @@ router.get("/delayed-checkout-rates", async (req, res) => {
   try {
     const result = await pool.query(
       `
-      SELECT rate_category, hourly_rate
+      SELECT rate_category, hourly_rate,
+             MAX(grace_period_minutes) OVER () AS grace_period_minutes
       FROM delayed_checkout_rate_cards
       ORDER BY CASE rate_category
         WHEN 'AC' THEN 1
         WHEN 'NAC' THEN 2
-        WHEN 'DM_BED' THEN 3
-        WHEN 'VIP' THEN 4
+        WHEN 'VIP' THEN 3
       END
       `
     );
@@ -560,14 +561,18 @@ router.get("/delayed-checkout-rates", async (req, res) => {
         ]
       )
     );
-    for (const category of ["AC", "NAC", "DM_BED", "VIP"]) {
+    for (const category of ["AC", "NAC", "VIP"]) {
       if (!Number.isFinite(rates[category])) {
         throw new Error(
           `Delayed check-out rate for ${category} is missing or invalid.`
         );
       }
     }
-    return res.json({ success: true, rates });
+    return res.json({
+      success: true,
+      rates,
+      gracePeriodMinutes: Number(result.rows[0]?.grace_period_minutes ?? CHECKOUT_GRACE_MINUTES),
+    });
   } catch (error) {
     console.error("Delayed check-out rate fetch error:", error);
     return res.status(500).json({
@@ -585,8 +590,9 @@ router.put("/delayed-checkout-rates", async (req, res) => {
     });
   }
 
-  const categories = ["AC", "NAC", "DM_BED", "VIP"] as const;
+  const categories = ["AC", "NAC", "VIP"] as const;
   const rates = req.body?.rates;
+  const gracePeriodMinutes = Number(req.body?.gracePeriodMinutes);
   const parseRate = (value: unknown): number | null => {
     if (typeof value !== "number" && typeof value !== "string") {
       return null;
@@ -603,13 +609,16 @@ router.put("/delayed-checkout-rates", async (req, res) => {
     typeof rates !== "object" ||
     rates === null ||
     Array.isArray(rates) ||
+    !Number.isSafeInteger(gracePeriodMinutes) ||
+    gracePeriodMinutes < 0 ||
+    gracePeriodMinutes > 1440 ||
     categories.some((category) =>
       parseRate(Reflect.get(rates, category)) === null
     )
   ) {
     return res.status(400).json({
       success: false,
-      message: "Valid non-negative hourly rates are required for AC, NAC, DM/Hall beds and VIP.",
+      message: "Valid non-negative hourly rates are required for AC, NAC and VIP rooms.",
     });
   }
 
@@ -620,16 +629,17 @@ router.put("/delayed-checkout-rates", async (req, res) => {
       await client.query(
         `
         INSERT INTO delayed_checkout_rate_cards (
-          rate_category, hourly_rate, updated_by, updated_at
+          rate_category, hourly_rate, grace_period_minutes, updated_by, updated_at
         )
-        VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+        VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
         ON CONFLICT (rate_category)
         DO UPDATE SET
           hourly_rate = EXCLUDED.hourly_rate,
+          grace_period_minutes = EXCLUDED.grace_period_minutes,
           updated_by = EXCLUDED.updated_by,
           updated_at = CURRENT_TIMESTAMP
         `,
-        [category, parseRate(Reflect.get(rates, category)), req.authUser!.id]
+        [category, parseRate(Reflect.get(rates, category)), gracePeriodMinutes, req.authUser!.id]
       );
     }
 
@@ -1600,6 +1610,7 @@ router.put("/:roomId/customization", async (req, res) => {
         END,
         is_bookable = $5,
         gender_restriction = $6,
+        allowed_gender = $6,
         room_note = $7,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = $1
@@ -2104,6 +2115,7 @@ router.put("/:roomId/gender-restriction", async (req, res) => {
       `
       UPDATE rooms
       SET gender_restriction = $2,
+          allowed_gender = $2,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = $1
       RETURNING id, room_number, gender_restriction
@@ -2511,6 +2523,9 @@ router.get("/", async (req, res) => {
 
           INNER JOIN allotments a
             ON a.id = ci.allotment_id
+
+          INNER JOIN bookings b
+            ON b.id = a.booking_id
 
           LEFT JOIN check_outs co
             ON co.allotment_id = ci.allotment_id
@@ -3223,8 +3238,6 @@ router.get(
                   WHEN EXISTS (
                     SELECT 1
                     FROM allotments a
-                    INNER JOIN bookings occupied_booking
-                      ON occupied_booking.id = a.booking_id
                     INNER JOIN check_ins ci
                       ON ci.allotment_id = a.id
                     WHERE a.room_id = b.room_id
@@ -3233,14 +3246,6 @@ router.get(
                       )
                       AND a.allotment_status =
                         'ALLOTTED'
-                      AND (
-                        ($2::date IS NULL AND $3::date IS NULL)
-                        OR (
-                          ci.check_in_time::date < GREATEST($3::date, $2::date + 1)
-                          AND GREATEST(occupied_booking.expected_check_out_date,
-                            occupied_booking.check_in_date + 1) > $2::date
-                        )
-                      )
                       AND NOT EXISTS (
                         SELECT 1
                         FROM check_outs co
@@ -3369,6 +3374,14 @@ router.get(
                 checkout.departing_on_arrival OR (
                   bk.check_in_date < GREATEST($3::date, $2::date + 1)
                   AND GREATEST(bk.expected_check_out_date, bk.check_in_date + 1) > $2::date
+                ) OR EXISTS (
+                  SELECT 1
+                  FROM check_ins active_ci
+                  WHERE active_ci.allotment_id = selection.allotment_id
+                    AND NOT EXISTS (
+                      SELECT 1 FROM check_outs active_co
+                      WHERE active_co.allotment_id = active_ci.allotment_id
+                    )
                 )
               )
             ORDER BY checkout.departing_on_arrival, ci.check_in_time DESC NULLS LAST,

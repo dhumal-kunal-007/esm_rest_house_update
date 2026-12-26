@@ -49,7 +49,7 @@ if (
 const tokenSecret = configuredSecret;
 
 const TOKEN_LIFETIME_SECONDS =
-  8 * 60 * 60;
+  24 * 60 * 60;
 
 export const createAuthToken = (
   userId: string,

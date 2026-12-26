@@ -52,10 +52,22 @@ test("a successful handoff binds both selected beds to the committed booking", a
   assert.deepEqual(writes[1], [holdId, userId, ...stay, bookingId, [dm.bedId, hall.bedId]]);
 });
 
-test("a physically occupied bed with a tracked stay can be held for non-overlapping dates", async () => {
-  const { client, writes } = fixture(true, { bed_status: "OCCUPIED", has_occupying_stay: true });
+test("a stale OCCUPIED status without an active check-in can be held for non-overlapping dates", async () => {
+  const { client, writes } = fixture(true, { bed_status: "OCCUPIED" });
   await syncBedHolds(client, userId, holdId, [dm], ...stay);
   assert.deepEqual(writes[1], [holdId, userId, ...stay, null, [dm.bedId]]);
+});
+
+test("an active check-in blocks a bed hold even after its scheduled checkout date", async () => {
+  const { client, writes } = fixture(true, {
+    bed_status: "OCCUPIED",
+    reserved: true,
+  });
+  await assert.rejects(
+    syncBedHolds(client, userId, holdId, [dm], ...stay),
+    /occupied or reserved/,
+  );
+  assert.equal(writes.length, 0);
 });
 
 test("an overlapping reservation or competing hold prevents changes to existing holds", async () => {

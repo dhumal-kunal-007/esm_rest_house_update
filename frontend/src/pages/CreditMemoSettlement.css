@@ -57,6 +57,29 @@
   overflow: auto;
 }
 
+.credit-memo-register-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.credit-memo-register-tabs button {
+  border: 1px solid #cbd8cc;
+  border-radius: 7px;
+  padding: 8px 12px;
+  background: #f5f7f3;
+  color: #263a2a;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.credit-memo-register-tabs button.active {
+  border-color: #355d3b;
+  background: #355d3b;
+  color: white;
+}
+
 .credit-memo-table-wrap table {
   width: 100%;
   border-collapse: collapse;
@@ -253,6 +276,46 @@
 
   .credit-memo-card {
     box-shadow: none;
+    border: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .credit-memo-details {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px 10px;
+    margin: 10px 0 14px;
+  }
+
+  .credit-memo-details > div {
+    min-width: 0;
+    padding: 5px 0;
+    border: 0;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .credit-memo-details dd {
+    margin: 2px 0 0;
+    overflow-wrap: anywhere;
+  }
+
+  .credit-memo-table-wrap {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  .credit-memo-table-wrap table {
+    width: 100%;
+    white-space: normal;
+    table-layout: fixed;
+  }
+
+  .credit-memo-table-wrap th,
+  .credit-memo-table-wrap td {
+    padding: 5px 4px;
+    overflow-wrap: anywhere;
+    font-size: 9px;
   }
 }
 

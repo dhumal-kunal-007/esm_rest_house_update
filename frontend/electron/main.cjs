@@ -7,7 +7,6 @@ const {
   safeStorage,
   utilityProcess,
 } = require("electron");
-const { autoUpdater } = require("electron-updater");
 const { execFile } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs/promises");
@@ -74,10 +73,80 @@ async function ensureBackendConfiguration() {
     await fs.copyFile(selection.filePaths[0], configPath);
   }
 
+  await restrictBackendConfigurationPermissions(configDirectory, configPath);
+
   const contents = await fs.readFile(configPath, "utf8");
   validateBackendConfiguration(contents, configPath);
 
   return { configDirectory, configPath };
+}
+
+async function restrictBackendConfigurationPermissions(configDirectory, configPath) {
+  if (process.platform !== "win32") {
+    return;
+  }
+
+  const quotePowerShellLiteral = (value) => `'${value.replace(/'/g, "''")}'`;
+  const directoryLiteral = quotePowerShellLiteral(configDirectory);
+  const fileLiteral = quotePowerShellLiteral(configPath);
+  const script = `
+$ErrorActionPreference = 'Stop'
+$currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$allowedSids = @($currentSid.Value, 'S-1-5-18', 'S-1-5-32-544')
+function Set-AllowlistedDacl([string] $Path, [bool] $IsDirectory) {
+  $item = if ($IsDirectory) { [System.IO.DirectoryInfo]::new($Path) } else { [System.IO.FileInfo]::new($Path) }
+  $readSections = [System.Security.AccessControl.AccessControlSections]::Access -bor [System.Security.AccessControl.AccessControlSections]::Owner
+  $acl = $item.GetAccessControl($readSections)
+  $originalOwner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($rule in @($acl.Access)) { [void] $acl.RemoveAccessRuleSpecific($rule) }
+  $inheritance = if ($IsDirectory) {
+    [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+  } else { [System.Security.AccessControl.InheritanceFlags]::None }
+  foreach ($sid in $allowedSids) {
+    $identity = [System.Security.Principal.SecurityIdentifier]::new($sid)
+    $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+      $identity,
+      [System.Security.AccessControl.FileSystemRights]::FullControl,
+      $inheritance,
+      [System.Security.AccessControl.PropagationFlags]::None,
+      [System.Security.AccessControl.AccessControlType]::Allow
+    )
+    [void] $acl.AddAccessRule($rule)
+  }
+  # Persist only the DACL. Set-Acl may submit the SACL and require SeSecurityPrivilege.
+  $item.SetAccessControl($acl)
+  $verified = $item.GetAccessControl($readSections)
+  if (-not $verified.AreAccessRulesProtected) { throw 'DACL inheritance is still enabled.' }
+  if ($verified.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $originalOwner) { throw 'ACL operation changed ownership.' }
+  $actual = @($verified.Access)
+  if ($actual.Count -ne 3) { throw 'DACL contains an unexpected number of access rules.' }
+  foreach ($entry in $actual) {
+    $sid = $entry.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+    if ($sid -notin $allowedSids -or $entry.IsInherited -or $entry.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or $entry.FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl) {
+      throw 'DACL verification failed.'
+    }
+  }
+  foreach ($sid in $allowedSids) {
+    if (@($actual | Where-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -eq $sid }).Count -ne 1) { throw 'DACL allowlist verification failed.' }
+  }
+}
+Set-AllowlistedDacl ${directoryLiteral} $true
+Set-AllowlistedDacl ${fileLiteral} $false
+Write-Output 'Backend configuration ACL verified.'
+`;
+  try {
+    await execFileAsync("powershell.exe", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      script,
+    ]);
+  } catch (error) {
+    throw new Error(
+      `Unable to apply and verify Windows permissions for the backend configuration. ${error.message}`
+    );
+  }
 }
 
 function validateBackendConfiguration(contents, configPath) {
@@ -192,6 +261,7 @@ async function startPackagedBackend() {
     cwd: configDirectory,
     env: {
       ...process.env,
+      HOST: "127.0.0.1",
       PORT: "5000",
     },
     stdio: "pipe",
@@ -216,31 +286,79 @@ async function startPackagedBackend() {
 }
 
 function configureAutoUpdates() {
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  const { autoUpdater } = require("electron-updater");
+  const updateStatePath = path.join(
+    app.getPath("userData"),
+    "auto-update-attempt.json"
+  );
+  let updateDecisionStarted = false;
+  let installStarted = false;
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
 
   autoUpdater.on("error", (error) => {
-    console.error("Desktop app update check failed:", error);
+    console.error("Desktop app update failed:", error);
+  });
+  autoUpdater.on("update-available", (info) => {
+    if (updateDecisionStarted) {
+      return;
+    }
+    updateDecisionStarted = true;
+
+    void (async () => {
+      try {
+        let attemptedVersion = null;
+        try {
+          const state = JSON.parse(await fs.readFile(updateStatePath, "utf8"));
+          attemptedVersion = state.version;
+        } catch (error) {
+          if (error.code !== "ENOENT") {
+            console.warn("Unable to read the previous desktop update attempt:", error);
+          }
+        }
+
+        if (attemptedVersion === info.version && app.getVersion() !== info.version) {
+          console.info(
+            `Retrying desktop app update ${info.version} after the previous install did not complete.`
+          );
+        }
+        if (attemptedVersion === app.getVersion()) {
+          await fs.unlink(updateStatePath).catch((error) => {
+            if (error.code !== "ENOENT") {
+              console.warn("Unable to clear the completed desktop update attempt:", error);
+            }
+          });
+        }
+
+        console.info(`Desktop app update ${info.version} found; downloading automatically.`);
+        await autoUpdater.downloadUpdate();
+      } catch (error) {
+        console.error(`Unable to download desktop app update ${info.version}:`, error);
+      }
+    })();
   });
   autoUpdater.on("update-downloaded", (info) => {
-    void dialog
-      .showMessageBox(mainWindow, {
-        type: "info",
-        title: "Update ready",
-        message: `ESM Rest House ${info.version} is ready to install.`,
-        detail: "Restart the app now to finish installing the update.",
-        buttons: ["Restart now", "Later"],
-        defaultId: 0,
-        cancelId: 1,
-      })
-      .then((result) => {
-        if (result.response === 0) {
-          autoUpdater.quitAndInstall();
-        }
-      })
-      .catch((error) => {
-        console.error("Unable to show the update-ready message:", error);
-      });
+    if (installStarted) {
+      console.warn(`Ignoring duplicate downloaded update event for ${info.version}.`);
+      return;
+    }
+
+    installStarted = true;
+    void (async () => {
+      try {
+        const temporaryStatePath = `${updateStatePath}.${process.pid}.tmp`;
+        await fs.writeFile(
+          temporaryStatePath,
+          JSON.stringify({ version: info.version }),
+          { encoding: "utf8", flag: "wx" }
+        );
+        await fs.rename(temporaryStatePath, updateStatePath);
+        console.info(`Installing desktop app update ${info.version} and restarting.`);
+        autoUpdater.quitAndInstall(true, true);
+      } catch (error) {
+        console.error(`Unable to install desktop app update ${info.version}:`, error);
+      }
+    })();
   });
 
   setTimeout(() => {

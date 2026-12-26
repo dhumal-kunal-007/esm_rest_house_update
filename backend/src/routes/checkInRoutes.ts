@@ -439,6 +439,14 @@ router.post(
   "/room",
   async (req: Request, res: Response): Promise<void> => {
     const { booking_id, room_id, checked_in_by, remarks, pre_check_in, guest_ids } = req.body;
+    let requestedCheckInAt: string | null = null;
+    if (pre_check_in === true && typeof req.body.actual_check_in_at === "string") {
+      const value = req.body.actual_check_in_at;
+      if (!/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d:00$/.test(value) || Number.isNaN(Date.parse(`${value}+05:30`))) {
+        res.status(400).json({ message: "Invalid Pre Check-in date or time." }); return;
+      }
+      requestedCheckInAt = value;
+    }
     const selectedGuestIds = Array.isArray(guest_ids)
       ? guest_ids.filter((id: unknown): id is string => typeof id === "string")
       : null;
@@ -544,7 +552,7 @@ router.post(
         [booking.check_in_date, BOOKING_TIME_ZONE, room_id, booking_id, arrivalTime(booking.expected_check_in_time)]
       );
       const turnover = turnoverResult.rows[0];
-      if (pre_check_in === true ? !turnover.pre_check_in_available : !turnover.check_in_available) {
+      if (pre_check_in !== true && !turnover.check_in_available) {
         await client.query("ROLLBACK");
         res.status(409).json({ message: arrivalMessage(pre_check_in === true, arrivalTime(booking.expected_check_in_time)) });
         return;
@@ -588,12 +596,12 @@ router.post(
       for (const allotment of pendingAllotments) {
         const inserted = await client.query(
           `
-          INSERT INTO check_ins (booking_id, guest_id, allotment_id, check_in_time, checked_in_by, remarks)
-          VALUES ($1, $2, $3, CURRENT_TIMESTAMP AT TIME ZONE $6::text, $4, $5)
+          INSERT INTO check_ins (booking_id, guest_id, allotment_id, check_in_time, checked_in_by, remarks, pre_check_in)
+          VALUES ($1, $2, $3, COALESCE($7::timestamp, CURRENT_TIMESTAMP AT TIME ZONE $6::text), $4, $5, $8)
           RETURNING id, booking_id, guest_id, allotment_id, check_in_time,
             to_char(check_in_time, 'YYYY-MM-DD"T"HH24:MI:SS') AS actual_check_in_at
           `,
-          [booking_id, allotment.guest_id, allotment.id, checked_in_by, remarks ?? null, BOOKING_TIME_ZONE]
+          [booking_id, allotment.guest_id, allotment.id, checked_in_by, remarks ?? null, BOOKING_TIME_ZONE, requestedCheckInAt, pre_check_in === true]
         );
         checkIns.push(inserted.rows[0]);
       }
@@ -1177,6 +1185,7 @@ router.post(
       checked_in_by,
       remarks,
       pre_check_in,
+      actual_check_in_at,
     } = req.body;
 
     if (pre_check_in === true && !["ADMIN", "RECEPTIONIST"].includes(req.authUser?.role ?? "")) {
@@ -1495,7 +1504,7 @@ router.post(
 
       const turnover = turnoverResult.rows[0];
 
-      if (pre_check_in === true ? !turnover.pre_check_in_available : !turnover.check_in_available) {
+      if (pre_check_in !== true && !turnover.check_in_available) {
         await client.query("ROLLBACK");
         res.status(409).json({
           message: arrivalMessage(pre_check_in === true, arrivalTime(booking.expected_check_in_time)),
@@ -1622,15 +1631,17 @@ router.post(
             check_in_time,
             checked_in_by,
             remarks
+            , pre_check_in
           )
 
           VALUES (
             $1,
             $2,
             $3,
-            CURRENT_TIMESTAMP AT TIME ZONE $6::text,
+            COALESCE($7::timestamp, CURRENT_TIMESTAMP AT TIME ZONE $6::text),
             $4,
             $5
+            , $8
           )
 
           RETURNING
@@ -1650,6 +1661,8 @@ router.post(
             checked_in_by,
             remarks ?? null,
             BOOKING_TIME_ZONE,
+            pre_check_in === true && typeof actual_check_in_at === "string" ? actual_check_in_at : null,
+            pre_check_in === true,
           ]
         );
 

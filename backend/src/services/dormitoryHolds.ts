@@ -64,8 +64,15 @@ export async function syncBedHolds(
            SELECT 1 FROM allotments a JOIN bookings k ON k.id=a.booking_id
            WHERE a.room_id=r.id AND ${accommodationConflictPredicate("a.bed_id", "b.id")}
              AND a.allotment_status='ALLOTTED' AND k.booking_status NOT IN ('CANCELLED','REJECTED','CHECKED_OUT')
-             AND k.check_in_date < GREATEST($3::date, $2::date + 1)
-             AND GREATEST(k.expected_check_out_date,k.check_in_date+1)>$2::date
+             AND (
+               (k.check_in_date < GREATEST($3::date, $2::date + 1)
+                AND GREATEST(k.expected_check_out_date,k.check_in_date+1)>$2::date)
+               OR EXISTS (
+                 SELECT 1 FROM check_ins ci
+                 WHERE ci.allotment_id=a.id
+                   AND NOT EXISTS (SELECT 1 FROM check_outs co WHERE co.allotment_id=ci.allotment_id)
+               )
+             )
          )) AS reserved
        FROM beds b JOIN rooms r ON r.id=b.room_id
        JOIN room_categories c ON c.id=r.category_id
@@ -83,7 +90,7 @@ export async function syncBedHolds(
           !canReserveDormitoryBed(bed.bed_status)) {
         reason = "The bed is unavailable for booking.";
       } else if (bed.reserved) {
-        reason = "The bed is reserved for an overlapping stay.";
+        reason = "The bed is occupied or reserved for an overlapping stay.";
       } else if (bed.held) {
         reason = "Another booking is holding the bed for the selected dates.";
       } else if (commit?.requireHold && !bed.mine) {

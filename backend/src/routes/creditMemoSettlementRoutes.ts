@@ -159,7 +159,7 @@ router.post("/bookings/:bookingId", async (req, res) => {
 router.get("/", async (req, res) => {
   if (!requireSettlementAccess(req, res)) return;
   try {
-    const result = await pool.query(`${registerQuery} WHERE booking.booking_status NOT IN ('CANCELLED','REJECTED') AND booking.booking_reference NOT LIKE 'DRAFT-%' ORDER BY booking.booking_date DESC, booking.booking_reference`);
+    const result = await pool.query(`${registerQuery} WHERE booking.booking_status NOT IN ('CANCELLED','REJECTED') AND booking.booking_reference NOT LIKE 'DRAFT-%' ORDER BY (SELECT MAX(cmt.created_at) FROM credit_memo_settlement_transactions cmt WHERE cmt.settlement_id = memo.id) DESC NULLS LAST, booking.booking_date DESC, booking.booking_reference DESC`);
     return res.json({
       success: true,
       settlements: result.rows.map((row) => ({
@@ -194,7 +194,7 @@ router.get("/:settlementId", async (req, res) => {
        FROM credit_memo_settlement_transactions cmt
        INNER JOIN users ON users.id = cmt.created_by
         WHERE cmt.settlement_id = $1
-        ORDER BY cmt.payment_date DESC, cmt.created_at DESC, cmt.id DESC`,
+        ORDER BY cmt.created_at DESC, cmt.id DESC`,
       [req.params.settlementId]
     );
     return res.json({

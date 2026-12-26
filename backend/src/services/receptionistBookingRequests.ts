@@ -12,7 +12,8 @@ export function parseReceptionistBookingIntent(value: unknown, guestCount: numbe
   if (!value || typeof value !== "object") return null;
   const intent = value as Record<string, unknown>;
   const { guestType, category, paymentMethod, transactionNumber, requiresAuthorityApproval, selections, permissionTakenFrom,
-    cashAmountReceived, paymentDate, chequeDate, invoiceType, invoiceDate } = intent;
+    cashAmountReceived, paymentDate, chequeDate, invoiceType, invoiceDate,
+    creditAdvanceMethod, creditAdvanceAmount, creditAdvanceReference } = intent;
   const date = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
   if (typeof guestType !== "string" || !guestTypes.includes(guestType) ||
       typeof category !== "string" || !roomCategories.includes(category) ||
@@ -22,6 +23,10 @@ export function parseReceptionistBookingIntent(value: unknown, guestCount: numbe
       (permissionTakenFrom !== undefined && typeof permissionTakenFrom !== "string") ||
       (cashAmountReceived !== null && (typeof cashAmountReceived !== "number" ||
         !Number.isFinite(cashAmountReceived) || cashAmountReceived <= 0)) ||
+      (creditAdvanceAmount !== undefined && creditAdvanceAmount !== null &&
+        (typeof creditAdvanceAmount !== "number" || !Number.isFinite(creditAdvanceAmount) || creditAdvanceAmount <= 0)) ||
+      (creditAdvanceMethod !== undefined && !["CASH", "UPI", "CHEQUE"].includes(String(creditAdvanceMethod))) ||
+      (creditAdvanceReference !== undefined && (typeof creditAdvanceReference !== "string" || creditAdvanceReference.length > 200)) ||
       !date(paymentDate) || (chequeDate !== null && !date(chequeDate)) ||
       (invoiceType !== "CASH_MEMO" && invoiceType !== "CREDIT_MEMO") || !date(invoiceDate) ||
       !Array.isArray(selections) || selections.length !== guestCount || !selections.length) {
@@ -36,7 +41,8 @@ export function parseReceptionistBookingIntent(value: unknown, guestCount: numbe
     cleanSelections.push({ roomId: selection.roomId, bedId: selection.bedId, guestType: selection.guestType });
   }
   return { guestType, category, paymentMethod, transactionNumber, requiresAuthorityApproval: false, permissionTakenFrom,
-    selections: cleanSelections, cashAmountReceived, paymentDate, chequeDate, invoiceType, invoiceDate };
+    selections: cleanSelections, cashAmountReceived, paymentDate, chequeDate, invoiceType, invoiceDate,
+    creditAdvanceMethod, creditAdvanceAmount, creditAdvanceReference };
 }
 
 // Use the same transaction as the operation. A failed operation rolls back its
@@ -81,6 +87,7 @@ export async function loadDirectBookingProgress(db: Pool, userId: string, identi
     `SELECT r.request_key AS key, r.booking_id AS id, r.intent, r.guest_ids,
             b.booking_reference, b.booking_status, b.approval_status,
             price.total_amount, payment.id AS payment_id, payment.amount AS payment_amount,
+            payment.total_paid AS payment_total_paid,
             invoice.id AS invoice_id,
             COALESCE(acceptances.accepted_guest_ids, '{}'::uuid[]) AS accepted_guest_ids,
             COALESCE(acceptances.requires_authority_approval, false) AS requires_authority_approval,
@@ -95,7 +102,7 @@ export async function loadDirectBookingProgress(db: Pool, userId: string, identi
        FROM booking_acceptances ba WHERE ba.booking_id = b.id AND ba.acceptance_status = 'ACCEPTED'
      ) acceptances ON true
      LEFT JOIN LATERAL (
-       SELECT p.id, p.amount FROM payments p
+       SELECT p.id, p.amount, SUM(p.amount) OVER () AS total_paid FROM payments p
        WHERE p.booking_id = b.id AND upper(p.payment_status) IN ('SUCCESS','COMPLETED','PAID','RECEIVED')
        ORDER BY p.created_at DESC, p.id DESC LIMIT 1
      ) payment ON true

@@ -1241,7 +1241,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .receptionist-room-card.checkout-overdue {
+  .receptionist-room-card.checkout-overdue,
+  .receptionist-room-options button.checkout-overdue,
+  .receptionist-dormitory-bed-card.checkout-overdue,
+  .receptionist-bed-picker button.checkout-overdue {
     animation: none;
     background-color: #b42318;
   }
@@ -1423,6 +1426,29 @@
 .receptionist-room-options button span {
   font-size: 12px;
   white-space: normal;
+}
+
+.receptionist-room-options button.checkout-overdue,
+.receptionist-dormitory-bed-card.checkout-overdue,
+.receptionist-bed-picker button.checkout-overdue {
+  animation: receptionist-checkout-overdue 1s steps(1, end) infinite;
+}
+
+.receptionist-room-options button .room-checkout-overdue-label {
+  grid-column: 1 / -1;
+  font-size: 8px;
+  font-weight: 900;
+  line-height: 1;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .receptionist-room-options button.checkout-overdue,
+  .receptionist-dormitory-bed-card.checkout-overdue,
+  .receptionist-bed-picker button.checkout-overdue {
+    animation: none;
+    background-color: #b42318;
+  }
 }
 
 .receptionist-bed-picker {

@@ -8,7 +8,7 @@ import { isBedRoom } from "./receptionistGuests";
 import "./ReceptionistBookingResume.css";
 
 type GuestType = InvoiceData["guestType"];
-type Step = "AVAILABILITY" | "GUEST_TYPE" | "RATE" | "BOOKING_CONFIRMATION" |
+type Step = "AVAILABILITY" | "RESELECT_BED" | "GUEST_TYPE" | "RATE" | "BOOKING_CONFIRMATION" |
   "AWAITING_APPROVAL" | "PAYMENT" | "INVOICE" | "ROOM_LOCKED" | "CONFIRMED";
 type Guest = {
   id: string; guest_name: string; gender: string; relationship: string; age?: number;
@@ -61,7 +61,7 @@ const guestTypes: Record<GuestType, string> = {
   ESM: "Ex-Serviceman", SERVING: "Serving", CIVILIAN: "Civilian",
 };
 const stepLabels: Record<Step, string> = {
-  AVAILABILITY: "Select Room / Bed", GUEST_TYPE: "Booking Rate", RATE: "Booking Rate",
+  AVAILABILITY: "Select Room / Bed", RESELECT_BED: "Choose Another Bed", GUEST_TYPE: "Booking Rate", RATE: "Booking Rate",
   BOOKING_CONFIRMATION: "Confirm Booking Details", AWAITING_APPROVAL: "Awaiting Authority Approval",
   PAYMENT: "Payment", INVOICE: "Invoice", ROOM_LOCKED: "Booking Confirmation",
   CONFIRMED: "Booking Confirmed",
@@ -170,7 +170,7 @@ export default function ReceptionistBookingResume({
 
   const load = async (signal?: AbortSignal) => {
     const saved = await request<ResumeData>(`${bookingPath}/resume?receptionist_dashboard=1`, { signal });
-    if (saved.current_step === "AVAILABILITY") {
+    if (saved.current_step === "AVAILABILITY" || saved.current_step === "RESELECT_BED") {
       const dates = stayQuery(saved);
       const inventory = await request<{ rooms: Room[] }>(`/rooms?${dates}`, { signal });
       if (signal?.aborted) return;
@@ -178,6 +178,15 @@ export default function ReceptionistBookingResume({
       setSelections(Object.fromEntries(saved.accepted_accommodation.map((item) => [
         item.guest_id, { roomId: item.room_id, bedId: item.bed_id ?? "" },
       ])));
+      if (saved.current_step === "RESELECT_BED") {
+        const roomIds = [...new Set(saved.accepted_accommodation.filter((item) => item.bed_id).map((item) => item.room_id))];
+        const bedEntries = await Promise.all(roomIds.map(async (roomId) => {
+          const result = await request<{ beds: Bed[] }>(`/rooms/${roomId}/beds?${dates}`, { signal });
+          return [roomId, result.beds] as const;
+        }));
+        if (signal?.aborted) return;
+        setBedsByRoom((current) => ({ ...current, ...Object.fromEntries(bedEntries) }));
+      }
     }
     if (signal?.aborted) return;
     const defaultType = saved.pricing?.guestType ?? saved.progress_data?.guest_type ?? "ESM";
@@ -248,11 +257,16 @@ export default function ReceptionistBookingResume({
       const { booking, accepted_accommodation: accepted, payment, invoice } = data;
       switch (data.current_step) {
         case "AVAILABILITY":
+        case "RESELECT_BED":
           for (const guest of booking.guests) {
             const selection = selections[guest.id];
             const existing = accepted.find((item) => item.guest_id === guest.id);
             if (existing && selection.roomId === existing.room_id && selection.bedId === (existing.bed_id ?? "")) continue;
-            await post("/acceptances", { booking_id: bookingId, guest_id: guest.id, room_id: selection.roomId, bed_id: selection.bedId || null, guest_type: existing?.guest_type ?? guestType });
+            await post("/acceptances", {
+              booking_id: bookingId, guest_id: guest.id, room_id: selection.roomId,
+              bed_id: selection.bedId || null, guest_type: existing?.guest_type ?? guestType,
+              ...(data.current_step === "RESELECT_BED" ? { paid_bed_reassignment: true } : {}),
+            });
           }
           await continueAfter("Accommodation saved.");
           break;
@@ -358,7 +372,7 @@ export default function ReceptionistBookingResume({
     (method === "CASH" || Boolean(transaction.trim())) && (method !== "CHEQUE" || Boolean(chequeDate));
   const applicant = booking.service_member;
   const accepted = new Map(data.accepted_accommodation.map((item) => [item.guest_id, item]));
-  const selecting = step === "AVAILABILITY";
+  const selecting = step === "AVAILABILITY" || step === "RESELECT_BED";
   const pricingStep = step === "RATE" || step === "GUEST_TYPE";
   const allAssigned = booking.guests.every((guest) => {
     const selection = selections[guest.id];
@@ -468,7 +482,7 @@ export default function ReceptionistBookingResume({
                 <td>{guest.relationship || "—"}</td><td>{guest.guest_name}</td><td>{guest.age ?? "—"}</td><td>{guest.gender || "—"}</td>
                 <td>{maskAadhaar(guest.aadhaar_last4) ?? "—"}</td><td>{guest.mobile_number || "—"}</td><td>{guest.has_document ? "Saved" : "—"}</td>
                 <td>{selecting ? <>
-                  <select aria-label={`Room for ${guest.guest_name}`} required disabled={busy} value={selection?.roomId ?? ""} onChange={(event) => void selectRoom(guest.id, event.target.value)}>
+                  <select aria-label={`Room for ${guest.guest_name}`} required disabled={busy || step === "RESELECT_BED"} value={selection?.roomId ?? ""} onChange={(event) => void selectRoom(guest.id, event.target.value)}>
                     <option value="">Select room</option>
                     {saved && <option value={saved.room_id}>{saved.room_number} (saved)</option>}
                     {rooms.filter((item) => item.id !== saved?.room_id && roomMatchesGuest(item, guest) &&
@@ -494,6 +508,7 @@ export default function ReceptionistBookingResume({
     </section>
     <section className="receptionist-payment-panel receptionist-resume-payment" aria-label={stepLabels[step]}>
       <h2>{stepLabels[step]}</h2>
+      {step === "RESELECT_BED" && <p>The selected bed is still occupied by a checked-in guest. Choose another available bed in this room; the saved payment will be retained.</p>}
       {pricing && <dl className="receptionist-resume-totals">
         <SavedField label={booking.approval_status === "APPROVED" ? "Approved Amount" : "Total Rent"} value={money(Number(pricing.totalAmount))} />
         <SavedField label="Amount Paid" value={money(totalPaid)} />

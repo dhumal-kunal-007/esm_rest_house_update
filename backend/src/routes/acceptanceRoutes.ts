@@ -1,5 +1,6 @@
 import { acknowledgeOrClaimDirectStep } from "../services/receptionistBookingRequests.js";
 import { canReserveDormitoryBed, competingHold } from "../services/dormitoryHolds.js";
+import { canReassignPaidBed } from "../services/paidBedReassignment.js";
 import { isAuthorityRole, isVipPermissionRoom } from "../services/vipRoomPermission.js";
 import { Router, Request, Response } from "express";
 import { pool } from "../config/db.js";
@@ -124,7 +125,8 @@ router.post("/", async (req: Request, res: Response) => {
     }
 
     await client.query("BEGIN");
-    if (await acknowledgeOrClaimDirectStep(client, req, res, bookingId, "acceptance:" + guestId)) return;
+    if (req.body?.paid_bed_reassignment !== true &&
+        await acknowledgeOrClaimDirectStep(client, req, res, bookingId, "acceptance:" + guestId)) return;
 
     /*
      * ------------------------------------------------------------
@@ -199,20 +201,6 @@ router.post("/", async (req: Request, res: Response) => {
         success: false,
         message:
           "Accommodation acceptance is closed because the booking has already advanced in the approval flow.",
-      });
-    }
-
-    const paymentResult = await client.query(
-      "SELECT 1 FROM payments WHERE booking_id = $1 LIMIT 1",
-      [bookingId]
-    );
-
-    if ((paymentResult.rowCount ?? 0) > 0) {
-      await client.query("ROLLBACK");
-      return res.status(409).json({
-        success: false,
-        message:
-          "Accommodation cannot be changed after a payment has been recorded.",
       });
     }
 
@@ -696,12 +684,25 @@ router.post("/", async (req: Request, res: Response) => {
       WHERE
         a.room_id = $1
         AND a.allotment_status = 'ALLOTTED'
-        AND existing_booking.check_in_date <
-          GREATEST($3::DATE, $2::DATE + 1)
-        AND GREATEST(
-          existing_booking.expected_check_out_date,
-          existing_booking.check_in_date + 1
-        ) > $2::DATE
+        AND (
+          (
+            existing_booking.check_in_date <
+              GREATEST($3::DATE, $2::DATE + 1)
+            AND GREATEST(
+              existing_booking.expected_check_out_date,
+              existing_booking.check_in_date + 1
+            ) > $2::DATE
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM check_ins ci
+            WHERE ci.allotment_id = a.id
+              AND NOT EXISTS (
+                SELECT 1 FROM check_outs co
+                WHERE co.allotment_id = ci.allotment_id
+              )
+          )
+        )
         AND ${accommodationConflictPredicate("a.bed_id", "$4::uuid")}
       LIMIT 1
       `,
@@ -717,8 +718,7 @@ router.post("/", async (req: Request, res: Response) => {
       await client.query("ROLLBACK");
       return res.status(409).json({
         success: false,
-        message:
-          "The selected room or bed is already physically allotted for an overlapping stay.",
+        message: "The selected room or bed is occupied by an active guest or allotted for an overlapping stay.",
       });
     }
 
@@ -740,8 +740,54 @@ router.post("/", async (req: Request, res: Response) => {
       (priorAcceptance.bed_id ? String(priorAcceptance.bed_id) : null) !==
         (bedId ? String(bedId) : null) ||
       (priorAcceptance.guest_type ?? null) !== guestType;
+    const paymentResult = await client.query(
+      "SELECT 1 FROM payments WHERE booking_id = $1 LIMIT 1",
+      [bookingId]
+    );
+    let paidBedReassignment = false;
+    if (req.body?.paid_bed_reassignment === true) {
+      const [pricingPaymentResult, acceptedGuestResult] = await Promise.all([
+        client.query(
+          `SELECT price.total_amount,
+                  COALESCE(SUM(p.amount) FILTER (
+                    WHERE UPPER(p.payment_status) IN ('SUCCESS', 'COMPLETED', 'PAID', 'RECEIVED')
+                  ), 0) AS total_paid
+           FROM booking_pricing price
+           LEFT JOIN payments p ON p.booking_id = price.booking_id
+           WHERE price.booking_id = $1
+           GROUP BY price.total_amount`,
+          [bookingId]
+        ),
+        client.query(
+          `SELECT COUNT(*) FILTER (WHERE acceptance_status = 'ACCEPTED')::INTEGER AS accepted_count
+           FROM booking_acceptances WHERE booking_id = $1`,
+          [bookingId]
+        ),
+      ]);
+      const pricingPayment = pricingPaymentResult.rows[0];
+      paidBedReassignment = canReassignPaidBed({
+        previousRoomId: String(priorAcceptance?.room_id ?? ""),
+        previousBedId: priorAcceptance?.bed_id ?? null,
+        roomId: String(roomId),
+        bedId: bedId ? String(bedId) : null,
+        previousGuestType: priorAcceptance?.guest_type ?? null,
+        guestType,
+        approvalStatus: booking.approval_status,
+        category: room.category_name,
+        acceptedGuestCount: Number(acceptedGuestResult.rows[0]?.accepted_count),
+        requiredGuestCount: Number(booking.number_of_guests),
+        totalPaid: Number(pricingPayment?.total_paid),
+      });
+    }
+    if ((paymentResult.rowCount ?? 0) > 0 && !paidBedReassignment) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        success: false,
+        message: "Accommodation cannot be changed after a payment unless a paid dormitory bed is being safely reassigned in the same room.",
+      });
+    }
     const approvalMustReset =
-      booking.approval_status === "APPROVED" && selectionChanged;
+      booking.approval_status === "APPROVED" && selectionChanged && !paidBedReassignment;
     const shouldRestartPricingWorkflow =
       booking.approval_status !== "APPROVED" || approvalMustReset;
 

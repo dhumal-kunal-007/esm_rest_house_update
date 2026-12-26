@@ -11,7 +11,7 @@ function fixture(failures: Record<string, "before" | "after"> = {}) {
     key: bookingKey, id: "booking", booking_reference: "ESM-TEST", booking_status: "PENDING_APPROVAL",
     approval_status: "PENDING", guest_ids: ["guest"], accepted_guest_ids: [],
     requires_authority_approval: false, total_amount: null, payment_id: null,
-    payment_amount: null, invoice_id: null, allotted: false,
+    payment_amount: null, payment_total_paid: null, invoice_id: null, allotted: false,
     intent: {
       guestType: "ESM", category: "AC", requiresAuthorityApproval: false,
       selections: [{ roomId: "room", bedId: null, guestType: "ESM" }],
@@ -41,12 +41,14 @@ function fixture(failures: Record<string, "before" | "after"> = {}) {
       assert.equal(state.payment_id, null, "payment must be recorded only once");
       state.payment_id = "payment";
       state.payment_amount = "50.00";
+      state.payment_total_paid = "50.00";
     }
     if (step === "invoices") {
       assert.equal(body.payment_id, "payment");
       assert.equal(state.invoice_id, null, "invoice must be recorded only once");
       state.invoice_id = "invoice";
     }
+    if (step === "lock") state.allotted = true;
     committed.push(step);
     if (failure === "after") throw new Error("Response lost after commit");
   };
@@ -75,38 +77,52 @@ test("retries and reloads retain the same request key and server booking id", ()
   }
 });
 
-test("a lost payment response resumes from the same payment without charging twice", async () => {
+test("a lost payment response retries the payment, invoice and allotment without charging twice", async () => {
   const { submit, state, submitted } = fixture({ payments: "after" });
   await assert.rejects(submit(), /Response lost/);
   assert.equal(state.payment_id, "payment");
-  assert.equal((await submit()).next, "RESUME");
-  assert.deepEqual(submitted, ["acceptances", "pricing", "approve", "payments", "invoices"]);
+  assert.equal((await submit()).next, "COMPLETE");
+  assert.equal(state.allotted, true);
+  assert.deepEqual(submitted, ["acceptances", "pricing", "approve", "payments", "invoices", "lock"]);
 });
 
 test("a failed invoice retries only the invoice with the saved payment", async () => {
   const { submit, submitted, committed } = fixture({ invoices: "before" });
   await assert.rejects(submit(), /Server error/);
-  assert.equal((await submit()).next, "RESUME");
-  assert.deepEqual(submitted.slice(-3), ["payments", "invoices", "invoices"]);
+  assert.equal((await submit()).next, "COMPLETE");
+  assert.deepEqual(submitted.slice(-4), ["payments", "invoices", "invoices", "lock"]);
   assert.equal(committed.filter((step) => step === "invoices").length, 1);
 });
 
 test("a lost invoice response opens the saved invoice without regenerating it", async () => {
   const { submit, submitted } = fixture({ invoices: "after" });
   await assert.rejects(submit(), /Response lost/);
-  assert.equal((await submit()).next, "RESUME");
+  assert.equal((await submit()).next, "COMPLETE");
   assert.equal(submitted.filter((step) => step === "invoices").length, 1);
 });
 
-test("a failed lock keeps the paid invoice available and a committed lock is final", async () => {
-  const { submit, state, submitted } = fixture();
-  await submit();
+test("a failed allotment lock retries without repeating the paid invoice", async () => {
+  const { submit, state, submitted } = fixture({ lock: "before" });
+  await assert.rejects(submit(), /Server error/);
   assert.equal(state.invoice_id, "invoice");
-  assert.equal((await submit()).next, "RESUME");
-  state.booking_status = "ALLOTTED";
-  state.allotted = true;
+  assert.equal(state.allotted, false);
   assert.equal((await submit()).next, "COMPLETE");
   assert.equal(submitted.filter((step) => step === "invoices").length, 1);
+  assert.equal(submitted.filter((step) => step === "lock").length, 2);
+});
+
+test("partial payment leaves allotment for the resumed payment workflow", async () => {
+  const { submit, state, submitted } = fixture();
+  state.accepted_guest_ids = ["guest"];
+  state.total_amount = "50.00";
+  state.approval_status = "APPROVED";
+  state.payment_id = "partial-payment";
+  state.payment_amount = "20.00";
+  state.payment_total_paid = "20.00";
+  state.invoice_id = "partial-invoice";
+  assert.equal((await submit()).next, "RESUME");
+  assert.equal(state.allotted, false);
+  assert.equal(submitted.includes("lock"), false);
 });
 
 test("retired authority requests stay blocked until approved, then use payment review", async () => {

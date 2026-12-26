@@ -20,7 +20,7 @@ interface RoomRateCard {
   is_under_maintenance: boolean;
 }
 
-type DelayedCheckoutRateCategory = "AC" | "NAC" | "DM_BED" | "VIP";
+type DelayedCheckoutRateCategory = "AC" | "NAC" | "VIP";
 
 type DelayedCheckoutRateDraft = Record<DelayedCheckoutRateCategory, string>;
 
@@ -44,13 +44,6 @@ const delayedCheckoutRateCategories: Array<{
     titleMr: "NAC",
     appliesTo: "All NAC rooms",
     appliesToMr: "सर्व NAC खोल्या",
-  },
-  {
-    key: "DM_BED",
-    title: "DM / Hall beds",
-    titleMr: "DM / Hall बेड",
-    appliesTo: "Every bed in all DM rooms and Halls",
-    appliesToMr: "सर्व DM खोल्या आणि Hall मधील प्रत्येक बेड",
   },
   {
     key: "VIP",
@@ -230,9 +223,9 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
     useState<DelayedCheckoutRateDraft>({
       AC: "0",
       NAC: "0",
-      DM_BED: "0",
       VIP: "0",
     });
+  const [delayedCheckoutGraceMinutes, setDelayedCheckoutGraceMinutes] = useState("20");
   const [identityDrafts, setIdentityDrafts] = useState<
     Record<string, { room_number: string; category: RoomIdentityCategory }>
   >({});
@@ -268,7 +261,8 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
           !delayedRatesResponse.ok ||
           !delayedRatesData.success ||
           typeof delayedRatesData.rates !== "object" ||
-          delayedRatesData.rates === null
+          delayedRatesData.rates === null ||
+          !Number.isSafeInteger(Number(delayedRatesData.gracePeriodMinutes))
         ) {
           throw new Error(
             delayedRatesData.message ||
@@ -287,6 +281,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
               ])
             ) as DelayedCheckoutRateDraft
           );
+          setDelayedCheckoutGraceMinutes(String(delayedRatesData.gracePeriodMinutes));
           setRooms(
             loadedRooms.sort((a, b) =>
               a.room_number.localeCompare(b.room_number, undefined, {
@@ -564,7 +559,11 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
 
   const saveDelayedCheckoutRates = async () => {
     const draft = delayedCheckoutRates;
+    const gracePeriodMinutes = Number(delayedCheckoutGraceMinutes);
     if (
+      !Number.isSafeInteger(gracePeriodMinutes) ||
+      gracePeriodMinutes < 0 ||
+      gracePeriodMinutes > 1440 ||
       delayedCheckoutRateCategories.some(({ key }) =>
         !draft[key].trim() ||
         !Number.isFinite(Number(draft[key])) ||
@@ -573,7 +572,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
     ) {
       setError(
         tr(
-          "Enter a valid non-negative rate for every category.",
+          "Enter a grace period from 0 to 1440 minutes and a valid non-negative rate for every category.",
           "प्रत्येक प्रकारासाठी शून्य किंवा त्यापेक्षा जास्त योग्य दर भरा."
         )
       );
@@ -591,6 +590,7 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            gracePeriodMinutes,
             rates: Object.fromEntries(
               delayedCheckoutRateCategories.map(({ key: category }) => [
                 category,
@@ -1218,16 +1218,30 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
             </header>
             <p className="customize-rates-notice">
               {tr(
-                "No fine during the first 20 minutes after the scheduled checkout time. After that, every started hour is charged at the configured rate.",
-                "अपेक्षित चेक-आउट वेळेनंतर पहिल्या 20 मिनिटांत दंड नाही. त्यानंतर सुरू झालेला प्रत्येक तास ठरवलेल्या दराने आकारला जाईल."
+                "No fine during the configured grace period after each booking's expected checkout time. After that, every started hour is charged at the configured rate.",
+                "अपेक्षित चेक-आउट वेळेनंतरच्या grace periodमध्ये दंड नाही. त्यानंतर सुरू झालेला प्रत्येक तास ठरवलेल्या दराने आकारला जाईल."
               )}
             </p>
+            <div className="customize-rate-fields">
+              <label className="customize-rate-field">
+                <span>Shared grace period after expected checkout (minutes)</span>
+                <input
+                  aria-label="Shared delayed checkout grace period in minutes"
+                  type="number"
+                  min="0"
+                  max="1440"
+                  step="1"
+                  value={delayedCheckoutGraceMinutes}
+                  onChange={(event) => setDelayedCheckoutGraceMinutes(event.target.value)}
+                />
+              </label>
+            </div>
             <div className="customize-rate-grid">
               {delayedCheckoutRateCategories.map((category) => (
                   <article className="customize-rate-card" key={category.key}>
                     <div className="customize-rate-card-heading">
                       <div className="customize-rate-room-mark" aria-hidden="true">
-                        {category.key === "DM_BED" ? "DM" : category.title}
+                        {category.title}
                       </div>
                       <div>
                         <span>{tr("SHARED DELAYED CHECK-OUT RATE", "सामायिक उशिरा चेक-आउट दर")}</span>
@@ -1259,7 +1273,10 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
                       <span>
                         {tr(category.appliesTo, category.appliesToMr)}
                         {" · "}
-                        {tr("20-minute grace period", "20 मिनिटांचा grace period")}
+                        {tr(
+                          `${delayedCheckoutGraceMinutes}-minute grace period`,
+                          `${delayedCheckoutGraceMinutes} मिनिटांचा grace period`
+                        )}
                       </span>
                     </div>
                   </article>
@@ -1268,8 +1285,8 @@ function CustomizeRates({ onBack }: CustomizeRatesProps) {
             <div className="customize-rate-card-footer">
               <span>
                 {tr(
-                  "Each category rate applies to every room or bed listed on its card.",
-                  "प्रत्येक प्रकारचा दर त्या कार्डवर नमूद केलेल्या सर्व खोल्या किंवा बेडला लागू होईल."
+                  "Each category rate applies to every room listed on its card. DM and Hall beds are not charged a late-checkout fine.",
+                  "प्रत्येक प्रकारचा दर त्या कार्डवर नमूद केलेल्या सर्व खोल्यांना लागू होतो. DM आणि Hall बेडसाठी उशिरा चेक-आउट दंड आकारला जात नाही."
                 )}
               </span>
               <button

@@ -1,7 +1,7 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.5",
   "description": "Desktop booking and management system for ESM Rest House.",
   "author": "ESM Rest House",
   "type": "module",
@@ -9,8 +9,8 @@
   "scripts": {
     "dev": "concurrently -k \"npm --prefix ../backend run dev\" \"vite\" \"wait-on http://localhost:5173 http://localhost:5000/api/health && electron .\"",
     "build": "tsc -b && vite build",
-    "package:win": "npm run build && npm --prefix ../backend run build && node scripts/prepare-backend.cjs && npm install --omit=dev --prefix desktop-backend-build && electron-builder --win nsis",
-    "release:win": "npm run build && npm --prefix ../backend run build && node scripts/prepare-backend.cjs && npm install --omit=dev --prefix desktop-backend-build && electron-builder --win nsis --publish always",
+    "package:win": "npm run build && npm --prefix ../backend run build && node scripts/package-win.cjs",
+    "release:win": "npm run build && npm --prefix ../backend run build && node scripts/package-win.cjs --publish",
     "lint": "eslint .",
     "preview": "vite preview"
   },
@@ -51,20 +51,6 @@
     "directories": {
       "output": "release-auto-update"
     },
-    "extraResources": [
-      {
-        "from": "desktop-backend-build/dist",
-        "to": "backend/dist"
-      },
-      {
-        "from": "desktop-backend-build/node_modules",
-        "to": "backend/node_modules"
-      },
-      {
-        "from": "desktop-backend-build/package.json",
-        "to": "backend/package.json"
-      }
-    ],
     "publish": [
       {
         "provider": "github",
@@ -74,6 +60,7 @@
       }
     ],
     "win": {
+      "icon": "build/esm-rest-house.ico",
       "target": "nsis"
     },
     "nsis": {

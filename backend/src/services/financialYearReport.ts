@@ -81,10 +81,10 @@ const financialYearMovementsQuery = `
       SUM(p.amount) FILTER (WHERE UPPER(p.payment_method) = 'CHEQUE') AS cheque,
       SUM(p.amount) FILTER (WHERE csp.payment_id IS NOT NULL) AS additional_amount,
       COUNT(*) FILTER (
-        WHERE COALESCE(UPPER(p.payment_method), '') NOT IN ('CASH', 'ONLINE', 'UPI', 'CHEQUE')
+        WHERE COALESCE(UPPER(p.payment_method), '') NOT IN ('CASH', 'ONLINE', 'UPI', 'CHEQUE', 'CREDIT_MEMO')
       ) AS unsupported_method_count,
       ARRAY_AGG(DISTINCT COALESCE(UPPER(p.payment_method), '(MISSING)')) FILTER (
-        WHERE COALESCE(UPPER(p.payment_method), '') NOT IN ('CASH', 'ONLINE', 'UPI', 'CHEQUE')
+        WHERE COALESCE(UPPER(p.payment_method), '') NOT IN ('CASH', 'ONLINE', 'UPI', 'CHEQUE', 'CREDIT_MEMO')
       ) AS unsupported_methods
     FROM payments p
     LEFT JOIN checkout_settlement_payments csp ON csp.payment_id = p.id

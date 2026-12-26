@@ -6,6 +6,9 @@ type PaymentIntent = {
   paymentMethod: DirectBookingDetails["paymentMethod"];
   transactionNumber: string;
   cashAmountReceived: number | null;
+  creditAdvanceMethod?: "CASH" | "UPI" | "CHEQUE";
+  creditAdvanceAmount?: number | null;
+  creditAdvanceReference?: string;
   paymentDate: string;
   chequeDate: string | null;
   invoiceType: NonNullable<DirectBookingDetails["invoiceType"]>;
@@ -31,6 +34,7 @@ export type BookingProgress = {
   total_amount: string | number | null;
   payment_id: string | null;
   payment_amount: string | number | null;
+  payment_total_paid: string | number | null;
   invoice_id: string | null;
   allotted: boolean;
 };
@@ -70,6 +74,9 @@ export function bookingIntent(details: DirectBookingDetails, guestCount: number)
     guestType: details.guestType, category, permissionTakenFrom: details.permissionTakenFrom,
     paymentMethod: details.paymentMethod, transactionNumber: details.transactionNumber,
     cashAmountReceived: details.cashAmountReceived ?? null, paymentDate, chequeDate: details.chequeDate || null,
+    creditAdvanceMethod: details.creditAdvanceMethod,
+    creditAdvanceAmount: details.creditAdvanceAmount ?? null,
+    creditAdvanceReference: details.creditAdvanceReference || "",
     invoiceType: details.invoiceType ?? "CASH_MEMO", invoiceDate: details.invoiceDate || paymentDate,
     selections: Array.from({ length: guestCount }, (_, index) => ({
       roomId: details.roomIdsByIndex?.[index] ?? details.roomId,
@@ -136,7 +143,16 @@ export async function continueBookingRequest(
   }
   if (legacyAuthorityApproval) return { state, next: "RESUME" as const };
   if (intent.paymentMethod === "CREDIT_MEMO") {
-    await send(`/credit-memo-settlements/bookings/${id}`, {});
+    const created = await send(`/credit-memo-settlements/bookings/${id}`, {}) as { settlementId?: string };
+    if (intent.creditAdvanceAmount && intent.creditAdvanceAmount > 0) {
+      if (!created.settlementId || !intent.creditAdvanceMethod) throw new Error("Unable to prepare the Credit Memo advance payment.");
+      await send(`/credit-memo-settlements/${created.settlementId}/payments`, {
+        payment_date: intent.paymentDate,
+        payment_mode: intent.creditAdvanceMethod,
+        amount: intent.creditAdvanceAmount,
+        transaction_reference: intent.creditAdvanceReference || "",
+      });
+    }
     await send("/allotments/lock", {
       booking_id: id,
       allotted_by: userId,
@@ -166,5 +182,16 @@ export async function continueBookingRequest(
     });
     state = await refresh();
   }
+  if (intent.paymentMethod !== "CREDIT_MEMO" &&
+      Number(state.payment_total_paid) >= Number(state.total_amount) &&
+      state.invoice_id && !state.allotted) {
+    await send("/allotments/lock", {
+      booking_id: id,
+      allotted_by: userId,
+      remarks: `Locked after invoice ${state.invoice_id}.`,
+    });
+    state = await refresh();
+  }
+  if (state.allotted) return { state, next: "COMPLETE" as const };
   return { state, next: "RESUME" as const };
 }

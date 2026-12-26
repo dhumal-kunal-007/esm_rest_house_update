@@ -10,13 +10,14 @@ const roomId = "11111111-1111-4111-8111-111111111111";
 
 test("overdue checked-in rooms stay occupied until a checkout record exists", async () => {
   let hasCheckoutRecord = false;
+  const requestedCheckInDate = "2026-12-20";
   const expectedCheckOutDate = "2026-12-19";
   const fakeQuery = async (sql: string, values?: readonly unknown[]) => {
     if (sql.includes("UPDATE room_housekeeping_cycles")) return { rows: [], rowCount: 0 };
     if (sql.includes("SELECT pg_get_constraintdef")) {
       return { rows: [{ definition: "CHECK (payment_status IN ('SUCCESS', 'FAILED'))" }], rowCount: 1 };
     }
-    if (sql.includes("FROM rooms r")) {
+    if (sql.includes("FROM rooms r") && sql.includes("INNER JOIN room_categories rc")) {
       return {
         rows: [{
           id: roomId,
@@ -59,19 +60,32 @@ test("overdue checked-in rooms stay occupied until a checkout record exists", as
     }
     if (sql.includes("FROM room_housekeeping_cycles cycle")) return { rows: [], rowCount: 0 };
     if (sql.includes("COUNT(*)::INTEGER AS count") && sql.includes("FROM check_ins ci")) {
-      const requestedCheckInDate = String(values?.[1] ?? "");
-      const excludedByScheduledCheckout =
-        sql.includes("GREATEST(b.expected_check_out_date") &&
-        expectedCheckOutDate <= requestedCheckInDate;
+      assert.doesNotMatch(sql, /GREATEST\(b\.expected_check_out_date/);
+      assert.deepEqual(values, [roomId]);
       return {
-        rows: [{ count: hasCheckoutRecord || excludedByScheduledCheckout ? 0 : 1 }],
+        rows: [{ count: hasCheckoutRecord ? 0 : 1 }],
         rowCount: 1,
       };
     }
     if (sql.includes("COUNT(*)::INTEGER AS count") && sql.includes("FROM allotments a")) {
       return { rows: [{ count: 0, pending_count: 0 }], rowCount: 1 };
     }
-    if (sql.includes("FROM beds b")) return { rows: [], rowCount: 0 };
+    if (sql.includes("FROM beds b") && !sql.includes("LEFT JOIN LATERAL")) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (sql.includes("FROM beds b")) {
+      assert.match(sql, /FROM check_ins active_ci/);
+      return {
+        rows: hasCheckoutRecord ? [] : [{
+          id: "66666666-6666-4666-8666-666666666666",
+          bed_number: 3,
+          bed_status: "OCCUPIED",
+          booking_reference: "ESM-202612180005",
+          guest_name: "SS",
+        }],
+        rowCount: hasCheckoutRecord ? 0 : 1,
+      };
+    }
     return { rows: [], rowCount: 0 };
   };
   const hadOwnQuery = Object.prototype.hasOwnProperty.call(pool, "query");
@@ -90,13 +104,23 @@ test("overdue checked-in rooms stay occupied until a checkout record exists", as
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     assert.ok(address && typeof address !== "string");
-    const url = `http://127.0.0.1:${address.port}/api/rooms?check_in_date=${expectedCheckOutDate}&expected_check_out_date=2026-12-20`;
+    const url = `http://127.0.0.1:${address.port}/api/rooms?check_in_date=${requestedCheckInDate}&expected_check_out_date=2026-12-21`;
 
     const overdueResponse = await fetch(url);
     const overdueData = await overdueResponse.json() as { rooms: Array<{ room_number: string; room_status: string; checked_in_count: number }> };
     assert.equal(overdueData.rooms[0].room_number, "AC 3");
     assert.equal(overdueData.rooms[0].room_status, "OCCUPIED");
     assert.equal(overdueData.rooms[0].checked_in_count, 1);
+
+    const bedsResponse = await fetch(
+      `http://127.0.0.1:${address.port}/api/rooms/${roomId}/beds?check_in_date=${requestedCheckInDate}&expected_check_out_date=2026-12-21`
+    );
+    const bedsData = await bedsResponse.json() as {
+      beds: Array<{ bed_status: string; booking_reference: string; guest_name: string }>;
+    };
+    assert.equal(bedsData.beds[0].bed_status, "OCCUPIED");
+    assert.equal(bedsData.beds[0].booking_reference, "ESM-202612180005");
+    assert.equal(bedsData.beds[0].guest_name, "SS");
 
     hasCheckoutRecord = true;
     const checkedOutResponse = await fetch(url);

@@ -381,9 +381,9 @@ router.get("/summary", async (req, res) => {
         ON TRUE
 
       WHERE
-        b.created_at <= CURRENT_TIMESTAMP
+        b.created_at <= $3::timestamptz
         AND (
-          b.created_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
+          b.created_at >= $3::timestamptz - INTERVAL '24 hours'
           OR (
             $2 = 'RECEPTIONIST'
             AND b.booking_status = 'PENDING_APPROVAL'
@@ -395,7 +395,7 @@ router.get("/summary", async (req, res) => {
 
       ORDER BY
         b.created_at DESC
-    `, [req.authUser?.id, req.authUser?.role]);
+    `, [req.authUser?.id, req.authUser?.role, new Date()]);
 
 
     /*

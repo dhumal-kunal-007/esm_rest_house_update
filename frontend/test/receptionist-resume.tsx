@@ -58,11 +58,13 @@ window.fetch = async (input, options) => {
     if (!entry) return Response.json({ message: "Not found" }, { status: 404 });
     const [id, booking] = entry;
     const progress: BookingProgress = {
-      key: booking.key, id, intent: booking.intent, booking_reference: id, booking_status: "PENDING_APPROVAL",
+      key: booking.key, id, intent: booking.intent, booking_reference: id,
+      booking_status: confirmedReferences.has(id) ? "ALLOTTED" : "PENDING_APPROVAL",
       approval_status: booking.approved ? "APPROVED" : "PENDING", guest_ids: [guest.id],
       accepted_guest_ids: booking.accepted ? [guest.id] : [], requires_authority_approval: false,
       total_amount: booking.priced ? pricing.totalAmount : null, payment_id: booking.payment?.id ?? null,
-      payment_amount: booking.payment?.amount ?? null, invoice_id: booking.invoice?.invoice_number ?? null, allotted: false,
+      payment_amount: booking.payment?.amount ?? null, payment_total_paid: booking.payment?.total_paid ?? null,
+      invoice_id: booking.invoice?.invoice_number ?? null, allotted: confirmedReferences.has(id),
     };
     return Response.json(progress);
   }
@@ -244,6 +246,12 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
     (await until(() => document.querySelector<HTMLButtonElement>('button[aria-label="More options"]'), "More options")).click();
     (await button("Recent Bookings")).click();
     (await button("Resume Pending Submission")).click();
+  } else {
+    (await button("OK")).click();
+    (await button("Book")).click();
+    await until(() => document.body.textContent?.includes("Simulated allotment failure"), "automatic allotment retry");
+    (await button("OK")).click();
+    (await button("Book")).click();
   }
   const closePopup = async () => {
     const popup = await until(() => document.querySelector<HTMLDialogElement>(".receptionist-invoice-saved[open]"), "direct invoice saved popup");
@@ -255,28 +263,31 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
     const savedStay = document.querySelector('.receptionist-resume-summary')?.textContent;
     assert(savedStay?.includes("09:15") && savedStay.includes("11:40"), "Saved booking is showing a different expected time");
   } else {
-    await button("Book");
-    assert(document.querySelector(".receptionist-resume-actions-only"), "Paid advance booking left the static booking form");
-    assert(field("Expected Check-in Time").value === "09:15" && field("Expected Check-out Time").value === "11:40",
-      "The static form lost its saved booking times");
+    await until(() => document.querySelector(".receptionist-static-status")?.textContent?.includes("Booking completed successfully."),
+      "direct booking completion");
   }
-  assert(posts.slice(firstPost).map(({ path }) => path.split("/").at(-1)).join(",") === "bookings,acceptances,pricing,approve,payments,invoices",
-    "Generate Invoice must record payment and invoice before locking accommodation");
+  assert(posts.slice(firstPost).map(({ path }) => path.split("/").at(-1)).join(",") ===
+    (partial
+      ? "bookings,acceptances,pricing,approve,payments,invoices"
+      : "bookings,acceptances,pricing,approve,payments,invoices,lock,lock"),
+    "A fully paid direct booking must retry and complete its allotment lock after invoicing");
   if (partial) {
     assert(![...document.querySelectorAll<HTMLButtonElement>("button")].some((item) => item.textContent === "Book" && !item.disabled),
       "Book became available with an outstanding balance");
     (await button("Generate Invoice")).click();
     await panel("Booking Confirmation");
   }
-  assert(previousPdfAttempts === pdfAttempts, "Invoice was saved before booking confirmation");
-  (await button("Book")).click();
   if (partial) {
+    assert(previousPdfAttempts === pdfAttempts, "Invoice was saved before booking confirmation");
+    (await button("Book")).click();
     await until(() => document.body.textContent?.includes("Simulated allotment failure"), "allotment failure");
     (await button("Book")).click();
+    await closePopup();
+    await button("Print Invoice");
+    assert(pdfAttempts > previousPdfAttempts, "Booking confirmation did not trigger invoice PDF saving.");
+  } else {
+    assert(pdfAttempts > previousPdfAttempts, "Direct booking confirmation did not save the invoice PDF.");
   }
-  if (partial) await closePopup();
-  await button("Print Invoice");
-  assert(pdfAttempts > previousPdfAttempts, "Booking confirmation did not trigger invoice PDF saving.");
   if (partial) {
     const picker = await until(() => [...document.querySelectorAll("label")].find((label) => label.textContent?.startsWith("Invoice payment"))?.querySelector("select"), "earlier invoice picker");
     enter(picker, "previous-copy");
@@ -284,14 +295,7 @@ async function testDirectBooking(type: "CURRENT" | "ADVANCE", partial = false) {
     assert(lastCopyId === "previous-copy" && earlier.textContent?.includes(`C:/test/${references[type]}-previous-copy.pdf`), "The earlier invoice overwrote the latest copy");
     earlier.querySelector("button")!.click();
   }
-  if (!partial) {
-    const originalPrint = window.print;
-    let printed = false;
-    window.print = () => { printed = true; };
-    try { (await button("Print Invoice")).click(); }
-    finally { window.print = originalPrint; }
-    assert(printed, "Advance booking did not print its saved invoice");
-  } else {
+  if (partial) {
     (await button("New Booking")).click();
   }
   await until(() => document.querySelector(".receptionist-static-status")?.textContent?.includes(`Booking ${references[type]} confirmed.`), `${type} booking confirmation`);

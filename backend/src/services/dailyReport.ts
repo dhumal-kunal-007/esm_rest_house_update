@@ -46,6 +46,7 @@ export interface DailyReportSnapshot {
   };
   activity: Array<{
     eventType: "CHECK_IN" | "CHECK_OUT";
+    preCheckIn: boolean;
     eventTime: string;
     bookingReference: string;
     guestName: string;
@@ -103,6 +104,7 @@ interface RoomReportRow extends QueryResultRow {
 
 interface ActivityReportRow extends QueryResultRow {
   event_type: "CHECK_IN" | "CHECK_OUT";
+  pre_check_in: boolean;
   event_time: Date | string;
   booking_reference: string;
   guest_name: string;
@@ -599,6 +601,7 @@ export const buildDailyReportSnapshot = async (
     )
     SELECT
       events.event_type,
+      events.pre_check_in,
       events.event_time AT TIME ZONE 'Asia/Kolkata' AS event_time,
       events.booking_reference,
       events.guest_name,
@@ -609,6 +612,7 @@ export const buildDailyReportSnapshot = async (
     FROM (
       SELECT
         'CHECK_IN'::TEXT AS event_type,
+        ci.pre_check_in,
         ci.check_in_time AS event_time,
         b.booking_reference,
         g.guest_name,
@@ -631,6 +635,7 @@ export const buildDailyReportSnapshot = async (
 
       SELECT
         'CHECK_OUT'::TEXT AS event_type,
+        FALSE AS pre_check_in,
         co.check_out_time AS event_time,
         b.booking_reference,
         g.guest_name,
@@ -780,6 +785,7 @@ export const buildDailyReportSnapshot = async (
     },
     activity: activityResult.rows.map((row) => ({
       eventType: row.event_type,
+      preCheckIn: row.pre_check_in,
       eventTime: toIsoString(row.event_time),
       bookingReference: String(row.booking_reference),
       guestName: String(row.guest_name),

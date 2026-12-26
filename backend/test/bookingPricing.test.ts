@@ -6,9 +6,18 @@ import {
   calculateBookingPricing,
   guestTypeForDormitoryRelationship,
   isGuestType,
+  normalizePricingAccommodationCategory,
   roomRateColumnForGuestType,
   resolveDormitoryGuestType,
 } from "../src/services/bookingPricing.js";
+
+test("normalizes room category aliases for booking pricing", () => {
+  assert.equal(normalizePricingAccommodationCategory("NAC"), "NON_AC");
+  assert.equal(normalizePricingAccommodationCategory("Non-AC"), "NON_AC");
+  assert.equal(normalizePricingAccommodationCategory("DM"), "DORMITORY");
+  assert.equal(normalizePricingAccommodationCategory("Dormitories"), "DORMITORY");
+  assert.equal(normalizePricingAccommodationCategory("unknown"), null);
+});
 
 test("selects an independent configured room rate for each guest type", () => {
   assert.equal(roomRateColumnForGuestType("CIVILIAN"), "civilian_room_rate");

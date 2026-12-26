@@ -39,6 +39,7 @@ interface EligibleGuest {
   check_in_date: string;
   expected_check_out_date: string;
   expected_check_out_time?: string | null;
+  checkout_grace_period_minutes?: number;
   delayed_checkout_hourly_rate?: number | string | null;
   allotment_status: string;
   check_in_id?: string;
@@ -2299,8 +2300,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                           1.6,
                       }}
                     >
-                      From 12:00 AM to 1:00 PM IST on the check-out date,
-                      with a 20-minute grace period.
+                      Expected check-out: {selectedGuest.expected_check_out_time?.slice(0, 5) ?? "13:00"} IST, with a {selectedGuest.checkout_grace_period_minutes ?? 20}-minute grace period.
                     </p>
                   </button>
 
@@ -2350,7 +2350,7 @@ const CheckOut: React.FC<CheckOutProps> = ({
                       }}
                     >
                       {Number(selectedGuest.delayed_checkout_hourly_rate ?? 0) > 0
-                        ? `20-minute grace period, then ₹${Number(
+                        ? `${selectedGuest.checkout_grace_period_minutes ?? 20}-minute grace period after expected checkout, then ₹${Number(
                             selectedGuest.delayed_checkout_hourly_rate
                           ).toFixed(2)} per started hour. The charge is added to the final bill.`
                         : "An Admin must configure the hourly fine for this room or bed in Room Customizations."}

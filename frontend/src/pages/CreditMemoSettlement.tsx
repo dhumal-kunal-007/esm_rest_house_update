@@ -78,14 +78,15 @@ const isPendingSubmission = (value: unknown): value is PendingSubmission => {
     typeof payload.transaction_reference === "string";
 };
 
-const fetchSettlementRegister = async (preferredId: string) => {
+const fetchSettlementRegister = async (preferredId: string, showSettledBills = false) => {
   const response = await apiFetch("http://localhost:5000/api/credit-memo-settlements", { cache: "no-store" });
   const data = await response.json();
   if (!response.ok || !data.success) throw new Error(data.message || "Unable to load Credit Memo settlements.");
   const rows = data.settlements as SettlementRow[];
-  const selectedId = rows.some((row) => row.id === preferredId)
+  const visibleRows = rows.filter(row => showSettledBills ? row.status === "SETTLED" : row.status !== "SETTLED");
+  const selectedId = visibleRows.some((row) => row.id === preferredId)
     ? preferredId
-    : rows[0]?.id ?? "";
+    : visibleRows[0]?.id ?? "";
   return { rows, selectedId };
 };
 
@@ -100,6 +101,7 @@ export default function CreditMemoSettlement({ onBack }: { onBack: () => void })
   const { language } = useLanguage();
   const marathi = language === "mr";
   const [rows, setRows] = useState<SettlementRow[]>([]);
+  const [showSettledBills, setShowSettledBills] = useState(false);
   const [selectedId, setSelectedId] = useState("");
   const [detailsState, setDetailsState] = useState<{
     id: string;
@@ -108,6 +110,9 @@ export default function CreditMemoSettlement({ onBack }: { onBack: () => void })
   const details = detailsState?.id === selectedId
     ? detailsState.details
     : null;
+  const visibleRows = rows.filter((row) => showSettledBills
+    ? row.status === "SETTLED"
+    : row.status !== "SETTLED");
   const [paymentDate, setPaymentDate] = useState(today);
   const [amount, setAmount] = useState("");
   const [mode, setMode] = useState<"CASH" | "UPI" | "CHEQUE">("CASH");
@@ -184,12 +189,12 @@ export default function CreditMemoSettlement({ onBack }: { onBack: () => void })
     }
   };
 
-  const loadRegister = useCallback(async (preferredId: string) => {
-    const register = await fetchSettlementRegister(preferredId);
+  const loadRegister = useCallback(async (preferredId: string, settledView = showSettledBills) => {
+    const register = await fetchSettlementRegister(preferredId, settledView);
     setRows(register.rows);
     selectSettlement(register.selectedId);
     return register.selectedId;
-  }, [selectSettlement]);
+  }, [selectSettlement, showSettledBills]);
 
   const loadDetails = useCallback(async (id: string) => {
     if (!id) return;
@@ -197,9 +202,9 @@ export default function CreditMemoSettlement({ onBack }: { onBack: () => void })
     setDetailsState({ id, details });
   }, []);
 
-  const refresh = useCallback(async (preferredId: string) => {
+  const refresh = useCallback(async (preferredId: string, settledView = showSettledBills) => {
     try {
-      const id = await loadRegister(preferredId);
+      const id = await loadRegister(preferredId, settledView);
       return id;
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "Unable to load Credit Memo settlements.");
@@ -314,8 +319,9 @@ export default function CreditMemoSettlement({ onBack }: { onBack: () => void })
         setReference("");
       }
       setNotice(`${marathi ? "पावती" : "Receipt"} ${data.receiptNumber} ${marathi ? "जतन झाली" : "saved"}.`);
+      if (data.status === "SETTLED") setShowSettledBills(true);
       try {
-        const refreshedId = await refresh(settlementId);
+        const refreshedId = await refresh(settlementId, data.status === "SETTLED");
         if (refreshedId) await loadDetails(refreshedId);
       } catch (refreshError) {
         setError(refreshError instanceof Error ? refreshError.message : "Payment succeeded, but details could not be refreshed.");
@@ -345,7 +351,13 @@ export default function CreditMemoSettlement({ onBack }: { onBack: () => void })
         <div className="credit-memo-layout">
           <section className="credit-memo-card">
             <h2>{marathi ? "सेटलमेंट रजिस्टर" : "Settlement Register"}</h2>
-            {rows.length === 0 ? <p>{marathi ? "क्रेडिट मेमो बुकिंग उपलब्ध नाही." : "No Credit Memo bookings found."}</p> : (
+            <div className="credit-memo-register-tabs" role="group" aria-label="Settlement register view">
+              <button type="button" className={!showSettledBills ? "active" : ""} aria-pressed={!showSettledBills}
+                onClick={() => { setShowSettledBills(false); selectSettlement(rows.find(item => item.status !== "SETTLED")?.id ?? ""); }}>Unpaid / Partially Paid</button>
+              <button type="button" className={showSettledBills ? "active" : ""} aria-pressed={showSettledBills}
+                onClick={() => { setShowSettledBills(true); selectSettlement(rows.find(item => item.status === "SETTLED")?.id ?? ""); }}>Settled Bills</button>
+            </div>
+            {visibleRows.length === 0 ? <p>{showSettledBills ? "No settled Credit Memo bills." : "No unpaid or partially paid Credit Memo bills."}</p> : (
               <div className="credit-memo-table-wrap">
                 <table>
                   <thead><tr>
@@ -356,7 +368,7 @@ export default function CreditMemoSettlement({ onBack }: { onBack: () => void })
                     <th>{marathi ? "बाकी" : "Outstanding"}</th>
                     <th>{marathi ? "स्थिती" : "Status"}</th>
                   </tr></thead>
-                  <tbody>{rows.map((row) => (
+                  <tbody>{visibleRows.map((row) => (
                     <tr key={row.id} className={selectedId === row.id ? "selected" : ""}>
                       <td><button className="credit-memo-row-select" disabled={submitting} onClick={() => selectSettlement(row.id)}>{row.booking_reference}</button></td>
                       <td>{row.applicant_name}</td>

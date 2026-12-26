@@ -1119,6 +1119,7 @@ function AppContent() {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.message || data.error || "Unable to continue booking.");
+    return data;
   };
 
   const showDirectBookingRetry = (error: unknown) => {
@@ -1139,7 +1140,22 @@ function AppContent() {
       setModal({ type: "info", title: "Booking Closed", message: saved.booking_reference + " can no longer be continued." });
       return;
     }
-    const { state, next } = await continueBookingRequest(saved, userId, readDirectBookingProgress, postDirectBookingStep);
+    if (saved.payment_id && saved.invoice_id && !saved.allotted) {
+      await handleResumeBooking(saved.id, saved.key, keepDashboardOpen);
+      return true;
+    }
+    let state: BookingProgress;
+    let next: "COMPLETE" | "RESUME";
+    try {
+      ({ state, next } = await continueBookingRequest(saved, userId, readDirectBookingProgress, postDirectBookingStep));
+    } catch (error) {
+      const current = await readDirectBookingProgress(saved.id);
+      if (current?.payment_id && current.invoice_id && !current.allotted) {
+        await handleResumeBooking(current.id, current.key, keepDashboardOpen);
+        return true;
+      }
+      throw error;
+    }
     clearBookingRequest(directRequestScope(userId), state.key);
     if (next === "RESUME") {
       await handleResumeBooking(state.id, state.key, keepDashboardOpen);
@@ -1147,8 +1163,9 @@ function AppContent() {
     }
     if (documentWarning) {
       setModal({ type: "warning", title: "Local Document Copy Not Saved", message: documentWarning });
-    } else if (next === "COMPLETE") {
-      setModal({ type: "success", title: "Booking Completed", message: state.booking_reference + " was already completed." });
+    }
+    if (next === "COMPLETE") {
+      await handleResumeBooking(state.id, state.key, keepDashboardOpen);
     }
   };
 
@@ -1838,7 +1855,7 @@ function AppContent() {
             .trim()
             .toUpperCase()
             .replace(/[\s-]+/g, "_");
-          if (category === "NON_AC") return "Non-AC";
+          if (category === "NON_AC" || category === "NAC") return "Non-AC";
           if (category === "DORMITORY") return "Dormitory";
           if (category === "VIP") return "VIP";
           if (category === "AC") return "AC";

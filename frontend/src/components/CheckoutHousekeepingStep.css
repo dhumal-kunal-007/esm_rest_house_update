@@ -305,6 +305,15 @@
     box-shadow: none;
   }
 
+  .checkout-followup-bill-overlay,
+  .checkout-followup-bill-overlay > .checkout-followup-bill-card,
+  .checkout-followup-bill-printable,
+  .checkout-followup-bill-payment {
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
   .checkout-followup-bill-toolbar .checkout-followup-actions,
   .checkout-followup-bill-overlay > .checkout-followup-card > .checkout-followup-error,
   .checkout-followup-bill-overlay > .checkout-followup-card > .checkout-followup-saved,

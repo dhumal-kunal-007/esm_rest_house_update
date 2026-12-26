@@ -33,7 +33,8 @@ import receptionistAuditRoutes from "./routes/receptionistAuditRoutes.js";
 import creditMemoSettlementRoutes from "./routes/creditMemoSettlementRoutes.js";
 
 const app = express();
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT ? Number(process.env.PORT) : 5000;
+const HOST = process.env.HOST || "127.0.0.1";
 const corsOrigins = process.env.CORS_ORIGIN
     ?.split(",")
     .map((origin) => origin.trim())
@@ -105,7 +106,7 @@ app.use(
   lostAndFoundRoutes
 );
 
-app.listen(PORT, () => {
+app.listen(PORT, HOST, () => {
     console.log(
         `ESM Rest House Backend running on port ${PORT}`
     );

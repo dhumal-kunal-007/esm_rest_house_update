@@ -10,9 +10,9 @@ import {
     BookingPricingInputError,
     calculateBookingPricing,
     isGuestType,
+    normalizePricingAccommodationCategory,
     roomRateColumnForGuestType,
     resolveDormitoryGuestType,
-    type AccommodationCategory,
     type GuestType,
 } from "../services/bookingPricing.js";
 import { resolveResumableBookingStep } from "../services/bookingWorkflowProgress.js";
@@ -2526,6 +2526,7 @@ router.get("/:bookingId/resume", async (req, res) => {
             pricingResult,
             paymentResult,
             activeAllotmentResult,
+            activeSelectionConflictResult,
         ] =
             await Promise.all([
                 pool.query(
@@ -2629,6 +2630,27 @@ router.get("/:bookingId/resume", async (req, res) => {
                     `,
                     [booking.id]
                 ),
+                pool.query(
+                    `
+                    SELECT 1
+                    FROM booking_acceptances ba
+                    INNER JOIN allotments a
+                        ON a.room_id = ba.room_id
+                        AND (a.bed_id IS NULL OR ba.bed_id IS NULL OR a.bed_id = ba.bed_id)
+                    INNER JOIN check_ins ci
+                        ON ci.allotment_id = a.id
+                    WHERE ba.booking_id = $1
+                      AND ba.acceptance_status = 'ACCEPTED'
+                      AND a.booking_id <> ba.booking_id
+                      AND a.allotment_status = 'ALLOTTED'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM check_outs co
+                          WHERE co.allotment_id = ci.allotment_id
+                      )
+                    LIMIT 1
+                    `,
+                    [booking.id]
+                ),
             ]);
 
         const payment = paymentResult.rows[0] ?? null;
@@ -2686,6 +2708,8 @@ router.get("/:bookingId/resume", async (req, res) => {
             ? acceptedCount !== Number(booking.number_of_guests) ||
                 !pricing
                 ? null
+                : (activeSelectionConflictResult.rowCount ?? 0) > 0
+                    ? "RESELECT_BED"
                 : !payment
                     ? "PAYMENT"
                     : !invoice
@@ -3136,23 +3160,15 @@ router.post("/:bookingId/pricing", async (req, res) => {
             });
         }
 
-        const normalizeCategory = (value: string) => value.trim().toUpperCase().replace(/[\s-]+/g, "_");
-        const acceptedCategories = acceptanceResult.rows.map((row) => normalizeCategory(row.category_name));
-        const requestedNormalized = normalizeCategory(requestedCategory);
+        const acceptedCategories = acceptanceResult.rows.map((row) =>
+            normalizePricingAccommodationCategory(row.category_name) ??
+            row.category_name.trim().toUpperCase().replace(/[\s-]+/g, "_")
+        );
+        const requestedNormalized =
+            normalizePricingAccommodationCategory(requestedCategory);
         const bedGuestCount = acceptanceResult.rows.reduce((sum, row) => sum + Number(row.bed_guest_count), 0);
 
-        const supportedCategories: AccommodationCategory[] = [
-            "AC",
-            "NON_AC",
-            "DORMITORY",
-            "VIP",
-            "HALL",
-        ];
-
-        const accommodationCategory =
-            supportedCategories.find(
-                (category) => category === requestedNormalized
-            );
+        const accommodationCategory = requestedNormalized;
 
         if (!accommodationCategory) {
             await client.query("ROLLBACK");

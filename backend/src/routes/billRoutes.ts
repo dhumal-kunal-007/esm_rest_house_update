@@ -2,7 +2,10 @@ import express, { Request, Response } from "express";
 import type { PoolClient } from "pg";
 import { pool } from "../config/db.js";
 import { isBillNumber, isFinalBookingReference } from "../services/bookingReference.js";
-import { calculateDelayedCheckoutFine } from "../services/delayedCheckoutFine.js";
+import {
+  calculateDelayedCheckoutFine,
+  CHECKOUT_GRACE_MINUTES,
+} from "../services/delayedCheckoutFine.js";
 import { BOOKING_CHECK_OUT_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 import { validateLegacyBillRateOverride } from "../services/legacyBillRateValidation.js";
 import {
@@ -92,8 +95,23 @@ const getBillPaymentSummary = async (
     [bookingId]
   );
 
-  const totalPaid = Number(result.rows[0].total_paid) || 0;
-  const originalPaid = Number(result.rows[0].original_paid) || 0;
+  const creditMemoResult = await client.query(`
+    SELECT COALESCE(SUM(amount), 0)::NUMERIC(12,2) AS settled_amount,
+      COALESCE(JSON_AGG(JSON_BUILD_OBJECT(
+        'payment_date', payment_date::TEXT,
+        'payment_mode', payment_mode,
+        'amount', amount::NUMERIC(12,2),
+        'transaction_reference', transaction_reference,
+        'receipt_number', receipt_number
+      ) ORDER BY payment_date, created_at), '[]'::JSON) AS details,
+      STRING_AGG(DISTINCT payment_mode, ', ' ORDER BY payment_mode) AS payment_modes
+    FROM credit_memo_settlement_transactions
+    WHERE booking_id = $1
+  `, [bookingId]);
+
+  const creditMemoPaid = Number(creditMemoResult.rows[0].settled_amount) || 0;
+  const totalPaid = (Number(result.rows[0].total_paid) || 0) + creditMemoPaid;
+  const originalPaid = (Number(result.rows[0].original_paid) || 0) + creditMemoPaid;
   const additionalPaid = Number(result.rows[0].additional_paid) || 0;
   const paymentStatus =
     billAmount > 0 && totalPaid + 0.01 >= billAmount
@@ -104,10 +122,11 @@ const getBillPaymentSummary = async (
 
   return {
     payment_status: paymentStatus,
-    payment_method: result.rows[0].payment_methods ?? null,
+    payment_method: [result.rows[0].payment_methods, creditMemoResult.rows[0].payment_modes].filter(Boolean).join(", ") || null,
     amount_paid: totalPaid,
     original_amount_paid: originalPaid,
     additional_amount_paid: additionalPaid,
+    credit_memo_settlement_details: creditMemoResult.rows[0].details,
   };
 };
 
@@ -739,15 +758,27 @@ router.post(
             MAX(bed.bed_number) AS bed_number,
             MAX(co.check_out_time) AS actual_checkout_at,
             MAX(co.delayed_checkout_hourly_rate) AS hourly_rate,
-            (b.expected_check_out_date + TIME '${BOOKING_CHECK_OUT_TIME}')
-              AT TIME ZONE '${BOOKING_TIME_ZONE}' AS expected_checkout_at
+            MAX(COALESCE(delayed_rate.grace_period_minutes, ${CHECKOUT_GRACE_MINUTES})) AS grace_period_minutes,
+            MAX((b.expected_check_out_date + COALESCE(
+              NULLIF(stay.progress_data ->> 'expected_check_out_time', '')::time,
+              TIME '${BOOKING_CHECK_OUT_TIME}'
+            )) AT TIME ZONE '${BOOKING_TIME_ZONE}') AS expected_checkout_at
           FROM check_outs co
           INNER JOIN allotments a ON a.id = co.allotment_id
           INNER JOIN bookings b ON b.id = co.booking_id
           LEFT JOIN rooms room ON room.id = a.room_id
+          LEFT JOIN room_categories category ON category.id = room.category_id
+          LEFT JOIN booking_workflow_progress stay ON stay.booking_id = b.id
+          LEFT JOIN delayed_checkout_rate_cards delayed_rate
+            ON delayed_rate.rate_category = CASE
+              WHEN UPPER(REPLACE(REPLACE(TRIM(category.category_name), '-', '_'), ' ', '_')) LIKE '%VIP%' THEN 'VIP'
+              WHEN UPPER(REPLACE(REPLACE(TRIM(category.category_name), '-', '_'), ' ', '_')) IN ('NAC','NON_AC') THEN 'NAC'
+              WHEN UPPER(REPLACE(REPLACE(TRIM(category.category_name), '-', '_'), ' ', '_')) = 'AC' THEN 'AC'
+            END
           LEFT JOIN beds bed ON bed.id = a.bed_id
           WHERE co.booking_id = $1
             AND co.checkout_type = 'DELAYED_CHECKOUT'
+            AND a.bed_id IS NULL
           GROUP BY
             1,
             a.room_id,
@@ -774,12 +805,14 @@ router.post(
           expected_checkout_at: Date | string;
           actual_checkout_at: Date | string;
           hourly_rate: number | string;
+          grace_period_minutes: number | string;
         }) => {
           const hourlyRate = Number(unit.hourly_rate);
           const fine = calculateDelayedCheckoutFine(
             unit.expected_checkout_at,
             unit.actual_checkout_at,
-            hourlyRate
+            hourlyRate,
+            Number(unit.grace_period_minutes)
           );
           return {
             unit_key: unit.unit_key,

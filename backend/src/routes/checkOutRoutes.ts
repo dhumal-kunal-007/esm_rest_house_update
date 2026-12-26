@@ -2,13 +2,14 @@ import express, { Request, Response } from "express";
 import type { PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
 import { pool } from "../config/db.js";
-import { calculateDelayedCheckoutFine } from "../services/delayedCheckoutFine.js";
+import { calculateDelayedCheckoutFine, CHECKOUT_GRACE_MINUTES } from "../services/delayedCheckoutFine.js";
 import { queueCheckoutEmail, wakeCheckoutMailer } from "../services/checkoutEmailQueue.js";
 import { BOOKING_CHECK_OUT_TIME, BOOKING_TIME_ZONE } from "../services/bookingSchedule.js";
 import { getCheckoutWindow } from "../services/checkoutWindow.js";
 import { isHousekeepingApplicableCategory } from "../services/roomHousekeeping.js";
 import { getSuccessfulPaymentStatus } from "../services/successfulPaymentStatus.js";
 import { calculateCheckoutSettlement, roundCheckoutMoney } from "../services/checkoutSettlement.js";
+import { isLateCheckoutChargeable } from "../services/lateCheckoutPolicy.js";
 
 const router = express.Router();
 
@@ -23,9 +24,9 @@ const checkoutTypeError = (type: ReturnType<typeof getCheckoutWindow>["type"]) =
         return "Before 12:00 AM IST on the scheduled check-out date, use Pre Check-Out.";
     }
     if (type === "DELAYED_CHECKOUT") {
-        return "The 20-minute grace period after 1:00 PM IST has ended. Use Delayed Check-Out.";
+        return "The configured grace period after the expected check-out time has ended. Use Delayed Check-Out.";
     }
-    return "Use Scheduled Check-Out during the scheduled window and its grace period.";
+    return "Use Scheduled Check-Out during the expected check-out time and its grace period.";
 };
 
 async function getCheckoutSettlementDue(
@@ -60,7 +61,7 @@ async function getCheckoutSettlementDue(
         [input.bookingId, status],
     );
     let delayedCheckoutCharges = 0;
-    if (input.isFinalScope && input.checkoutType === "DELAYED_CHECKOUT") {
+    if (input.isFinalScope && input.checkoutType === "DELAYED_CHECKOUT" && input.roomId) {
         const scopePredicate = input.roomId
             ? "a.room_id = $2 AND a.bed_id IS NULL"
             : "a.id = $2";
@@ -68,30 +69,32 @@ async function getCheckoutSettlementDue(
         if (scopeId) {
             const delayedResult = await client.query(
                 `SELECT MAX(delayed_rate.hourly_rate) AS hourly_rate,
-                        (b.expected_check_out_date + TIME '${BOOKING_CHECK_OUT_TIME}')
-                          AT TIME ZONE '${BOOKING_TIME_ZONE}' AS expected_checkout_at,
+                        MAX(delayed_rate.grace_period_minutes) AS grace_period_minutes,
+                        MAX((b.expected_check_out_date + COALESCE(
+                          NULLIF(stay.progress_data ->> 'expected_check_out_time', '')::time,
+                          TIME '${BOOKING_CHECK_OUT_TIME}'
+                        )) AT TIME ZONE '${BOOKING_TIME_ZONE}') AS expected_checkout_at,
                         CURRENT_TIMESTAMP AS checkout_at
                  FROM allotments a
                  INNER JOIN bookings b ON b.id = a.booking_id
                  INNER JOIN rooms r ON r.id = a.room_id
                  INNER JOIN room_categories rc ON rc.id = r.category_id
+                 LEFT JOIN booking_workflow_progress stay ON stay.booking_id = b.id
                  LEFT JOIN delayed_checkout_rate_cards delayed_rate
                    ON delayed_rate.rate_category = CASE
-                     WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_'))
-                            IN ('DM', 'DORMITORY', 'HALL')
-                       OR UPPER(rc.category_name) LIKE '%DORMITORY%' THEN 'DM_BED'
                      WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) LIKE '%VIP%' THEN 'VIP'
                      WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) IN ('NAC','NON_AC') THEN 'NAC'
                      WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) = 'AC' THEN 'AC'
                    END
                  WHERE a.booking_id = $1 AND a.allotment_status = 'ALLOTTED'
                    AND (${scopePredicate})
-                 GROUP BY b.expected_check_out_date`,
+                 `,
                 [input.bookingId, scopeId],
             );
             for (const row of delayedResult.rows) {
                 delayedCheckoutCharges += calculateDelayedCheckoutFine(
                     row.expected_checkout_at, row.checkout_at, Number(row.hourly_rate),
+                    Number(row.grace_period_minutes ?? CHECKOUT_GRACE_MINUTES),
                 ).amount;
             }
         }
@@ -297,6 +300,8 @@ router.get(
                     bd.bed_status,
                     delayed_rate.hourly_rate
                         AS delayed_checkout_hourly_rate,
+                    delayed_rate.grace_period_minutes
+                        AS checkout_grace_period_minutes,
 
                     b.check_in_date::text,
                     b.expected_check_out_date::text,
@@ -394,10 +399,6 @@ router.get(
                 LEFT JOIN delayed_checkout_rate_cards delayed_rate
                     ON delayed_rate.rate_category = CASE
                         WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_'))
-                              IN ('DM', 'DORMITORY', 'HALL')
-                            OR UPPER(rc.category_name) LIKE '%DORMITORY%'
-                            THEN 'DM_BED'
-                        WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_'))
                               LIKE '%VIP%'
                             THEN 'VIP'
                         WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_'))
@@ -426,11 +427,19 @@ router.get(
             `);
 
             res.json(result.rows.map(({ quoted_at, ...guest }) => {
-                const window = getCheckoutWindow(guest.expected_check_out_date, quoted_at);
+                const graceMinutes = Number(guest.checkout_grace_period_minutes ?? CHECKOUT_GRACE_MINUTES);
+                const window = getCheckoutWindow(
+                    guest.expected_check_out_date,
+                    quoted_at,
+                    guest.expected_check_out_time,
+                    graceMinutes,
+                );
                 const isLate = window.type === "DELAYED_CHECKOUT";
                 const hourlyRate = Number(guest.delayed_checkout_hourly_rate);
-                const delayedEstimate = isLate && hourlyRate > 0
-                    ? calculateDelayedCheckoutFine(window.dueAt, quoted_at, hourlyRate)
+                const delayedEstimate = isLate
+                    ? isLateCheckoutChargeable(String(guest.category_name)) && hourlyRate > 0
+                        ? calculateDelayedCheckoutFine(window.dueAt, quoted_at, hourlyRate, graceMinutes)
+                        : { billableHours: 0, amount: 0 }
                     : null;
 
                 return {
@@ -537,30 +546,32 @@ router.post(
             if (isFinalScope && checkout_type === "DELAYED_CHECKOUT") {
                 const delayedResult = await client.query(
                     `SELECT MAX(delayed_rate.hourly_rate) AS hourly_rate,
-                            (b.expected_check_out_date + TIME '${BOOKING_CHECK_OUT_TIME}')
-                              AT TIME ZONE '${BOOKING_TIME_ZONE}' AS expected_checkout_at,
+                            MAX(delayed_rate.grace_period_minutes) AS grace_period_minutes,
+                            MAX((b.expected_check_out_date + COALESCE(
+                              NULLIF(stay.progress_data ->> 'expected_check_out_time', '')::time,
+                              TIME '${BOOKING_CHECK_OUT_TIME}'
+                            )) AT TIME ZONE '${BOOKING_TIME_ZONE}') AS expected_checkout_at,
                             CURRENT_TIMESTAMP AS checkout_at
                      FROM allotments a
                      INNER JOIN bookings b ON b.id = a.booking_id
                      INNER JOIN rooms r ON r.id = a.room_id
                      INNER JOIN room_categories rc ON rc.id = r.category_id
+                     LEFT JOIN booking_workflow_progress stay ON stay.booking_id = b.id
                      LEFT JOIN delayed_checkout_rate_cards delayed_rate
                        ON delayed_rate.rate_category = CASE
-                         WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_'))
-                                IN ('DM', 'DORMITORY', 'HALL')
-                           OR UPPER(rc.category_name) LIKE '%DORMITORY%' THEN 'DM_BED'
                          WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) LIKE '%VIP%' THEN 'VIP'
                          WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) IN ('NAC','NON_AC') THEN 'NAC'
                          WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_')) = 'AC' THEN 'AC'
                        END
                      WHERE a.booking_id = $1 AND a.allotment_status = 'ALLOTTED'
                        AND (${scopePredicate})
-                     GROUP BY b.expected_check_out_date`,
+                     `,
                     [booking_id, scopeId],
                 );
                 for (const row of delayedResult.rows) {
                     const fine = calculateDelayedCheckoutFine(
                         row.expected_checkout_at, row.checkout_at, Number(row.hourly_rate),
+                        Number(row.grace_period_minutes ?? CHECKOUT_GRACE_MINUTES),
                     );
                     delayedCheckoutCharges += fine.amount;
                 }
@@ -852,19 +863,16 @@ router.post(
             }
 
             let delayedCheckoutHourlyRate: number | null = null;
-            if (checkout_type === "DELAYED_CHECKOUT") {
+            let delayedCheckoutGraceMinutes = CHECKOUT_GRACE_MINUTES;
+            {
                 const rateResult = await client.query(
                     `
-                    SELECT rate_card.hourly_rate
+                    SELECT rate_card.hourly_rate, rate_card.grace_period_minutes
                     FROM rooms room
                     INNER JOIN room_categories category
                         ON category.id = room.category_id
                     LEFT JOIN delayed_checkout_rate_cards rate_card
                         ON rate_card.rate_category = CASE
-                            WHEN UPPER(REPLACE(REPLACE(TRIM(category.category_name), '-', '_'), ' ', '_'))
-                                  IN ('DM', 'DORMITORY', 'HALL')
-                                OR UPPER(category.category_name) LIKE '%DORMITORY%'
-                                THEN 'DM_BED'
                             WHEN UPPER(REPLACE(REPLACE(TRIM(category.category_name), '-', '_'), ' ', '_'))
                                   LIKE '%VIP%'
                                 THEN 'VIP'
@@ -880,16 +888,25 @@ router.post(
                     `,
                     [room_id]
                 );
-                const roomHourlyRate = Number(
-                    rateResult.rows[0]?.hourly_rate
-                );
-                delayedCheckoutHourlyRate = Number.isFinite(roomHourlyRate) && roomHourlyRate > 0
-                    ? roomHourlyRate : null;
+                const roomHourlyRate = rateResult.rows[0]?.hourly_rate;
+                const parsedRoomHourlyRate = roomHourlyRate == null
+                    ? null
+                    : Number(roomHourlyRate);
+                delayedCheckoutHourlyRate =
+                    parsedRoomHourlyRate !== null &&
+                    Number.isFinite(parsedRoomHourlyRate) &&
+                    parsedRoomHourlyRate >= 0
+                        ? parsedRoomHourlyRate
+                        : null;
+                delayedCheckoutGraceMinutes = Number(rateResult.rows[0]?.grace_period_minutes ?? CHECKOUT_GRACE_MINUTES);
             }
             const bookingResult = await client.query(
                 `
-                SELECT b.expected_check_out_date::text, CURRENT_TIMESTAMP AS checkout_at
+                SELECT b.expected_check_out_date::text,
+                       COALESCE(NULLIF(stay.progress_data ->> 'expected_check_out_time', ''), '${BOOKING_CHECK_OUT_TIME}') AS expected_check_out_time,
+                       CURRENT_TIMESTAMP AS checkout_at
                 FROM bookings b
+                LEFT JOIN booking_workflow_progress stay ON stay.booking_id = b.id
                 WHERE b.id = $1
                 FOR UPDATE OF b
                 `,
@@ -919,7 +936,12 @@ router.post(
             const isFinalBookingCheckout =
                 Number(otherGroupsResult.rows[0].remaining_group_count) === 0;
             const booking = bookingResult.rows[0];
-            const window = getCheckoutWindow(booking.expected_check_out_date, booking.checkout_at);
+            const window = getCheckoutWindow(
+                booking.expected_check_out_date,
+                booking.checkout_at,
+                booking.expected_check_out_time,
+                delayedCheckoutGraceMinutes,
+            );
             if (checkout_type !== window.type) {
                 await client.query("ROLLBACK");
                 res.status(400).json({
@@ -928,7 +950,10 @@ router.post(
                 });
                 return;
             }
-            if (checkout_type === "DELAYED_CHECKOUT" && delayedCheckoutHourlyRate === null) {
+            if (
+                checkout_type === "DELAYED_CHECKOUT" &&
+                delayedCheckoutHourlyRate === null
+            ) {
                 await client.query("ROLLBACK");
                 res.status(409).json({
                     message: "Set the shared delayed check-out rate for this room category in Admin Customize Room and Rates before using Delayed Check-Out.",
@@ -1217,7 +1242,9 @@ router.post(
                     r.room_number,
                     rc.category_name,
                     delayed_rate.hourly_rate
-                        AS delayed_checkout_hourly_rate
+                        AS delayed_checkout_hourly_rate,
+                    delayed_rate.grace_period_minutes
+                        AS checkout_grace_period_minutes
 
                 FROM allotments a
 
@@ -1229,10 +1256,6 @@ router.post(
                     ON bd.id = a.bed_id
                 LEFT JOIN delayed_checkout_rate_cards delayed_rate
                     ON delayed_rate.rate_category = CASE
-                        WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_'))
-                              IN ('DM', 'DORMITORY', 'HALL')
-                            OR UPPER(rc.category_name) LIKE '%DORMITORY%'
-                            THEN 'DM_BED'
                         WHEN UPPER(REPLACE(REPLACE(TRIM(rc.category_name), '-', '_'), ' ', '_'))
                               LIKE '%VIP%'
                             THEN 'VIP'
@@ -1263,8 +1286,12 @@ router.post(
 
             const allotment = allotmentResult.rows[0];
 
-            const delayedRate = Number(
-                allotment.delayed_checkout_hourly_rate
+            const delayedRateValue = allotment.delayed_checkout_hourly_rate;
+            const delayedRate = delayedRateValue == null
+                ? null
+                : Number(delayedRateValue);
+            const graceMinutes = Number(
+                allotment.checkout_grace_period_minutes ?? CHECKOUT_GRACE_MINUTES
             );
             await client.query(
                 `
@@ -1416,8 +1443,11 @@ router.post(
                 await client.query(
                     `
                     SELECT
-                        b.expected_check_out_date::text, CURRENT_TIMESTAMP AS checkout_at
+                        b.expected_check_out_date::text,
+                        COALESCE(NULLIF(stay.progress_data ->> 'expected_check_out_time', ''), '${BOOKING_CHECK_OUT_TIME}') AS expected_check_out_time,
+                        CURRENT_TIMESTAMP AS checkout_at
                     FROM bookings b
+                    LEFT JOIN booking_workflow_progress stay ON stay.booking_id = b.id
                     WHERE b.id = $1
                     FOR UPDATE OF b
                     `,
@@ -1425,7 +1455,12 @@ router.post(
                 );
 
             const booking = bookingResult.rows[0];
-            const window = getCheckoutWindow(booking.expected_check_out_date, booking.checkout_at);
+            const window = getCheckoutWindow(
+                booking.expected_check_out_date,
+                booking.checkout_at,
+                booking.expected_check_out_time,
+                graceMinutes,
+            );
             if (checkout_type !== window.type) {
                 await client.query("ROLLBACK");
                 res.status(400).json({
@@ -1434,7 +1469,11 @@ router.post(
                 });
                 return;
             }
-            if (checkout_type === "DELAYED_CHECKOUT" && (!Number.isFinite(delayedRate) || delayedRate <= 0)) {
+            if (
+                checkout_type === "DELAYED_CHECKOUT" &&
+                isLateCheckoutChargeable(String(allotment.category_name)) &&
+                (delayedRate === null || !Number.isFinite(delayedRate) || delayedRate < 0)
+            ) {
                 await client.query("ROLLBACK");
                 res.status(409).json({
                     message: "Set the shared delayed check-out rate for this room category in Admin Customize Room and Rates before using Delayed Check-Out.",
@@ -1608,8 +1647,9 @@ router.post(
                         checked_out_by,
                         remarks || null,
                         checkout_type,
-                        checkout_type === "DELAYED_CHECKOUT"
-                            ? Number(allotment.delayed_checkout_hourly_rate)
+                        checkout_type === "DELAYED_CHECKOUT" &&
+                        isLateCheckoutChargeable(String(allotment.category_name))
+                            ? delayedRate
                             : null,
                     ]
                 );

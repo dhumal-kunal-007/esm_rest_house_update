@@ -9,19 +9,22 @@ export interface CheckoutOverdueAssignment {
   allotment_status?: string | null;
 }
 
-interface CheckoutOverdueRoom {
+export interface CheckoutOverdueRoom {
   room_status?: string | null;
   assignments?: CheckoutOverdueAssignment[];
+  departing_assignments?: CheckoutOverdueAssignment[];
+}
+
+interface BookingBedStatus {
+  bed_status?: string | null;
+  actual_check_in_at?: string | null;
 }
 
 const DEFAULT_CHECK_OUT_TIME = "13:00";
 const INACTIVE_STATUSES = new Set(["CANCELLED", "REJECTED", "CHECKED_OUT"]);
 const isValidTime = (value: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 
-export function isCheckoutOverdue(
-  assignment: CheckoutOverdueAssignment,
-  now: Date,
-): boolean {
+function hasActiveCheckIn(assignment: CheckoutOverdueAssignment): boolean {
   if (!assignment.actual_check_in_at) return false;
 
   const statuses = [
@@ -35,9 +38,33 @@ export function isCheckoutOverdue(
   if (assignment.check_in_status && assignment.check_in_status.toUpperCase() !== "CHECKED_IN") {
     return false;
   }
-  if (assignment.allotment_status && assignment.allotment_status.toUpperCase() !== "ALLOTTED") {
-    return false;
-  }
+  return !assignment.allotment_status || assignment.allotment_status.toUpperCase() === "ALLOTTED";
+}
+
+export function bookingRoomStatus(
+  room: CheckoutOverdueRoom,
+  isBookingOperation: boolean,
+): string {
+  const status = room.room_status?.toUpperCase() ?? "AVAILABLE";
+  if (!isBookingOperation) return status;
+
+  const assignments = [...(room.assignments ?? []), ...(room.departing_assignments ?? [])];
+  return assignments.some(hasActiveCheckIn) ? "OCCUPIED" : status;
+}
+
+export function bookingBedStatus(
+  bed: BookingBedStatus,
+  isBookingOperation: boolean,
+): string {
+  const status = bed.bed_status?.toUpperCase().replaceAll(" ", "_") ?? "AVAILABLE";
+  return isBookingOperation && hasActiveCheckIn(bed) ? "OCCUPIED" : status;
+}
+
+export function isCheckoutOverdue(
+  assignment: CheckoutOverdueAssignment,
+  now: Date,
+): boolean {
+  if (!hasActiveCheckIn(assignment)) return false;
 
   const checkoutDate = assignment.expected_check_out_date?.slice(0, 10);
   if (!checkoutDate || !/^\d{4}-\d{2}-\d{2}$/.test(checkoutDate)) return false;
@@ -52,5 +79,8 @@ export function isCheckoutOverdue(
 
 export function isRoomCheckoutOverdue(room: CheckoutOverdueRoom, now: Date): boolean {
   return room.room_status?.toUpperCase() === "OCCUPIED" &&
-    Boolean(room.assignments?.some((assignment) => isCheckoutOverdue(assignment, now)));
+    Boolean(
+      [...(room.assignments ?? []), ...(room.departing_assignments ?? [])]
+        .some((assignment) => isCheckoutOverdue(assignment, now))
+    );
 }

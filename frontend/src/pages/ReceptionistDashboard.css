@@ -1349,3 +1349,9 @@
     }
   }
 }
+.receptionist-precheckin-backdrop { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 20px; background: #10201899; }
+.receptionist-precheckin-dialog { width: min(420px, 100%); padding: 22px; border: 1px solid #cbd8cc; border-radius: 10px; background: #fff; box-shadow: 0 16px 48px #0004; }
+.receptionist-precheckin-dialog h2 { margin: 0 0 18px; color: #254b2d; font-size: 20px; }
+.receptionist-precheckin-dialog label { display: grid; gap: 6px; margin: 12px 0; color: #34433a; font-weight: 600; }
+.receptionist-precheckin-dialog input { min-height: 40px; padding: 8px 10px; border: 1px solid #b9c8bb; border-radius: 5px; font: inherit; }
+.receptionist-precheckin-dialog > div { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }

@@ -36,6 +36,13 @@ export interface CheckoutBillPreviewData {
   additional_amount_paid?: number | string;
   delayed_checkout_charges?: number | string;
   amount_paid?: number | string;
+  credit_memo_settlement_details?: Array<{
+    payment_date: string;
+    payment_mode: string;
+    amount: number | string;
+    transaction_reference?: string | null;
+    receipt_number?: string | null;
+  }>;
 }
 
 interface CheckoutBillPreviewProps {
@@ -176,7 +183,9 @@ function CheckoutBillPreview({
               <tr><td>Discount</td><td>−{money(bill.discount_amount)}</td></tr>
             </tbody>
             <tfoot>
-              <tr><th>Total payable</th><th>₹{money(bill.total_amount)}</th></tr>
+              <tr><th>Gross charges</th><th>₹{money(bill.total_amount)}</th></tr>
+              <tr><th>Payments received</th><th>−₹{money(bill.amount_paid ?? 0)}</th></tr>
+              <tr><th>Balance payable</th><th>₹{money(Math.max(0, Number(bill.total_amount) - Number(bill.amount_paid ?? 0)))}</th></tr>
             </tfoot>
           </table>
 
@@ -191,6 +200,13 @@ function CheckoutBillPreview({
             <br />
             Payment status: <strong>{bill.payment_status || "PENDING"}</strong>
             {bill.payment_method ? ` · Method: ${bill.payment_method}` : ""}
+            {bill.credit_memo_settlement_details?.map((entry, index) => (
+              <span key={`${entry.receipt_number ?? entry.payment_date}-${index}`}><br />
+                Credit Memo settlement: <strong>{entry.payment_date} · {entry.payment_mode} · ₹{money(entry.amount)}</strong>
+                {entry.receipt_number ? ` · Receipt ${entry.receipt_number}` : ""}
+                {entry.transaction_reference ? ` · Ref ${entry.transaction_reference}` : ""}
+              </span>
+            ))}
           </p>
         </article>
       </section>
